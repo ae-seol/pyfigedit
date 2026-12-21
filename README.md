@@ -9,10 +9,17 @@ Edit Matplotlib figures in your browser. Move a legend, change the axes or lay o
 **Install or update with Codex**
 
 ~~~text
-Download only the latest install.py from https://github.com/ae-seol/pyfigedit (main) to a temporary folder, review it, then run python install.py --codex to install or update PyFigEdit.
+Install https://github.com/ae-seol/pyfigedit
 ~~~
 
-Send the same line again to update the editor, plugin and skill in place, including version 0.4.0. Save your work and quit the editor first. You need Git, Python 3.10+ and the Codex CLI. [How updates work](docs/codex-skill.md#updates).
+To update, save your work, quit the editor and send the same line again. [How updates work](docs/codex-skill.md#updates)
+
+<details>
+<summary>Installation steps for Codex</summary>
+
+Follow [AGENTS.md](AGENTS.md) for both first installs and updates. Review the latest [install.py](https://github.com/ae-seol/pyfigedit/blob/main/install.py) from main in a temporary folder and run `python install.py --codex` there. The installer finds the existing editor, plugin and skill. Requires Git, Python 3.10+ and the Codex CLI.
+
+</details>
 
 In a new chat, ask Codex to open the included `examples/page/figure-1.pyfig.zip` in PyFigEdit. You can also [run it without Codex](#run-it-without-codex).
 

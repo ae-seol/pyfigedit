@@ -2,9 +2,15 @@
 
 ## Install with Codex
 
-> Download only the latest install.py from https://github.com/ae-seol/pyfigedit (main) to a temporary folder, review it, then run python install.py --codex to install or update PyFigEdit.
+Send this line in a Codex chat for both installation and updates.
 
-You need Git, Python 3.10 or later and the Codex CLI. Run the downloaded installer from its temporary folder. The first install creates a checkout under the Codex home in tools/pyfigedit. Running it from an existing official main checkout uses that folder for a first install. The checkout owns `.venv` and the generated marketplace in `.pyfigedit/marketplace`. The user skill lives under `$CODEX_HOME/skills/pyfigedit` or `~/.codex/skills/pyfigedit`. Its location pointer keeps the launcher independent of the caller's working directory. Keep the checkout where it was installed.
+~~~text
+Install https://github.com/ae-seol/pyfigedit
+~~~
+
+You need Git, Python 3.10 or later and the Codex CLI. [AGENTS.md](../AGENTS.md) gives Codex the installation steps. To do the same thing manually, save the current [install.py](https://raw.githubusercontent.com/ae-seol/pyfigedit/main/install.py) in a temporary folder, review it and run `python install.py --codex` there. Use `python3` if needed.
+
+The first install creates a checkout under the Codex home in `tools/pyfigedit`. Running the installer from an existing official main checkout uses that folder for a first install. The checkout owns `.venv` and the generated marketplace in `.pyfigedit/marketplace`. The user skill lives under `$CODEX_HOME/skills/pyfigedit` or `~/.codex/skills/pyfigedit`. Its location pointer keeps the launcher independent of the caller's working directory. Keep the checkout where it was installed.
 
 The installer uses the [Codex plugin format](https://developers.openai.com/plugins/build/plugins) and the [local marketplace layout](https://github.com/openai/plugins/blob/main/.agents/plugins/marketplace.json). It registers a local stdio process with two tools, `pyfigedit_status` and `open_figure`. The second tool launches a separate loopback editor, checks its bootstrap response and returns a private URL. Project files always open in review mode. A Python file opens in review mode by default.
 

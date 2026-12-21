@@ -60,7 +60,7 @@ fig.savefig("paper.pdf")
 처음 설치할 때와 업데이트할 때 모두 아래 문장을 Codex에 보내세요. Git, Python 3.10 이상, Codex CLI가 필요합니다. 업데이트 전에는 작업을 저장하고 **File → Quit editor**로 편집기를 닫으세요.
 
 ~~~text
-https://github.com/ae-seol/pyfigedit 저장소의 main에서 최신 install.py만 임시 폴더에 받아 검토한 뒤 python install.py --codex 명령으로 PyFigEdit을 설치하거나 업데이트해 줘.
+Install https://github.com/ae-seol/pyfigedit
 ~~~
 
 - 처음에는 Codex 홈의 `tools/pyfigedit` 폴더에 설치합니다. 이미 0.4.0 이상을 Codex와 함께 설치했다면 스킬의 설치 기록을 확인하고 원래 위치에서 업데이트합니다. 기존 설치 폴더 이름은 달라도 됩니다.

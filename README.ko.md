@@ -9,10 +9,17 @@
 **Codex로 설치하거나 업데이트하기**
 
 ~~~text
-https://github.com/ae-seol/pyfigedit 저장소의 main에서 최신 install.py만 임시 폴더에 받아 검토한 뒤 python install.py --codex 명령으로 PyFigEdit을 설치하거나 업데이트해 줘.
+Install https://github.com/ae-seol/pyfigedit
 ~~~
 
-**업데이트할 때도 같은 문장을 보내세요.** 먼저 작업을 저장하고 편집기를 종료하세요. 0.4.0부터 기존 설치 위치를 찾아 편집기, 플러그인, 스킬을 함께 갱신합니다. Git과 Python 3.10 이상, Codex CLI가 필요합니다. [업데이트 안내](docs/guide.ko.md#설치와-업데이트)
+업데이트할 때는 작업을 저장하고 편집기를 닫은 뒤 같은 한 줄을 다시 보내세요. [업데이트 안내](docs/guide.ko.md#설치와-업데이트)
+
+<details>
+<summary>Codex가 실행할 설치 절차</summary>
+
+처음 설치할 때와 업데이트할 때 모두 [AGENTS.md](AGENTS.md)를 따릅니다. main의 최신 [install.py](https://github.com/ae-seol/pyfigedit/blob/main/install.py)를 임시 폴더에 받아 검토한 뒤 그곳에서 `python install.py --codex`를 실행합니다. 설치 프로그램이 기존 편집기와 플러그인, 스킬을 찾습니다. Git과 Python 3.10 이상, Codex CLI가 필요합니다.
+
+</details>
 
 새 대화에서 “PyFigEdit에 들어 있는 `examples/page/figure-1.pyfig.zip`을 편집기로 열어 줘”라고 요청하세요. [Codex 없이 실행](#codex-없이-실행)할 수도 있습니다.
 
