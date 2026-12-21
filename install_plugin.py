@@ -17,7 +17,16 @@ SELECTOR = "pyfigedit@pyfigedit-local"
 
 def write(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n", encoding="utf8")
+    path.write_text(
+        json.dumps(value, indent=2, ensure_ascii=False) + "\n", encoding="utf8"
+    )
+
+
+def plugin_version():
+    fingerprint = hashlib.sha256(
+        Path(__file__).read_bytes() + sys.executable.encode()
+    ).hexdigest()[:12]
+    return f"{__version__}+local.{fingerprint}"
 
 
 def build():
@@ -30,12 +39,9 @@ def build():
         "defaultPrompt": "Open the current figure in PyFigEdit and give me its local link.",
         "capabilities": ["Interactive"],
     }
-    fingerprint = hashlib.sha256(Path(__file__).read_bytes() + sys.executable.encode()).hexdigest()[
-        :12
-    ]
     manifest = {
         "name": "pyfigedit",
-        "version": f"{__version__}+local.{fingerprint}",
+        "version": plugin_version(),
         "description": interface["longDescription"],
     }
     write(
@@ -82,7 +88,10 @@ def build():
                 {
                     "name": "pyfigedit",
                     "source": {"source": "local", "path": "./plugins/pyfigedit"},
-                    "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
+                    "policy": {
+                        "installation": "AVAILABLE",
+                        "authentication": "ON_INSTALL",
+                    },
                     "category": "Scientific Research",
                 }
             ],
@@ -93,7 +102,9 @@ def build():
 
 def check_server():
     plugin = MARKET / "plugins" / "pyfigedit"
-    server = json.loads((plugin / "mcp.json").read_text(encoding="utf8"))["mcpServers"]["pyfigedit"]
+    server = json.loads((plugin / "mcp.json").read_text(encoding="utf8"))["mcpServers"][
+        "pyfigedit"
+    ]
     if Path(server["command"]).name != server["command"]:
         raise RuntimeError("Codex requires a bare executable for the plugin launcher.")
     startup = [
@@ -124,10 +135,13 @@ def check_server():
         text=True,
         timeout=30,
     )
-    hello, listing, status = [json.loads(line)["result"] for line in out.stdout.splitlines()]
+    hello, listing, status = [
+        json.loads(line)["result"] for line in out.stdout.splitlines()
+    ]
     tools = {t["name"] for t in listing["tools"]}
     if (
-        tools != {"pyfigedit_status", "open_figure"}
+        hello["serverInfo"]["version"] != __version__
+        or tools != {"pyfigedit_status", "open_figure"}
         or json.loads(status["content"][0]["text"])["version"] != __version__
     ):
         raise RuntimeError("MCP health check failed")
@@ -145,10 +159,13 @@ def main():
     if not codex:
         paths = sorted((Path.home() / ".local" / "bin").glob("codex*"))
         paths.extend(
-            (Path.home() / "AppData" / "Local" / "OpenAI" / "Codex" / "bin").glob("**/codex.exe")
+            (Path.home() / "AppData" / "Local" / "OpenAI" / "Codex" / "bin").glob(
+                "**/codex.exe"
+            )
         )
         codex = next(
-            (str(x) for x in paths if x.is_file() and x.name in ("codex", "codex.exe")), None
+            (str(x) for x in paths if x.is_file() and x.name in ("codex", "codex.exe")),
+            None,
         )
     if not codex:
         parser.error(
@@ -158,6 +175,7 @@ def main():
     def command(*args):
         proc = subprocess.run(
             [codex, "plugin", *args, "--json"],
+            check=False,
             text=True,
             capture_output=True,
             encoding="utf8",
@@ -173,11 +191,16 @@ def main():
         command("add", SELECTOR)
     listing = command("list", "--marketplace", "pyfigedit-local")
     if not any(
-        row.get("pluginId") == SELECTOR and row.get("installed") and row.get("enabled")
+        row.get("pluginId") == SELECTOR
+        and row.get("installed")
+        and row.get("enabled")
+        and row.get("version") == plugin_version()
         for row in listing.get("installed", [])
     ):
         raise RuntimeError("Plugin registration not confirmed. Run codex plugin list.")
-    print(f"Installed {SELECTOR}. Start a new Codex chat. Restart Codex if the tools are missing.")
+    print(
+        f"Verified {SELECTOR}. Start a new Codex chat. Restart Codex if the tools are missing."
+    )
 
 
 if __name__ == "__main__":

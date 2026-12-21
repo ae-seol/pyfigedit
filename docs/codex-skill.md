@@ -2,11 +2,24 @@
 
 ## Install with Codex
 
-> Install https://github.com/ae-seol/pyfigedit in its own folder with the local Codex plugin and skill. Run python install.py --codex and python install.py --codex --check.
+> Download only the latest install.py from https://github.com/ae-seol/pyfigedit (main) to a temporary folder, review it, then run python install.py --codex to install or update PyFigEdit.
 
-The repository instructions point Codex to `python install.py --codex`. The checkout owns `.venv` and the generated marketplace in `.pyfigedit/marketplace`. The user skill lives under `$CODEX_HOME/skills/pyfigedit` or `~/.codex/skills/pyfigedit`. Its location pointer keeps the launcher independent of the caller's working directory. Keep the checkout where it was installed.
+You need Git, Python 3.10 or later and the Codex CLI. Run the downloaded installer from its temporary folder. The first install creates a checkout under the Codex home in tools/pyfigedit. Running it from an existing official main checkout uses that folder for a first install. The checkout owns `.venv` and the generated marketplace in `.pyfigedit/marketplace`. The user skill lives under `$CODEX_HOME/skills/pyfigedit` or `~/.codex/skills/pyfigedit`. Its location pointer keeps the launcher independent of the caller's working directory. Keep the checkout where it was installed.
 
 The installer uses the [Codex plugin format](https://developers.openai.com/plugins/build/plugins) and the [local marketplace layout](https://github.com/openai/plugins/blob/main/.agents/plugins/marketplace.json). It registers a local stdio process with two tools, `pyfigedit_status` and `open_figure`. The second tool launches a separate loopback editor, checks its bootstrap response and returns a private URL. Project files always open in review mode. A Python file opens in review mode by default.
+
+## Updates
+
+Save your work and use **File → Quit editor**. Send the same request above. The installer uses the Codex skill receipt to locate the registered installation even if you chose a different folder name. Version 0.4.0 already wrote this receipt. Use the latest installer for the first upgrade from 0.4.0.
+
+The installer checks the official main branch and fast-forwards a clean checkout. It keeps your virtual environment, personal projects, fonts and settings. For a registered source ZIP it compares the original files with the corresponding Git tag before attaching the repository history. If a tracked file or installed skill has local edits, it stops. Keep your edits separately and review the changes before retrying.
+
+The installer then checks Python dependencies, the skill and the plugin registration. When the installed commit is current and checks pass, it skips reinstallation. Opening the editor does not fetch updates. Use the following commands inside an existing checkout for a local installation pinned to those files or for a check without fetching.
+
+~~~sh
+python install.py --codex --local
+python install.py --codex --check
+~~~
 
 ## Example conversation
 
@@ -28,7 +41,7 @@ python launch.py link --demo panels
 
 A new chat should pick up the installed skill and tools. Restart Codex if necessary. Without a compatible CLI, `python install.py --skill` and `python launch.py link figure.py --trusted` still work. Add `--no-browser` to get the local address without opening a window. File → Quit editor closes the process.
 
-Rerun the installer after a Git update. Existing skill edits are protected by a local file receipt. Back up a locally modified skill before replacing it. Remove the plugin with `codex plugin remove pyfigedit@pyfigedit-local`. Keep local font files and personal defaults in `~/.pyfigedit` separate from the checkout.
+Existing skill edits are protected by a local file receipt. Back up a locally modified skill before replacing it. Remove the plugin with `codex plugin remove pyfigedit@pyfigedit-local`. Keep local font files and personal defaults in `~/.pyfigedit` separate from the checkout.
 
 ## Multi-panel requests
 

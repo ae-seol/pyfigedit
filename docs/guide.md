@@ -1,6 +1,6 @@
 # PyFigEdit guide
 
-[한국어](guide.ko.md) · [Download the examples](https://github.com/ae-seol/pyfigedit/releases/download/v0.4.0/PyFigEdit-examples-24.zip)
+[한국어](guide.ko.md) · [Download the examples](https://github.com/ae-seol/pyfigedit/releases/download/v0.4.1/PyFigEdit-examples-24.zip)
 
 Edit Matplotlib figures visually. Check the plotted data. Get a Python function back.
 
@@ -10,7 +10,7 @@ PyFigEdit opens a local browser editor. Its **Export → Function + DB** option 
 
 ## Install from this repository
 
-Give Codex the Git repository URL and say “Install PyFigEdit from this repository, including the local plugin and skill.” Codex can clone this repository into its own folder, inspect the installer and run the following commands from the checkout.
+For both first install and updates, give Codex the [one-line request](../README.md). Save your work and quit the editor before updating. If you already have the official Git checkout from version 0.4.1 or later, you can also run these commands from it.
 
 ```sh
 python install.py --codex

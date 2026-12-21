@@ -1,16 +1,18 @@
 # <img src="pyfigedit/static/mark.svg" width="42" align="absmiddle" alt=""> PyFigEdit
 
-[![Version](https://img.shields.io/badge/version-v0.4.0-2563eb)](https://github.com/ae-seol/pyfigedit/releases/tag/v0.4.0)
+[![Version](https://img.shields.io/badge/version-v0.4.1-2563eb)](https://github.com/ae-seol/pyfigedit/releases/tag/v0.4.1)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy_Me_a_Coffee-FFDD00?logo=buymeacoffee&logoColor=181818)](https://buymeacoffee.com/ae_seol)
 [English](README.md)
 
 브라우저에서 Matplotlib 그래프를 직접 편집합니다. 범례를 옮기고 축 범위를 맞춘 뒤 여러 그래프를 한 장에 배치해 보세요. 완성한 그림은 PDF로 저장하거나, 다시 그릴 수 있도록 Python 함수와 수치 데이터를 함께 내보낼 수 있습니다.
 
-**Codex에 다음 한 줄을 보내세요**
+**Codex로 설치하거나 업데이트하기**
 
 ~~~text
-https://github.com/ae-seol/pyfigedit 저장소를 받아서 python install.py --codex 명령으로 편집기와 로컬 플러그인, 스킬을 설치해 줘.
+https://github.com/ae-seol/pyfigedit 저장소의 main에서 최신 install.py만 임시 폴더에 받아 검토한 뒤 python install.py --codex 명령으로 PyFigEdit을 설치하거나 업데이트해 줘.
 ~~~
+
+**업데이트할 때도 같은 문장을 보내세요.** 먼저 작업을 저장하고 편집기를 종료하세요. 0.4.0부터 기존 설치 위치를 찾아 편집기, 플러그인, 스킬을 함께 갱신합니다. Git과 Python 3.10 이상, Codex CLI가 필요합니다. [업데이트 안내](docs/guide.ko.md#설치와-업데이트)
 
 새 대화에서 “PyFigEdit에 들어 있는 `examples/page/figure-1.pyfig.zip`을 편집기로 열어 줘”라고 요청하세요. [Codex 없이 실행](#codex-없이-실행)할 수도 있습니다.
 
@@ -36,4 +38,4 @@ python launch.py examples/page/figure-1.pyfig.zip
 
 편집기는 내 컴퓨터에서 실행됩니다. 접속 링크는 공유하지 말고 실행 전에 Python 코드를 확인하세요. Windows와 WSL 2의 Ubuntu 22.04에서 테스트했습니다. macOS는 호환성만 확인했고 실제 Mac과 Safari에서는 테스트하지 않았습니다.
 
-[사용 안내](docs/guide.ko.md) · [Codex 설정](docs/codex-skill.md) · [예제 내려받기](https://github.com/ae-seol/pyfigedit/releases/download/v0.4.0/PyFigEdit-examples-24.zip) · [출처와 라이선스](pyfigedit/DATA-NOTICES.md) · [검증 범위](docs/validation/README.md)
+[사용 안내](docs/guide.ko.md) · [Codex 설정](docs/codex-skill.md) · [예제 내려받기](https://github.com/ae-seol/pyfigedit/releases/download/v0.4.1/PyFigEdit-examples-24.zip) · [출처와 라이선스](pyfigedit/DATA-NOTICES.md) · [검증 범위](docs/validation/README.md)

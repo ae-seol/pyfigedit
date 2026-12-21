@@ -1,7 +1,8 @@
-PyFigEdit 0.4.0
+PyFigEdit 0.4.1
 
 Open a terminal in this folder with Python 3.10+.
-Run "python install.py --codex" to install the editor, skill and local plugin.
+Use the same Codex request in README.md for a first install or an update.
+Run "python install.py --codex" in the official checkout to install or update.
 For the editor alone use "python install.py".
 Start the SQLite tutorial with "python launch.py --demo panels".
 To plot your own data use Open in the editor or "python launch.py measurements.csv".

@@ -1,6 +1,6 @@
 # PyFigEdit 사용 안내
 
-[처음으로](../README.ko.md) · [English](guide.md) · [예제 ZIP](https://github.com/ae-seol/pyfigedit/releases/download/v0.4.0/PyFigEdit-examples-24.zip)
+[처음으로](../README.ko.md) · [English](guide.md) · [예제 ZIP](https://github.com/ae-seol/pyfigedit/releases/download/v0.4.1/PyFigEdit-examples-24.zip)
 
 ## 저장된 그림에서 시작하기
 
@@ -20,7 +20,7 @@ python launch.py examples/page/figure-1.pyfig.zip
 
 ## 다른 예제 둘러보기
 
-상단 **Examples**에서 바로 열거나, [예제 묶음](https://github.com/ae-seol/pyfigedit/releases/download/v0.4.0/PyFigEdit-examples-24.zip)의 바깥쪽 ZIP만 풀고 개별 `.pyfig.zip`을 여세요.
+상단 **Examples**에서 바로 열거나, [예제 묶음](https://github.com/ae-seol/pyfigedit/releases/download/v0.4.1/PyFigEdit-examples-24.zip)의 바깥쪽 ZIP만 풀고 개별 `.pyfig.zip`을 여세요.
 
 | 예제 | 해 볼 일 |
 | --- | --- |
@@ -55,8 +55,19 @@ fig.savefig("paper.pdf")
 
 데이터베이스에는 가려진 계열이나 마스크가 적용된 값도 들어갈 수 있습니다. 공유 전에 확인하세요. 편집기 접속 링크는 비공개로 유지하고 **File → Quit editor**로 서버를 종료하세요.
 
-## Codex에서 사용하기
+## 설치와 업데이트
 
-저장소 폴더에서 `python install.py --codex`를 실행한 다음 `python install.py --codex --check`로 확인합니다. 새 대화에서 “방금 만든 그림을 PyFigEdit으로 열어 줘”라고 요청하세요. 도구가 보이지 않으면 Codex를 다시 시작하세요. 설치한 폴더는 그대로 두세요.
+처음 설치할 때와 업데이트할 때 모두 아래 문장을 Codex에 보내세요. Git, Python 3.10 이상, Codex CLI가 필요합니다. 업데이트 전에는 작업을 저장하고 **File → Quit editor**로 편집기를 닫으세요.
+
+~~~text
+https://github.com/ae-seol/pyfigedit 저장소의 main에서 최신 install.py만 임시 폴더에 받아 검토한 뒤 python install.py --codex 명령으로 PyFigEdit을 설치하거나 업데이트해 줘.
+~~~
+
+- 처음에는 Codex 홈의 `tools/pyfigedit` 폴더에 설치합니다. 이미 0.4.0 이상을 Codex와 함께 설치했다면 스킬의 설치 기록을 확인하고 원래 위치에서 업데이트합니다. 기존 설치 폴더 이름은 달라도 됩니다.
+- 공식 저장소의 main을 확인하고 편집기, 플러그인, 스킬을 함께 검사합니다. 같은 버전과 설치 상태가 확인되면 재설치를 건너뜁니다. 개인 프로젝트와 글꼴, 설정은 유지합니다.
+- 등록된 소스 ZIP은 기존 파일이 공개한 버전과 일치할 때 Git으로 관리하도록 전환합니다. 소스나 스킬을 직접 수정했다면 업데이트를 중단합니다. 수정본을 따로 보관하고 변경 사항을 확인하세요.
+- 저장소 폴더에서 직접 실행할 때는 `python install.py --codex` 명령을 사용하세요. 0.4.0의 설치 프로그램에는 업데이트 기능이 없으므로 첫 업데이트에는 위 문장을 사용하세요. 편집기를 실행할 때는 업데이트를 확인하지 않습니다.
+
+새 대화에서 “방금 만든 그림을 PyFigEdit으로 열어 줘”라고 요청하세요. 도구가 보이지 않으면 Codex를 다시 시작하세요. 설치한 폴더는 그대로 두세요.
 
 [설치와 문제 해결](codex-skill.md) · [데이터 처리](workflow.md) · [논문 지면과 패널 배치](publication.md) · [글꼴과 스타일](styles.md) · [검증 범위](validation/README.md)
