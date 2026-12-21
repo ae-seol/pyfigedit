@@ -4,7 +4,8 @@
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy_Me_a_Coffee-FFDD00?logo=buymeacoffee&logoColor=181818)](https://buymeacoffee.com/ae_seol)
 [한국어](README.ko.md)
 
-Edit Matplotlib figures in your browser. Move a legend, change the axes or lay out a paper figure. Export the result as a PDF or get a Python function and the plotted values back together.
+**Want to move the legend on an AI-generated plot without another prompt?**<br>
+PyFigEdit is a Matplotlib figure editor and Codex plugin. Drag the legend, adjust axis limits or recolor a single line, then export the updated Python code and data.
 
 **Install or update with Codex**
 

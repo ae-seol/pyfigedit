@@ -4,7 +4,8 @@
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy_Me_a_Coffee-FFDD00?logo=buymeacoffee&logoColor=181818)](https://buymeacoffee.com/ae_seol)
 [English](README.md)
 
-브라우저에서 Matplotlib 그래프를 직접 편집합니다. 범례를 옮기고 축 범위를 맞춘 뒤 여러 그래프를 한 장에 배치해 보세요. 완성한 그림은 PDF로 저장하거나, 다시 그릴 수 있도록 Python 함수와 수치 데이터를 함께 내보낼 수 있습니다.
+**AI가 그린 그래프에서 범례만 살짝 옮기고 싶나요?**<br>
+PyFigEdit은 Matplotlib 그래프 편집기이자 Codex 플러그인입니다. 마우스로 범례를 옮기고 축 범위나 선 색을 직접 바꾼 뒤, 수정된 Python 코드와 데이터를 내보내세요.
 
 **Codex로 설치하거나 업데이트하기**
 
