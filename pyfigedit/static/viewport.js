@@ -1,0 +1,2015 @@
+import {
+  clamp,
+  rect,
+  union,
+  contains,
+  intersects,
+  hitDistance,
+  normalizeGroups,
+  expandIds,
+  groupBounds,
+  movableNodes,
+  movePatch,
+  resizePatch,
+  resizeBox,
+  snapMove,
+  alignmentPlan,
+  distributionDeltas,
+  owningPanel,
+  resolveDataPanel,
+  dataGestureEnd,
+  meaningfulDataGesture,
+} from './geometry.js';
+
+const SVG = 'http://www.w3.org/2000/svg';
+const TEXT_KINDS = new Set([
+  'text',
+  'note',
+  'annotation',
+  'title',
+  'xlabel',
+  'ylabel',
+  'zlabel',
+  'pointlabel',
+]);
+const DRAW_TOOLS = new Set(['segment', 'arrow', 'rect', 'ellipse']);
+const DATA_TOOLS = new Set([
+  'rangeX',
+  'rangeY',
+  'rangeXY',
+  'rangePan',
+  'vline',
+  'hline',
+  'vspan',
+  'hspan',
+  'pointlabel',
+  'scalebar',
+  'inset',
+]);
+const DATA_CLICK_TOOLS = new Set(['vline', 'hline', 'pointlabel', 'scalebar']);
+const DATA_LABELS = {
+  rangeX: 'Set X limits',
+  rangeY: 'Set Y limits',
+  rangeXY: 'Set XY limits',
+  rangePan: 'Pan data',
+  vline: 'Vertical guide',
+  hline: 'Horizontal guide',
+  vspan: 'X band',
+  hspan: 'Y band',
+  pointlabel: 'Point annotation',
+  scalebar: 'Scale bar',
+  inset: 'Inset',
+};
+let viewportSequence = 0;
+const HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
+const CURSORS = {
+  nw: 'nwse-resize',
+  se: 'nwse-resize',
+  ne: 'nesw-resize',
+  sw: 'nesw-resize',
+  n: 'ns-resize',
+  s: 'ns-resize',
+  e: 'ew-resize',
+  w: 'ew-resize',
+};
+const isInput = (target) => target?.closest?.('input,textarea,select,[contenteditable="true"]');
+const svg = (name, attributes = {}) => {
+  const element = document.createElementNS(SVG, name);
+  for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, String(value));
+  return element;
+};
+const finite = (value) => Number.isFinite(Number(value));
+
+export function createViewport(host, callbacks = {}) {
+  const document = host.ownerDocument || globalThis.document;
+  const owner = document.defaultView || window;
+  const scheduler = owner === window ? globalThis : owner;
+  host.classList.add('pfe-viewport');
+  host.tabIndex = host.tabIndex < 0 ? 0 : host.tabIndex;
+  host.setAttribute('role', 'region');
+  host.setAttribute('aria-label', 'Canvas. Space-drag to pan, wheel to zoom.');
+  const paper = document.createElement('div');
+  paper.className = 'pfe-vp-paper';
+  const image = document.createElement('img');
+  image.className = 'pfe-vp-image';
+  image.alt = 'Current Matplotlib figure';
+  image.draggable = false;
+  paper.append(image);
+  const ghostLayer = document.createElement('div');
+  ghostLayer.className = 'pfe-vp-ghosts';
+  const overlay = svg('svg', { class: 'pfe-vp-overlay', 'aria-hidden': 'true' });
+  const dataClipId = `pfe-data-clip-${++viewportSequence}`;
+  const dataTip = document.createElement('div');
+  dataTip.className = 'pfe-vp-data-tip';
+  dataTip.hidden = true;
+  dataTip.setAttribute('aria-hidden', 'true');
+  const empty = document.createElement('div');
+  empty.className = 'pfe-vp-empty';
+  empty.textContent = 'Open a figure to begin';
+  host.append(paper, ghostLayer, overlay, empty, dataTip);
+
+  let state = {
+    scene: null,
+    selection: [],
+    groups: [],
+    drill: null,
+    tool: 'select',
+    snap: true,
+    locked: [],
+  };
+  let nodes = new Map(),
+    groups = new Map(),
+    groupParents = new Map();
+  let width = Math.max(1, host.clientWidth),
+    height = Math.max(1, host.clientHeight);
+  let view = { zoom: 1, x: 0, y: 0, fit: true };
+  let gesture = null,
+    hover = null,
+    space = false,
+    pointerInside = false;
+  let dataHover = null;
+  let frame = 0,
+    destroyed = false,
+    editor = null,
+    awaitingScene = false,
+    previews = new Map(),
+    guides = [];
+  let lastImage = null,
+    imageReady = false,
+    ghostRecords = [],
+    mask = null;
+  const cleanup = [];
+  const listen = (target, name, handler, options) => {
+    target.addEventListener(name, handler, options);
+    cleanup.push(() => target.removeEventListener(name, handler, options));
+  };
+  const emit = (name, ...args) => callbacks[name]?.(...args);
+  const sceneSize = () => [Number(state.scene?.width) || 1, Number(state.scene?.height) || 1];
+  const scale = () => sceneSize().map((value) => value * view.zoom);
+  const screenPoint = (p) => {
+    const s = scale();
+    return [view.x + p[0] * s[0], view.y + p[1] * s[1]];
+  };
+  const figurePoint = (p) => {
+    const s = scale();
+    return [(p[0] - view.x) / s[0], (p[1] - view.y) / s[1]];
+  };
+  const localPoint = (event) => {
+    const b = host.getBoundingClientRect();
+    return [event.clientX - b.left, event.clientY - b.top];
+  };
+  const isLocked = (id) => state.locked?.includes(id) || nodes.get(id)?.locked;
+  let alignmentPreview = null;
+  const lockedWithin = (id) => isLocked(id) || expandIds([id], groups, nodes).some(isLocked);
+  const getBox = (id) => {
+    if (groups.has(id))
+      return union(
+        expandIds([id], groups, nodes)
+          .filter((child) => isVisible(nodes.get(child)))
+          .map(getBox)
+      );
+    const node = nodes.get(id);
+    const box = previews.get(id) || node?.box;
+    if (!node?.clipBox || !box) return box;
+    const [x, y, w, h] = rect(box),
+      [u, v, p, q] = rect(node.clipBox);
+    if (!intersects(box, node.clipBox)) return null;
+    return [
+      Math.max(x, u),
+      Math.max(y, v),
+      Math.min(x + w, u + p) - Math.max(x, u),
+      Math.min(y + h, v + q) - Math.max(y, v),
+    ];
+  };
+  const selectionBounds = () => union(state.selection.map(getBox));
+  const activeNodes = (ids) =>
+    movableNodes(ids, groups, nodes).filter(
+      (node) =>
+        isVisible(node) &&
+        !isLocked(node.id) &&
+        !ids.some(
+          (id) => groups.has(id) && lockedWithin(id) && expandIds([id], groups, nodes).includes(node.id)
+        )
+    );
+  const layoutEligible = (id) => {
+    const moving = activeNodes([id]);
+    return moving.length && moving.every((node) => node.move !== 'data');
+  };
+  const nativeMove = (node, dx, dy) => movePatch(node, dx, dy, nodes.get(node.parent)?.box);
+  const nativeResize = (node, before, after) => resizePatch(node, before, after, nodes.get(node.parent)?.box);
+  const requestDraw = () => {
+    if (!frame && !destroyed) frame = scheduler.requestAnimationFrame(draw);
+  };
+  const notifyView = () => emit('onView', { zoom: view.zoom, fit: view.fit });
+
+  function setSelection(ids) {
+    const next = [...new Set(ids)].filter((id) => nodes.has(id) || groups.has(id));
+    state = { ...state, selection: next };
+    emit('onSelect', next);
+    requestDraw();
+  }
+  function updateMaps() {
+    nodes = new Map((state.scene?.nodes || []).map((node) => [node.id, node]));
+    groups = normalizeGroups(state.groups);
+    groupParents = new Map();
+    for (const group of groups.values()) for (const id of group.children) groupParents.set(id, group.id);
+  }
+  function promote(id) {
+    let result = id,
+      parent = groupParents.get(result),
+      seen = new Set();
+    while (parent && parent !== state.drill && !seen.has(parent)) {
+      seen.add(parent);
+      result = parent;
+      parent = groupParents.get(result);
+    }
+    if (state.drill && parent !== state.drill && result !== state.drill) return null;
+    return result === state.drill ? null : result;
+  }
+  function isVisible(node) {
+    const seen = new Set();
+    while (node && !seen.has(node.id)) {
+      if (node.props?.visible === false) return false;
+      seen.add(node.id);
+      node = nodes.get(node.parent);
+    }
+    return true;
+  }
+  function insetROI() {
+    if (state.tool !== 'select' || state.selection.length !== 1 || editor || space || awaitingScene)
+      return null;
+    if (gesture && gesture.type !== 'insetROI') return null;
+    const node = nodes.get(state.selection[0]),
+      parent = nodes.get(node?.parent);
+    if (
+      node?.kind !== 'inset' ||
+      !['axes', 'inset'].includes(parent?.kind) ||
+      node.props?.showBox === false ||
+      !isVisible(node) ||
+      !isVisible(parent) ||
+      isLocked(node.id) ||
+      isLocked(parent.id)
+    )
+      return null;
+    const source = node.roiBox,
+      panel = parent.box;
+    if (
+      !Array.isArray(source) ||
+      source.length !== 4 ||
+      !source.every(Number.isFinite) ||
+      !Array.isArray(panel) ||
+      panel.length !== 4 ||
+      !panel.every(Number.isFinite) ||
+      source[2] <= 0 ||
+      source[3] <= 0 ||
+      panel[2] <= 0 ||
+      panel[3] <= 0
+    )
+      return null;
+    // Do not send pathological transformed coordinates to SVG, even when a
+    // source ROI was far outside the current axes limits (e.g. logarithms).
+    if (
+      source.some((value) => Math.abs(value) > 100) ||
+      source[2] > panel[2] * 100 ||
+      source[3] > panel[3] * 100 ||
+      !intersects(source, panel)
+    )
+      return null;
+    const s = scale(),
+      minimum = [6 / s[0], 6 / s[1]],
+      epsilon = 1e-10;
+    const contained =
+      source[0] >= panel[0] - epsilon &&
+      source[1] >= panel[1] - epsilon &&
+      source[0] + source[2] <= panel[0] + panel[2] + epsilon &&
+      source[1] + source[3] <= panel[1] + panel[3] + epsilon;
+    return {
+      node,
+      parent,
+      box: [...source],
+      panel: [...panel],
+      minimum,
+      editable: contained && source[2] >= minimum[0] && source[3] >= minimum[1],
+    };
+  }
+  function roiAfter(g, world) {
+    const [x, y, w, h] = g.before,
+      [px, py, pw, ph] = g.panelBox;
+    const dx = world[0] - g.startFigure[0],
+      dy = world[1] - g.startFigure[1];
+    if (g.action === 'move') return [clamp(x + dx, px, px + pw - w), clamp(y + dy, py, py + ph - h), w, h];
+    let left = x,
+      top = y,
+      right = x + w,
+      bottom = y + h;
+    if (g.action.includes('w')) left = clamp(x + dx, px, right - g.minimum[0]);
+    if (g.action.includes('e')) right = clamp(right + dx, left + g.minimum[0], px + pw);
+    if (g.action.includes('n')) top = clamp(y + dy, py, bottom - g.minimum[1]);
+    if (g.action.includes('s')) bottom = clamp(bottom + dy, top + g.minimum[1], py + ph);
+    return [left, top, right - left, bottom - top];
+  }
+  const isPanel = (node) => ['axes', 'colorbar', 'inset', 'panel'].includes(node?.kind);
+  const isText = (node) => TEXT_KINDS.has(node?.kind) || ['legend', 'ticks'].includes(node?.kind);
+  function selectable(node) {
+    if (!node?.box || node.kind === 'figure' || !isVisible(node)) return false;
+    if (TEXT_KINDS.has(node.kind) && node.props?.text === '') return false;
+    if (state.selectKind === 'labels')
+      return (
+        TEXT_KINDS.has(node.kind) && /^\s*(?:\([a-z0-9]{1,3}\)|[a-z]\.?\s*$)/i.test(node.props?.text || '')
+      );
+    if (state.selectKind === 'text') return isText(node);
+    if (state.selectKind === 'panels') return isPanel(node);
+    return true;
+  }
+  function hitAt(point) {
+    if (!state.scene) return null;
+    const s = scale(),
+      candidates = [];
+    for (const node of nodes.values()) {
+      if (!selectable(node)) continue;
+      if (
+        node.kind === 'ticks' &&
+        node.labelBoxes?.length &&
+        !node.labelBoxes.some((b) => contains(b, point, [2 / s[0], 2 / s[1]]))
+      )
+        continue;
+      const id = promote(node.id);
+      if (!id) continue;
+      const pageWidth = Number(nodes.get('fig')?.props?.width);
+      const pointScale =
+        pageWidth > 0
+          ? (s[0] * 25.4) / (pageWidth * 72)
+          : ((Number(nodes.get('fig')?.props?.dpi) || 100) / 72) * view.zoom;
+      const markerRadius =
+        node.kind === 'scatter'
+          ? (Math.sqrt(Math.max(0, Number(node.props?.size) || 0)) * pointScale) / 2
+          : node.props?.marker && node.props.marker !== 'none'
+            ? ((Number(node.props.markersize) || 0) * pointScale) / 2
+            : 0;
+      let distance = hitDistance(
+        node,
+        point,
+        s,
+        Math.max(5, ((Number(node.props?.linewidth) || 0) * pointScale) / 2 + 3, markerRadius + 3)
+      );
+      if (
+        !Number.isFinite(distance) &&
+        TEXT_KINDS.has(node.kind) &&
+        contains(node.box, point, [3 / s[0], 3 / s[1]])
+      )
+        distance = 3;
+      if (!Number.isFinite(distance)) continue;
+      const b = rect(node.box),
+        area = b[2] * b[3];
+      const priority =
+        TEXT_KINDS.has(node.kind) || node.kind === 'legend' || node.kind === 'ticks'
+          ? 4
+          : node.move === 'data' && ['vline', 'hline'].includes(node.kind)
+            ? 3.5
+            : node.paths?.length || node.points?.length
+              ? 3
+              : node.kind === 'axes' || node.kind === 'colorbar' || node.kind === 'inset'
+                ? 1
+                : 2;
+      candidates.push({ id, node, distance, area, priority });
+    }
+    candidates.sort((a, b) => b.priority - a.priority || a.distance - b.distance || a.area - b.area);
+    return candidates[0]?.id || null;
+  }
+  function eligibleIds() {
+    return [
+      ...new Set(
+        [...nodes.keys()]
+          .filter((id) => selectable(nodes.get(id)))
+          .map(promote)
+          .filter(Boolean)
+      ),
+    ];
+  }
+  function marqueeIds(g) {
+    const box = rect([
+      g.startFigure[0],
+      g.startFigure[1],
+      g.currentFigure[0] - g.startFigure[0],
+      g.currentFigure[1] - g.startFigure[1],
+    ]);
+    const crosses = g.currentFigure[0] < g.startFigure[0];
+    const matches = eligibleIds().filter((id) => {
+      const node = nodes.get(id),
+        b = getBox(id);
+      if (!b || (b[2] === 0 && b[3] === 0)) return false;
+      const center = [b[0] + b[2] / 2, b[1] + b[3] / 2];
+      // A narrow sweep over labels must not select the underlying axes/image.
+      if (isPanel(node) || groups.has(id)) return contains(box, center);
+      if (node.kind === 'ticks' && node.labelBoxes?.length)
+        return node.labelBoxes.some((t) => contains(box, [t[0] + t[2] / 2, t[1] + t[3] / 2]));
+      if (isText(node)) return crosses ? intersects(box, b) : contains(box, center);
+      if (node.move && node.move !== 'data') return crosses ? intersects(box, b) : contains(box, center);
+      return false;
+    });
+    // Linked text stays in the selection. movableNodes moves it only once.
+    return [...new Set([...g.initialSelection, ...matches])];
+  }
+  function selectedAncestor(id) {
+    const seen = new Set();
+    while (id && !seen.has(id)) {
+      seen.add(id);
+      const promoted = promote(id);
+      if (state.selection.includes(promoted)) return promoted;
+      if (state.selection.includes(id)) return id;
+      id = nodes.get(id)?.parent;
+    }
+    return null;
+  }
+  function canResize() {
+    if (!state.selection.length || state.selection.some(lockedWithin)) return false;
+    const moving = activeNodes(state.selection);
+    if (!moving.length) return false;
+    if (state.selection.length === 1 && !groups.has(state.selection[0])) return !!moving[0].resize;
+    // Text scales with a group; fixed data artists must remain inside their axes.
+    const expanded = expandIds(state.selection, groups, nodes);
+    return expanded.every((id) => {
+      const node = nodes.get(id);
+      if (node.resize || (TEXT_KINDS.has(node.kind) && node.move && finite(node.props?.size))) return true;
+      let parent = node.parent,
+        seen = new Set();
+      while (parent && !seen.has(parent)) {
+        seen.add(parent);
+        if (moving.some((n) => n.id === parent && n.resize)) return true;
+        parent = nodes.get(parent)?.parent;
+      }
+      return false;
+    });
+  }
+
+  function drawRect(box, className, attributes = {}) {
+    if (!box) return null;
+    const [x, y, w, h] = rect(box),
+      [sx, sy] = screenPoint([x, y]),
+      s = scale();
+    const element = svg('rect', {
+      x: sx,
+      y: sy,
+      width: Math.max(0, w * s[0]),
+      height: Math.max(0, h * s[1]),
+      class: className,
+      ...attributes,
+    });
+    overlay.append(element);
+    return element;
+  }
+  function drawGuide(guide) {
+    const s = scale();
+    if (guide.kind === 'gap') {
+      for (const span of guide.spans) {
+        const a = guide.axis === 0 ? [span[0], guide.value] : [guide.value, span[0]];
+        const b = guide.axis === 0 ? [span[1], guide.value] : [guide.value, span[1]];
+        const p = screenPoint(a),
+          q = screenPoint(b);
+        overlay.append(svg('line', { x1: p[0], y1: p[1], x2: q[0], y2: q[1], class: 'pfe-vp-guide' }));
+        for (const k of [p, q])
+          overlay.append(
+            svg(
+              'line',
+              guide.axis === 0
+                ? { x1: k[0], x2: k[0], y1: k[1] - 3, y2: k[1] + 3, class: 'pfe-vp-guide' }
+                : { x1: k[0] - 3, x2: k[0] + 3, y1: k[1], y2: k[1], class: 'pfe-vp-guide' }
+            )
+          );
+        const label = svg('text', {
+          x: (p[0] + q[0]) / 2 + (guide.axis ? 6 : 0),
+          y: (p[1] + q[1]) / 2 - (guide.axis ? 0 : 5),
+          'text-anchor': guide.axis ? 'start' : 'middle',
+          class: 'pfe-vp-guide-label',
+        });
+        label.textContent = `${Math.round(guide.gap * s[guide.axis])}`;
+        overlay.append(label);
+      }
+      return;
+    }
+    const a = screenPoint(guide.axis === 0 ? [guide.value, guide.from] : [guide.from, guide.value]);
+    const b = screenPoint(guide.axis === 0 ? [guide.value, guide.to] : [guide.to, guide.value]);
+    overlay.append(
+      svg('line', {
+        x1: a[0] - (guide.axis ? 8 : 0),
+        y1: a[1] - (guide.axis ? 0 : 8),
+        x2: b[0] + (guide.axis ? 8 : 0),
+        y2: b[1] + (guide.axis ? 0 : 8),
+        class: 'pfe-vp-guide',
+      })
+    );
+  }
+  function draw() {
+    frame = 0;
+    const [iw, ih] = sceneSize();
+    paper.hidden = !state.scene;
+    empty.hidden = !!state.scene;
+    paper.style.width = `${iw}px`;
+    paper.style.height = `${ih}px`;
+    paper.style.transform = `translate(${view.x}px,${view.y}px) scale(${view.zoom})`;
+    overlay.replaceChildren();
+    dataTip.hidden = true;
+    if (!state.scene) return;
+    if (hover && !state.selection.includes(hover) && !gesture && state.tool === 'select' && !editor)
+      drawRect(getBox(hover), 'pfe-vp-hover');
+    for (const id of state.selection) {
+      let className = 'pfe-vp-selection';
+      if (groups.has(id)) className += ' is-group';
+      if (lockedWithin(id) || !activeNodes([id]).length) className += ' is-locked';
+      drawRect(getBox(id), className);
+    }
+    const bounds = selectionBounds();
+    if (state.selection.length > 1) drawRect(bounds, 'pfe-vp-selection');
+    drawInsetROI();
+    if (
+      bounds &&
+      canResize() &&
+      !editor &&
+      !DATA_TOOLS.has(state.tool) &&
+      (!gesture || gesture.type === 'resize')
+    ) {
+      const [x, y, w, h] = rect(bounds),
+        points = [
+          [x, y],
+          [x + w / 2, y],
+          [x + w, y],
+          [x + w, y + h / 2],
+          [x + w, y + h],
+          [x + w / 2, y + h],
+          [x, y + h],
+          [x, y + h / 2],
+        ];
+      const sizes = scale(),
+        slim = w * sizes[0] < 34 || h * sizes[1] < 34;
+      const textOnly = activeNodes(state.selection).every((n) => TEXT_KINDS.has(n.kind));
+      points.forEach((point, index) => {
+        const p = screenPoint(point),
+          handle = HANDLES[index];
+        // A line of panel tags can be only 14 px tall. Opposing edge hit
+        // areas otherwise cover the entire draggable center of the selection.
+        if ((slim || textOnly) && handle.length === 1) return;
+        if (slim || textOnly) {
+          p[0] += handle.includes('w') ? -5 : 5;
+          p[1] += handle.includes('n') ? -5 : 5;
+        }
+        const hit = svg('rect', {
+          x: p[0] - 7,
+          y: p[1] - 7,
+          width: 14,
+          height: 14,
+          class: 'pfe-vp-handle-hit',
+          'data-handle': handle,
+        });
+        hit.style.cursor = CURSORS[handle];
+        overlay.append(hit);
+        const visible = svg('rect', {
+          x: Math.round(p[0]) - 3.5,
+          y: Math.round(p[1]) - 3.5,
+          width: 7,
+          height: 7,
+          rx: 0.3,
+          class: 'pfe-vp-handle',
+          'data-handle': handle,
+        });
+        visible.style.cursor = CURSORS[handle];
+        overlay.append(visible);
+      });
+    }
+    if (gesture?.type === 'marquee' && gesture.moved) {
+      const ids = marqueeIds(gesture);
+      for (const id of ids) drawRect(getBox(id), 'pfe-marquee-candidate');
+      if (ids.length) {
+        const [x, y] = screenPoint(gesture.currentFigure);
+        dataTip.textContent = ids.length + ' selected';
+        dataTip.style.left = Math.max(4, Math.min(width - 105, x + 10)) + 'px';
+        dataTip.style.top = Math.max(4, Math.min(height - 32, y + 10)) + 'px';
+        dataTip.hidden = false;
+      }
+    }
+    if (gesture?.type === 'marquee')
+      drawRect(
+        [
+          gesture.startFigure[0],
+          gesture.startFigure[1],
+          gesture.currentFigure[0] - gesture.startFigure[0],
+          gesture.currentFigure[1] - gesture.startFigure[1],
+        ],
+        `pfe-vp-marquee${gesture.currentFigure[0] < gesture.startFigure[0] ? ' is-crossing' : ''}`
+      );
+    if (gesture?.type === 'draw') drawNewElement(gesture);
+    if (gesture?.type === 'data' || gesture?.type === 'dataMove') drawDataGesture(gesture);
+    else if (dataHover && DATA_TOOLS.has(state.tool) && !space)
+      drawDataGesture({
+        tool: state.tool,
+        panel: dataHover.panel,
+        startFigure: dataHover.point,
+        currentFigure: dataHover.point,
+        hovering: true,
+      });
+    for (const guide of guides) drawGuide(guide);
+    if (alignmentPreview && !gesture) {
+      for (const box of alignmentPreview.moved) drawRect(box, 'pfe-align-preview');
+      drawRect(alignmentPreview.target, 'pfe-align-target');
+      drawGuide(alignmentPreview.guide);
+    }
+    updateGhostPositions();
+  }
+  function drawInsetROI() {
+    const roi = insetROI();
+    if (!roi) return;
+    const box = gesture?.type === 'insetROI' ? gesture.after : roi.box;
+    const [px, py, pw, ph] = roi.panel,
+      right = Math.min(box[0] + box[2], px + pw),
+      bottom = Math.min(box[1] + box[3], py + ph);
+    const visible = [
+      Math.max(px, box[0]),
+      Math.max(py, box[1]),
+      right - Math.max(px, box[0]),
+      bottom - Math.max(py, box[1]),
+    ];
+    drawRect(visible, `pfe-vp-roi-outline${gesture?.type === 'insetROI' ? ' is-editing' : ''}`, {
+      'data-roi-id': roi.node.id,
+    });
+    if (!roi.editable) return;
+    const [x, y, w, h] = box,
+      s = scale(),
+      controls = svg('g', { class: 'pfe-vp-roi-controls', 'data-roi-id': roi.node.id });
+    overlay.append(controls);
+    const hit = drawRect(box, 'pfe-vp-roi-border', { 'data-roi-action': 'move', 'data-roi-id': roi.node.id });
+    controls.append(hit);
+    const p = screenPoint([x, y]),
+      tabWidth = Math.min(30, w * s[0]),
+      tabHeight = Math.min(15, h * s[1]);
+    const tab = svg('g', { class: 'pfe-vp-roi-grab', 'data-roi-action': 'move', 'data-roi-id': roi.node.id });
+    tab.append(
+      svg('rect', {
+        x: p[0] + (w * s[0]) / 2 - tabWidth / 2,
+        y: p[1],
+        width: tabWidth,
+        height: tabHeight,
+        rx: 2,
+      })
+    );
+    if (tabWidth >= 24 && tabHeight >= 12) {
+      const text = svg('text', { x: p[0] + (w * s[0]) / 2, y: p[1] + 10.5, 'text-anchor': 'middle' });
+      text.textContent = 'ROI';
+      tab.append(text);
+    }
+    const title = svg('title');
+    title.textContent = 'Move the source region or drag a corner to resize';
+    tab.append(title);
+    controls.append(tab);
+    for (const [handle, point] of [
+      ['nw', [x, y]],
+      ['ne', [x + w, y]],
+      ['se', [x + w, y + h]],
+      ['sw', [x, y + h]],
+    ]) {
+      const q = screenPoint(point),
+        area = svg('rect', {
+          x: q[0] - 9,
+          y: q[1] - 9,
+          width: 18,
+          height: 18,
+          class: 'pfe-vp-roi-handle-hit',
+          'data-roi-action': handle,
+          'data-roi-id': roi.node.id,
+        });
+      area.style.cursor = CURSORS[handle];
+      controls.append(area);
+      const dot = svg('rect', {
+        x: Math.round(q[0]) - 3.5,
+        y: Math.round(q[1]) - 3.5,
+        width: 7,
+        height: 7,
+        rx: 0.5,
+        class: 'pfe-vp-roi-handle',
+        'data-roi-action': handle,
+        'data-roi-id': roi.node.id,
+      });
+      dot.style.cursor = CURSORS[handle];
+      controls.append(dot);
+    }
+  }
+  function drawDataGesture(g) {
+    const panel = nodes.get(g.panel);
+    if (!panel?.box) return;
+    const box = rect(panel.box),
+      a = g.startFigure,
+      b = g.currentFigure || a,
+      s = scale();
+    const p = screenPoint([box[0], box[1]]),
+      q = screenPoint([box[0] + box[2], box[1] + box[3]]);
+    const defs = svg('defs'),
+      clip = svg('clipPath', { id: dataClipId, clipPathUnits: 'userSpaceOnUse' });
+    clip.append(svg('rect', { x: p[0], y: p[1], width: q[0] - p[0], height: q[1] - p[1] }));
+    defs.append(clip);
+    overlay.append(defs);
+    const layer = svg('g', { 'clip-path': `url(#${dataClipId})`, class: 'pfe-vp-data-preview' });
+    overlay.append(layer);
+    drawRect(box, 'pfe-vp-data-panel');
+    const line = (u, v, className = 'pfe-vp-data-crosshair') => {
+      const c = screenPoint(u),
+        d = screenPoint(v);
+      layer.append(svg('line', { x1: c[0], y1: c[1], x2: d[0], y2: d[1], class: className }));
+    };
+    const band = (region) => {
+      const element = drawRect(region, 'pfe-vp-data-band');
+      layer.append(element);
+    };
+    const tool = g.tool;
+    if (g.type === 'dataMove') {
+      const moved = previews.get(g.node.id);
+      if (moved) band(moved);
+      line(a, b, 'pfe-vp-data-motion');
+    } else if (['rangeX', 'vspan'].includes(tool) && !g.hovering)
+      band([Math.min(a[0], b[0]), box[1], Math.abs(b[0] - a[0]), box[3]]);
+    else if (['rangeY', 'hspan'].includes(tool) && !g.hovering)
+      band([box[0], Math.min(a[1], b[1]), box[2], Math.abs(b[1] - a[1])]);
+    else if (['rangeXY', 'inset'].includes(tool) && !g.hovering)
+      band([Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.abs(b[0] - a[0]), Math.abs(b[1] - a[1])]);
+    else if (tool === 'rangePan' && !g.hovering) {
+      line(a, b, 'pfe-vp-data-motion');
+      const start = screenPoint(a);
+      layer.append(svg('circle', { cx: start[0], cy: start[1], r: 3, class: 'pfe-vp-data-origin' }));
+    }
+    const guidePoint = DATA_CLICK_TOOLS.has(tool) ? a : b;
+    if (!['hline', 'rangeY', 'hspan'].includes(tool))
+      line(
+        [guidePoint[0], box[1]],
+        [guidePoint[0], box[1] + box[3]],
+        tool === 'vline' ? 'pfe-vp-data-reference' : undefined
+      );
+    if (!['vline', 'rangeX', 'vspan'].includes(tool))
+      line(
+        [box[0], guidePoint[1]],
+        [box[0] + box[2], guidePoint[1]],
+        tool === 'hline' ? 'pfe-vp-data-reference' : undefined
+      );
+    if (tool === 'pointlabel') {
+      const c = screenPoint(a);
+      layer.append(svg('circle', { cx: c[0], cy: c[1], r: 3.5, class: 'pfe-vp-data-origin' }));
+    }
+    if (tool === 'scalebar') {
+      const c = [a[0] + box[2] * 0.18, a[1]];
+      line(a, c, 'pfe-vp-data-reference');
+      for (const k of [a, c]) line([k[0], k[1] - 4 / s[1]], [k[0], k[1] + 4 / s[1]], 'pfe-vp-data-reference');
+    }
+    const current = screenPoint(b);
+    const title = g.type === 'dataMove' ? 'Move guide' : DATA_LABELS[tool];
+    const details = emit('onDataReadout', panel, g);
+    dataTip.textContent =
+      title +
+      ' · ' +
+      (details ||
+        (panel.name || 'Panel') +
+          (g.hovering ? (DATA_CLICK_TOOLS.has(tool) ? ' · Click' : ' · Drag') : ' · Esc to cancel'));
+    dataTip.hidden = false;
+    dataTip.style.left = `${clamp(current[0] + 14, 8, Math.max(8, width - 250))}px`;
+    dataTip.style.top = `${clamp(current[1] + 18, 8, Math.max(8, height - 38))}px`;
+  }
+  function drawNewElement(g) {
+    const a = screenPoint(g.startFigure),
+      b = screenPoint(g.currentFigure);
+    if (g.tool === 'segment' || g.tool === 'arrow') {
+      overlay.append(svg('line', { x1: a[0], y1: a[1], x2: b[0], y2: b[1], class: 'pfe-vp-drawing' }));
+      if (g.tool === 'arrow') {
+        const angle = Math.atan2(b[1] - a[1], b[0] - a[0]);
+        const p1 = [b[0] - 9 * Math.cos(angle - 0.45), b[1] - 9 * Math.sin(angle - 0.45)],
+          p2 = [b[0] - 9 * Math.cos(angle + 0.45), b[1] - 9 * Math.sin(angle + 0.45)];
+        overlay.append(
+          svg('path', {
+            d: `M${p1[0]},${p1[1]} L${b[0]},${b[1]} L${p2[0]},${p2[1]}`,
+            class: 'pfe-vp-drawing',
+            fill: 'none',
+          })
+        );
+      }
+    } else if (g.tool === 'ellipse')
+      overlay.append(
+        svg('ellipse', {
+          cx: (a[0] + b[0]) / 2,
+          cy: (a[1] + b[1]) / 2,
+          rx: Math.abs(a[0] - b[0]) / 2,
+          ry: Math.abs(a[1] - b[1]) / 2,
+          class: 'pfe-vp-drawing',
+        })
+      );
+    else
+      drawRect(
+        [
+          g.startFigure[0],
+          g.startFigure[1],
+          g.currentFigure[0] - g.startFigure[0],
+          g.currentFigure[1] - g.startFigure[1],
+        ],
+        'pfe-vp-drawing'
+      );
+  }
+  function fit(notify = true) {
+    if (!state.scene) return;
+    const [iw, ih] = sceneSize(),
+      padding = Math.min(48, Math.max(20, Math.min(width, height) * 0.075));
+    view.zoom = clamp(Math.min((width - padding * 2) / iw, (height - padding * 2) / ih), 0.03, 16);
+    view.x = (width - iw * view.zoom) / 2;
+    view.y = (height - ih * view.zoom) / 2;
+    view.fit = true;
+    if (notify) notifyView();
+    requestDraw();
+  }
+  function zoomTo(value, anchor = [width / 2, height / 2]) {
+    if (!state.scene || (gesture && gesture.type !== 'pan')) return;
+    const at = figurePoint(anchor),
+      s = sceneSize();
+    view.zoom = clamp(value, 0.03, 16);
+    view.x = anchor[0] - at[0] * s[0] * view.zoom;
+    view.y = anchor[1] - at[1] * s[1] * view.zoom;
+    view.fit = false;
+    notifyView();
+    requestDraw();
+  }
+  function resize() {
+    const oldWidth = width,
+      oldHeight = height;
+    if (!host.clientWidth || !host.clientHeight) return;
+    width = Math.max(1, host.clientWidth);
+    height = Math.max(1, host.clientHeight);
+    if (view.fit) fit();
+    else {
+      view.x += (width - oldWidth) / 2;
+      view.y += (height - oldHeight) / 2;
+      requestDraw();
+    }
+  }
+  function clearGhosts() {
+    ghostLayer.replaceChildren();
+    ghostRecords = [];
+    if (mask) {
+      mask.remove();
+      mask = null;
+      image.style.visibility = '';
+    }
+  }
+  async function nativeLayers(moving, activeGesture) {
+    // Until the isolated Agg layers arrive, the local crop follows the cursor.
+    // When ready, composite transparent artists locally with no per-frame RPC.
+    if (!callbacks.onLayers || !activeGesture || moving.length > 24) return;
+    try {
+      const result = await callbacks.onLayers(moving.map((n) => n.id));
+      if (gesture !== activeGesture || !result?.background || !result.layers?.length) return;
+      const decode = async (src) => {
+        const img = document.createElement('img');
+        img.src = src;
+        img.draggable = false;
+        img.alt = '';
+        await img.decode();
+        return img;
+      };
+      const [background, ...bitmaps] = await Promise.all([
+        decode(result.background),
+        ...result.layers.map((layer) => decode(layer.image)),
+      ]);
+      if (gesture !== activeGesture || destroyed) return;
+      clearGhosts();
+      mask = background;
+      mask.className = 'pfe-vp-mask';
+      paper.append(mask);
+      image.style.visibility = 'hidden';
+      result.layers.forEach((layer, index) => {
+        const canvas = bitmaps[index],
+          node = nodes.get(layer.id);
+        canvas.className = 'pfe-vp-ghost is-native';
+        ghostLayer.append(canvas);
+        ghostRecords.push({ canvas, node, box: layer.box });
+      });
+      updateGhostPositions();
+    } catch {
+      /* A custom artist may not support separate drawing. The full render is authoritative. */
+    }
+  }
+  function visualBox(node) {
+    const boxes = [node.box];
+    if (isPanel(node)) {
+      for (const child of nodes.values()) {
+        let parent = child.parent,
+          seen = new Set();
+        while (parent && !seen.has(parent)) {
+          seen.add(parent);
+          if (parent === node.id) {
+            if (child.props?.visible !== false) boxes.push(getBox(child.id));
+            break;
+          }
+          parent = nodes.get(parent)?.parent;
+        }
+      }
+    }
+    return union(boxes);
+  }
+  function createGhosts(moving) {
+    clearGhosts();
+    if (!imageReady) return;
+    const activeGesture = gesture;
+    if (callbacks.onLayers)
+      scheduler.requestAnimationFrame(() => {
+        if (gesture === activeGesture) nativeLayers(moving, activeGesture);
+      });
+    const [iw, ih] = sceneSize();
+    for (const node of moving) {
+      const box = visualBox(node);
+      if (!box || box[2] <= 0 || box[3] <= 0) continue;
+      const pad = 2 / Math.max(iw, ih),
+        x = Math.max(0, box[0] - pad),
+        y = Math.max(0, box[1] - pad);
+      const right = Math.min(1, box[0] + box[2] + pad),
+        bottom = Math.min(1, box[1] + box[3] + pad);
+      if (right <= x || bottom <= y) continue;
+      const canvas = document.createElement('canvas');
+      canvas.className = 'pfe-vp-ghost';
+      canvas.width = Math.max(1, Math.ceil((right - x) * iw));
+      canvas.height = Math.max(1, Math.ceil((bottom - y) * ih));
+      const context = canvas.getContext('2d');
+      if (!context) continue;
+      context.drawImage(
+        image,
+        x * iw,
+        y * ih,
+        (right - x) * iw,
+        (bottom - y) * ih,
+        0,
+        0,
+        canvas.width,
+        canvas.height
+      );
+      ghostLayer.append(canvas);
+      ghostRecords.push({ canvas, node, box: [x, y, right - x, bottom - y] });
+    }
+  }
+  function updateGhostPositions() {
+    const s = scale();
+    for (const record of ghostRecords) {
+      const before = rect(record.node.box),
+        after = previews.get(record.node.id) || before;
+      const sx = before[2] ? after[2] / before[2] : 1,
+        sy = before[3] ? after[3] / before[3] : 1;
+      const x = after[0] + (record.box[0] - before[0]) * sx,
+        y = after[1] + (record.box[1] - before[1]) * sy,
+        p = screenPoint([x, y]);
+      record.canvas.style.left = `${p[0]}px`;
+      record.canvas.style.top = `${p[1]}px`;
+      record.canvas.style.width = `${record.box[2] * s[0] * sx}px`;
+      record.canvas.style.height = `${record.box[3] * s[1] * sy}px`;
+    }
+  }
+  function snapCandidates(ids) {
+    const excluded = new Set(expandIds(ids, groups, nodes));
+    // Child artist geometry follows an axes move and cannot snap to its old location.
+    for (const node of nodes.values()) {
+      let parent = node.parent,
+        seen = new Set();
+      while (parent && !seen.has(parent)) {
+        if (excluded.has(parent)) {
+          excluded.add(node.id);
+          break;
+        }
+        seen.add(parent);
+        parent = nodes.get(parent)?.parent;
+      }
+    }
+    // A group competes as one snap candidate. Its internal edges would
+    // otherwise pull the moving group away from the intended outer edge.
+    const grouped = [];
+    for (const [id] of groups) {
+      if (groupParents.has(id) && groupParents.get(id) !== state.drill) continue;
+      const children = expandIds([id], groups, nodes);
+      if (id === state.drill || children.some((child) => excluded.has(child))) continue;
+      const box = getBox(id);
+      if (!box) continue;
+      grouped.push({ id, box });
+      children.forEach((child) => excluded.add(child));
+    }
+    const result = [...nodes.values()]
+      .filter(
+        (node) => !excluded.has(node.id) && node.id !== 'fig' && node.box && node.move && isVisible(node)
+      )
+      .map((node) => ({ id: node.id, box: node.box }));
+    result.unshift(...grouped);
+    result.push({ id: '__page', box: [0, 0, 1, 1] });
+    return result;
+  }
+  function setMovePreview(g, delta) {
+    previews = new Map();
+    for (const node of g.moving) {
+      const b = rect(node.box);
+      const dx = node.moveAxis === 'y' ? 0 : delta[0],
+        dy = node.moveAxis === 'x' ? 0 : delta[1];
+      previews.set(node.id, [b[0] + dx, b[1] + dy, b[2], b[3]]);
+    }
+    // Outline all selected children, including implicit artist descendants.
+    for (const id of expandIds(g.ids, groups, nodes)) {
+      if (previews.has(id)) continue;
+      const b = nodes.get(id)?.box;
+      if (b) previews.set(id, [b[0] + delta[0], b[1] + delta[1], b[2], b[3]]);
+    }
+    g.delta = delta;
+  }
+  function capture(event, data) {
+    gesture = { pointerId: event.pointerId, startScreen: localPoint(event), moved: false, ...data };
+    try {
+      host.setPointerCapture(event.pointerId);
+    } catch {
+      /* Synthetic pointer events have no active pointer. */
+    }
+    event.preventDefault();
+    requestDraw();
+  }
+  function pointerDown(event) {
+    if (gesture || isInput(event.target) || (event.button !== 0 && event.button !== 1) || !state.scene)
+      return;
+    host.focus({ preventScroll: true });
+    const p = localPoint(event),
+      world = figurePoint(p);
+    if (event.button === 1 || space || state.tool === 'pan') {
+      capture(event, { type: 'pan', initialView: { ...view } });
+      host.dataset.cursor = 'panning';
+      return;
+    }
+    if (awaitingScene) {
+      emit('onStatus', 'Updating figure');
+      return;
+    }
+    const roiControl = event.target.closest?.('[data-roi-action]'),
+      roi = roiControl ? insetROI() : null;
+    if (roi?.editable && roiControl.dataset.roiId === roi.node.id) {
+      const action = roiControl.dataset.roiAction;
+      if (['move', 'nw', 'ne', 'se', 'sw'].includes(action)) {
+        capture(event, {
+          type: 'insetROI',
+          id: roi.node.id,
+          panel: roi.parent.id,
+          action,
+          startFigure: world,
+          before: roi.box,
+          after: roi.box,
+          panelBox: roi.panel,
+          minimum: roi.minimum,
+        });
+        hover = null;
+        host.dataset.cursor = action === 'move' ? 'panning' : `roi-${action}`;
+        return;
+      }
+    }
+    if (DATA_TOOLS.has(state.tool)) {
+      const panel = resolveDataPanel(world, state.selection, groups, nodes);
+      if (!panel) {
+        emit('onStatus', 'Start inside a data panel');
+        event.preventDefault();
+        return;
+      }
+      dataHover = null;
+      capture(event, {
+        type: 'data',
+        tool: state.tool,
+        panel: panel.id,
+        startFigure: world,
+        currentFigure: world,
+        snapSample: !!event.shiftKey,
+        useSelection: state.tool.startsWith('range') && !!(event.ctrlKey || event.metaKey),
+      });
+      host.dataset.cursor = state.tool === 'rangePan' ? 'panning' : 'draw';
+      return;
+    }
+    if (state.tool === 'note') {
+      if (contains([0, 0, 1, 1], world))
+        emit('onCreate', 'note', {
+          x: world[0],
+          y: world[1],
+          text: 'Text',
+          size: 12,
+          color: '#182331',
+          ha: 'left',
+          va: 'top',
+        });
+      event.preventDefault();
+      return;
+    }
+    if (DRAW_TOOLS.has(state.tool)) {
+      if (contains([0, 0, 1, 1], world))
+        capture(event, {
+          type: 'draw',
+          tool: state.tool,
+          startFigure: world,
+          currentFigure: world,
+        });
+      return;
+    }
+    if (event.ctrlKey || event.metaKey) {
+      capture(event, {
+        type: 'marquee',
+        startFigure: world,
+        currentFigure: world,
+        initialSelection: event.shiftKey ? [...state.selection] : [],
+        toggle: hitAt(world),
+      });
+      return;
+    }
+    const handle = event.target.closest?.('[data-handle]')?.dataset.handle;
+    if (handle && canResize()) {
+      const moving = activeNodes(state.selection);
+      capture(event, {
+        type: 'resize',
+        handle,
+        ids: [...state.selection],
+        moving,
+        startFigure: world,
+        before: selectionBounds(),
+        after: selectionBounds(),
+        candidates: snapCandidates(state.selection),
+      });
+      createGhosts(moving);
+      return;
+    }
+    if (callbacks.onOrbit && !event.altKey && !event.shiftKey && !state.drill) {
+      const panel = [...nodes.values()].find(
+        (n) =>
+          n.kind === 'axes' && isVisible(n) && (n.props.native3D || n.props.surface) && contains(n.box, world)
+      );
+      if (panel && !isLocked(panel.id)) {
+        setSelection([panel.id]);
+        emit('onCamera', panel.id);
+        if (callbacks.onAllowOrbit && !emit('onAllowOrbit')) {
+          event.preventDefault();
+          return;
+        }
+        capture(event, {
+          type: 'orbit',
+          id: panel.id,
+          azimuth: state.edits?.[panel.id]?.azimuth ?? panel.props.azimuth,
+          elevation: state.edits?.[panel.id]?.elevation ?? panel.props.elevation,
+          current: null,
+        });
+        host.dataset.cursor = 'panning';
+        return;
+      }
+    }
+    let hit = hitAt(world);
+    if (hit && event.altKey) {
+      const parent = nodes.get(hit)?.parent;
+      if (nodes.get(parent)?.kind === 'axes') hit = promote(parent) || hit;
+    }
+    const rawHit = hit;
+    // Keep an established multi-selection draggable even between its glyphs.
+    // A click without motion still selects the actual object underneath.
+    const bounds = selectionBounds();
+    if (
+      !event.shiftKey &&
+      !event.altKey &&
+      state.selection.length > 1 &&
+      bounds &&
+      contains(bounds, world) &&
+      !state.selection.includes(hit)
+    ) {
+      const moving = activeNodes(state.selection);
+      if (moving.length && moving.every((n) => n.move !== 'data')) {
+        capture(event, {
+          type: 'move',
+          clickTarget: hit,
+          clearOnClick: !hit,
+          ids: [...state.selection],
+          moving,
+          startFigure: world,
+          before: bounds,
+          delta: [0, 0],
+          candidates: snapCandidates(state.selection),
+        });
+        return;
+      }
+    }
+    const ancestor = hit && !event.shiftKey && !event.altKey ? selectedAncestor(hit) : null;
+    if (ancestor) hit = ancestor;
+    // Heatmaps cover their axes. A click selects the image, a drag moves
+    // its movable parent. Never change individual sample coordinates.
+    const imageParent = nodes.get(hit)?.kind === 'image' ? nodes.get(hit)?.parent : null;
+    if (
+      imageParent &&
+      !event.altKey &&
+      !event.shiftKey &&
+      isPanel(nodes.get(imageParent)) &&
+      !isLocked(imageParent) &&
+      !isLocked(hit)
+    )
+      hit = promote(imageParent);
+    if (hit) {
+      let ids = [...state.selection];
+      if (event.shiftKey) {
+        if (ids.includes(hit)) {
+          setSelection(ids.filter((id) => id !== hit));
+          event.preventDefault();
+          return;
+        }
+        ids.push(hit);
+        setSelection(ids);
+      } else if (!ids.includes(hit)) {
+        ids = [hit];
+        setSelection(ids);
+      }
+      const moving = activeNodes(ids);
+      if (moving.length) {
+        const dataNodes = moving.filter((node) => node.move === 'data');
+        if (dataNodes.length) {
+          if (moving.length !== 1 || expandIds(ids, groups, nodes).length !== 1) {
+            emit('onStatus', 'Move one data guide at a time');
+            event.preventDefault();
+            return;
+          }
+          const node = dataNodes[0],
+            panel = owningPanel(node.parent || node.props?.panel, nodes);
+          if (!panel) {
+            emit('onStatus', 'Cannot find the panel for this guide');
+            event.preventDefault();
+            return;
+          }
+          capture(event, {
+            type: 'dataMove',
+            panel: panel.id,
+            node,
+            tool: node.kind,
+            startFigure: world,
+            currentFigure: world,
+            delta: [0, 0],
+          });
+          return;
+        }
+        capture(event, {
+          type: 'move',
+          clickTarget: !event.shiftKey && hit !== rawHit ? rawHit : null,
+          ids,
+          moving,
+          startFigure: world,
+          before: union(ids.map(getBox)),
+          delta: [0, 0],
+          candidates: snapCandidates(ids),
+        });
+      } else {
+        if (lockedWithin(hit)) emit('onStatus', 'Unlock the object in Layers');
+        else emit('onStatus', 'Data coordinates stay fixed. Edit the style in Properties.');
+        event.preventDefault();
+      }
+    } else {
+      if (!event.shiftKey) setSelection([]);
+      capture(event, {
+        type: 'marquee',
+        startFigure: world,
+        currentFigure: world,
+        initialSelection: event.shiftKey ? [...state.selection] : [],
+      });
+    }
+  }
+  function orbitPosition(g, p) {
+    return {
+      azimuth:
+        Math.round(10 * (((((g.azimuth + (p[0] - g.startScreen[0]) * 0.5 + 540) % 360) + 360) % 360) - 180)) /
+        10,
+      elevation: clamp(Math.round(10 * (g.elevation - (p[1] - g.startScreen[1]) * 0.44)) / 10, -90, 90),
+    };
+  }
+  function pointerMove(event) {
+    pointerInside = true;
+    const p = localPoint(event),
+      world = figurePoint(p);
+    if (!gesture) {
+      const pointerPanel = callbacks.onPointer
+        ? resolveDataPanel(world, state.selection, groups, nodes)
+        : null;
+      emit(
+        'onPointer',
+        contains([0, 0, 1, 1], world) ? { x: world[0], y: world[1], panel: pointerPanel?.id || null } : null
+      );
+      if (DATA_TOOLS.has(state.tool) && !space) {
+        const panel = resolveDataPanel(world, state.selection, groups, nodes);
+        dataHover = panel ? { panel: panel.id, point: world } : null;
+        hover = null;
+        host.dataset.cursor = panel ? (state.tool === 'rangePan' ? 'pan' : 'draw') : 'locked';
+        requestDraw();
+        return;
+      }
+      if (dataHover) {
+        dataHover = null;
+        requestDraw();
+      }
+      const roiControl = event.target.closest?.('[data-roi-action]');
+      if (roiControl && insetROI()?.editable) {
+        if (hover) {
+          hover = null;
+          requestDraw();
+        }
+        host.dataset.cursor =
+          roiControl.dataset.roiAction === 'move' ? 'move' : `roi-${roiControl.dataset.roiAction}`;
+        return;
+      }
+      const hit = state.tool === 'select' && !space ? hitAt(world) : null;
+      if (hover !== hit) {
+        hover = hit;
+        requestDraw();
+      }
+      host.dataset.cursor =
+        space || state.tool === 'pan'
+          ? 'pan'
+          : DRAW_TOOLS.has(state.tool)
+            ? 'draw'
+            : state.tool === 'note'
+              ? 'text'
+              : hit && activeNodes([hit]).length
+                ? 'move'
+                : 'locked';
+      return;
+    }
+    const g = gesture;
+    if (event.pointerId !== g.pointerId) return;
+    if (!g.moved && Math.hypot(p[0] - g.startScreen[0], p[1] - g.startScreen[1]) < 3) return;
+    if (!g.moved) {
+      g.moved = true;
+      if (g.type === 'move') createGhosts(g.moving);
+    }
+    if (g.type === 'orbit') {
+      const next = orbitPosition(g, p);
+      if (!g.current || g.current.azimuth !== next.azimuth || g.current.elevation !== next.elevation) {
+        g.current = next;
+        emit('onOrbit', g.id, next, true);
+      }
+      event.preventDefault();
+      return;
+    } else if (g.type === 'insetROI') {
+      g.after = roiAfter(g, world);
+    } else if (g.type === 'data') {
+      const panel = nodes.get(g.panel);
+      g.currentFigure = dataGestureEnd(g.tool, g.startFigure, world, panel.box, scale(), event.shiftKey);
+      g.snapSample = !!event.shiftKey;
+    } else if (g.type === 'dataMove') {
+      const axis = g.node.moveAxis || (g.node.kind === 'vline' || g.node.kind === 'vspan' ? 'x' : 'y');
+      g.currentFigure = [
+        axis === 'y' ? g.startFigure[0] : world[0],
+        axis === 'x' ? g.startFigure[1] : world[1],
+      ];
+      g.delta = [g.currentFigure[0] - g.startFigure[0], g.currentFigure[1] - g.startFigure[1]];
+      const box = rect(g.node.box);
+      previews = new Map([[g.node.id, [box[0] + g.delta[0], box[1] + g.delta[1], box[2], box[3]]]]);
+    } else if (g.type === 'pan') {
+      view.x = g.initialView.x + p[0] - g.startScreen[0];
+      view.y = g.initialView.y + p[1] - g.startScreen[1];
+      view.fit = false;
+    } else if (g.type === 'marquee') g.currentFigure = world;
+    else if (g.type === 'draw') {
+      let current = [...world];
+      if (event.shiftKey) {
+        const s = scale(),
+          dx = (world[0] - g.startFigure[0]) * s[0],
+          dy = (world[1] - g.startFigure[1]) * s[1];
+        if (g.tool === 'arrow' || g.tool === 'segment') {
+          const angle = (Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * Math.PI) / 4,
+            length = Math.hypot(dx, dy);
+          current = [
+            g.startFigure[0] + (Math.cos(angle) * length) / s[0],
+            g.startFigure[1] + (Math.sin(angle) * length) / s[1],
+          ];
+        } else {
+          const side = Math.max(Math.abs(dx), Math.abs(dy));
+          current = [
+            g.startFigure[0] + (Math.sign(dx || 1) * side) / s[0],
+            g.startFigure[1] + (Math.sign(dy || 1) * side) / s[1],
+          ];
+        }
+      }
+      g.currentFigure = current;
+    } else if (g.type === 'move') {
+      let delta = [world[0] - g.startFigure[0], world[1] - g.startFigure[1]];
+      if (event.shiftKey) {
+        const s = scale();
+        if (Math.abs(delta[0] * s[0]) >= Math.abs(delta[1] * s[1])) delta[1] = 0;
+        else delta[0] = 0;
+      }
+      guides = [];
+      if (state.snap && !event.altKey) {
+        const proposed = [g.before[0] + delta[0], g.before[1] + delta[1], g.before[2], g.before[3]],
+          snapped = snapMove(proposed, g.candidates, scale());
+        if (!event.shiftKey || delta[0] !== 0) delta[0] += snapped.delta[0];
+        if (!event.shiftKey || delta[1] !== 0) delta[1] += snapped.delta[1];
+        guides = snapped.guides.filter((guide) => !event.shiftKey || delta[guide.axis] !== 0);
+      }
+      if (g.moving.every((n) => n.moveAxis === 'x')) {
+        delta[1] = 0;
+        guides = guides.filter((x) => x.axis === 0);
+      }
+      if (g.moving.every((n) => n.moveAxis === 'y')) {
+        delta[0] = 0;
+        guides = guides.filter((x) => x.axis === 1);
+      }
+      setMovePreview(g, delta);
+    } else if (g.type === 'resize') {
+      const constrain =
+        event.shiftKey ||
+        g.moving.some((node) => node.kind === 'panel' || (!node.resize && TEXT_KINDS.has(node.kind)));
+      let after = resizeBox(
+        g.before,
+        g.handle,
+        [world[0] - g.startFigure[0], world[1] - g.startFigure[1]],
+        constrain,
+        false,
+        scale().map((s) => 5 / s)
+      );
+      guides = [];
+      if (state.snap && !event.altKey && !constrain) {
+        const edge = [
+          g.handle.includes('w') ? after[0] : after[0] + after[2],
+          g.handle.includes('n') ? after[1] : after[1] + after[3],
+        ];
+        const snapped = snapMove([edge[0], edge[1], 0, 0], g.candidates, scale());
+        const correction = [
+          /[ew]/.test(g.handle) ? snapped.delta[0] : 0,
+          /[ns]/.test(g.handle) ? snapped.delta[1] : 0,
+        ];
+        after = resizeBox(
+          after,
+          g.handle,
+          correction,
+          false,
+          false,
+          scale().map((s) => 5 / s)
+        );
+        guides = snapped.guides.filter((guide) => correction[guide.axis] !== 0);
+      }
+      g.after = after;
+      previews = new Map();
+      const sx = g.before[2] ? after[2] / g.before[2] : 1,
+        sy = g.before[3] ? after[3] / g.before[3] : 1;
+      for (const id of expandIds(g.ids, groups, nodes)) {
+        const b = rect(nodes.get(id).box);
+        previews.set(id, [
+          after[0] + (b[0] - g.before[0]) * sx,
+          after[1] + (b[1] - g.before[1]) * sy,
+          b[2] * sx,
+          b[3] * sy,
+        ]);
+      }
+    }
+    requestDraw();
+    event.preventDefault();
+  }
+  function releasePointer(g) {
+    try {
+      if (host.hasPointerCapture(g.pointerId)) host.releasePointerCapture(g.pointerId);
+    } catch {
+      /* Detached host. */
+    }
+  }
+  function commitPatches(patches, label) {
+    const clean = Object.fromEntries(
+      Object.entries(patches).filter(
+        ([, values]) => values && Object.values(values).some((value) => value !== undefined)
+      )
+    );
+    if (!Object.keys(clean).length) {
+      previews.clear();
+      clearGhosts();
+      requestDraw();
+      return;
+    }
+    awaitingScene = true;
+    emit('onCommit', clean, label);
+    requestDraw();
+  }
+  function pointerUp(event) {
+    const g = gesture;
+    if (!g || event.pointerId !== g.pointerId) return;
+    if (g.type === 'insetROI') {
+      const current = insetROI();
+      if (!current?.editable || current.node.id !== g.id || current.parent.id !== g.panel) {
+        cancel();
+        event.preventDefault();
+        return;
+      }
+      g.after = roiAfter(g, figurePoint(localPoint(event)));
+      g.moved ||= Math.hypot(...localPoint(event).map((value, i) => value - g.startScreen[i])) >= 3;
+    } else if (g.type === 'data') {
+      g.currentFigure = dataGestureEnd(
+        g.tool,
+        g.startFigure,
+        figurePoint(localPoint(event)),
+        nodes.get(g.panel).box,
+        scale(),
+        event.shiftKey
+      );
+      g.snapSample = !!event.shiftKey;
+    } else if (g.type === 'marquee') {
+      g.currentFigure = figurePoint(localPoint(event));
+      g.moved ||= Math.hypot(...localPoint(event).map((v, i) => v - g.startScreen[i])) >= 3;
+    } else if (g.type === 'dataMove') {
+      const world = figurePoint(localPoint(event)),
+        axis = g.node.moveAxis || (g.node.kind === 'vline' || g.node.kind === 'vspan' ? 'x' : 'y');
+      g.currentFigure = [
+        axis === 'y' ? g.startFigure[0] : world[0],
+        axis === 'x' ? g.startFigure[1] : world[1],
+      ];
+    }
+    gesture = null;
+    releasePointer(g);
+    guides = [];
+    host.dataset.cursor = space || state.tool === 'pan' ? 'pan' : 'locked';
+    if (g.type === 'orbit') {
+      if (g.moved && g.current) emit('onOrbit', g.id, orbitPosition(g, localPoint(event)), false);
+    } else if (g.type === 'insetROI') {
+      const changed = g.after.some((value, i) => Math.abs(value - g.before[i]) * scale()[i % 2] >= 0.5);
+      if (g.moved && changed && g.after[2] >= g.minimum[0] - 1e-10 && g.after[3] >= g.minimum[1] - 1e-10)
+        emit('onDataGesture', {
+          tool: 'insetROI',
+          panel: g.panel,
+          id: g.id,
+          start: [g.after[0], g.after[1]],
+          end: [g.after[0] + g.after[2], g.after[1] + g.after[3]],
+        });
+    } else if (g.type === 'data') {
+      const click = DATA_CLICK_TOOLS.has(g.tool),
+        distance = Math.hypot(...g.currentFigure.map((value, i) => (value - g.startFigure[i]) * scale()[i]));
+      if (click ? distance < 5 : meaningfulDataGesture(g.tool, g.startFigure, g.currentFigure, scale())) {
+        emit('onDataGesture', {
+          tool: g.tool,
+          panel: g.panel,
+          start: [...g.startFigure],
+          end: click ? [...g.startFigure] : [...g.currentFigure],
+          ...(g.tool === 'pointlabel' ? { snapSample: g.snapSample } : {}),
+          ...(g.useSelection ? { useSelection: true } : {}),
+        });
+      }
+      previews.clear();
+    } else if (g.type === 'dataMove') {
+      if (meaningfulDataGesture('rangePan', g.startFigure, g.currentFigure, scale()))
+        emit('onDataMove', {
+          panel: g.panel,
+          id: g.node.id,
+          start: [...g.startFigure],
+          end: [...g.currentFigure],
+        });
+      previews.clear();
+    } else if (g.type === 'pan') notifyView();
+    else if (g.type === 'move' && g.moved) {
+      const patches = Object.fromEntries(g.moving.map((node) => [node.id, nativeMove(node, ...g.delta)]));
+      commitPatches(patches, 'Move');
+    } else if (g.type === 'move' && !g.moved && g.clearOnClick) {
+      setSelection([]);
+    } else if (g.type === 'move' && g.clickTarget && !g.moved) {
+      setSelection([g.clickTarget]);
+    } else if (g.type === 'resize' && g.moved) {
+      const patches = Object.fromEntries(
+        g.moving.map((node) => [node.id, nativeResize(node, g.before, g.after)])
+      );
+      commitPatches(patches, 'Resize');
+    } else if (g.type === 'marquee' && g.moved) {
+      setSelection(marqueeIds(g));
+    } else if (g.type === 'marquee' && g.toggle) {
+      const found = state.selection.includes(g.toggle);
+      setSelection(found ? state.selection.filter((id) => id !== g.toggle) : [...state.selection, g.toggle]);
+    } else if (g.type === 'draw') {
+      let [x, y] = g.startFigure,
+        w = g.currentFigure[0] - x,
+        h = g.currentFigure[1] - y;
+      if (!g.moved) {
+        const s = scale();
+        w = 100 / s[0];
+        h = g.tool === 'segment' || g.tool === 'arrow' ? 0 : 64 / s[1];
+      }
+      if (g.tool === 'rect' || g.tool === 'ellipse') [x, y, w, h] = rect([x, y, w, h]);
+      emit('onCreate', g.tool, {
+        x,
+        y,
+        w,
+        h,
+        color: '#182331',
+        linewidth: 1.2,
+        facecolor: 'none',
+        alpha: 1,
+      });
+    }
+    if (!awaitingScene) {
+      previews.clear();
+      clearGhosts();
+    }
+    requestDraw();
+    event.preventDefault();
+  }
+  function cancel() {
+    if (editor) {
+      closeEditor(false);
+      return true;
+    }
+    if (!gesture && !awaitingScene) return false;
+    if (gesture) {
+      const g = gesture;
+      gesture = null;
+      releasePointer(g);
+      if (g.type === 'orbit') emit('onOrbitCancel');
+      if (g.type === 'pan') {
+        view = g.initialView;
+        notifyView();
+      }
+      if (g.type === 'insetROI') host.dataset.cursor = 'locked';
+    }
+    previews.clear();
+    dataHover = null;
+    guides = [];
+    clearGhosts();
+    requestDraw();
+    return true;
+  }
+  function closeEditor(commit) {
+    if (!editor) return;
+    const current = editor;
+    editor = null;
+    current.element.remove();
+    if (commit && current.element.value !== current.original)
+      emit('onText', current.id, current.element.value);
+    host.focus({ preventScroll: true });
+    requestDraw();
+  }
+  function editText(id) {
+    const node = nodes.get(id);
+    if (!node || !TEXT_KINDS.has(node.kind) || !('text' in (node.props || {})) || isLocked(id)) return;
+    closeEditor(false);
+    const element = document.createElement('textarea'),
+      b = rect(node.box),
+      p = screenPoint([b[0], b[1]]),
+      s = scale();
+    element.className = 'pfe-vp-text-editor';
+    element.value = String(node.props.text ?? '');
+    element.setAttribute('aria-label', 'Edit figure text');
+    const dpi = Number(nodes.get('fig')?.props?.dpi) || 100;
+    element.style.fontSize = `${clamp((((Number(node.props.size) || 12) * dpi) / 72) * view.zoom, 12, 80)}px`;
+    element.style.fontFamily = node.props.family || 'Arial, sans-serif';
+    element.style.left = `${clamp(p[0] - 5, 8, Math.max(8, width - 100))}px`;
+    element.style.top = `${clamp(p[1] - 4, 8, Math.max(8, height - 50))}px`;
+    element.style.width = `${Math.min(Math.max(120, b[2] * s[0] + 30), Math.max(120, width - Math.max(8, p[0]) - 12))}px`;
+    element.style.height = `${Math.max(36, b[3] * s[1] + 18)}px`;
+    editor = { id, element, original: element.value };
+    host.append(element);
+    element.focus();
+    element.select();
+    element.addEventListener('blur', () => {
+      if (editor?.element === element) closeEditor(true);
+    });
+    element.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        closeEditor(false);
+      } else if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeEditor(true);
+      } else event.stopPropagation();
+    });
+    emit('onStatus', 'Edit text · Ctrl+Enter to apply · Esc to cancel');
+    requestDraw();
+  }
+  function doubleClick(event) {
+    if (isInput(event.target) || !state.scene || gesture || state.tool !== 'select') return;
+    const hit = hitAt(figurePoint(localPoint(event)));
+    if (hit && nodes.get(hit)?.kind === 'panel') {
+      emit('onOpenPanel', nodes.get(hit).props.sourceTab);
+    } else if (hit && groups.has(hit)) {
+      state = { ...state, drill: hit };
+      emit('onDrill', hit);
+      setSelection([]);
+      hover = null;
+      emit('onStatus', 'Editing group · double-click outside to exit');
+    } else if (hit) editText(hit);
+    else if (state.drill) {
+      state = { ...state, drill: null };
+      emit('onDrill', null);
+      setSelection([]);
+    }
+    event.preventDefault();
+  }
+  function applyDeltas(deltas, label) {
+    if (!state.scene || awaitingScene || !deltas.size) return;
+    const patches = {};
+    previews = new Map();
+    const active = new Set(activeNodes([...deltas.keys()]).map((n) => n.id));
+    for (const [id, delta] of deltas) {
+      if (delta.every((v) => Math.abs(v) < 1e-10)) continue;
+      for (const node of activeNodes([id])) {
+        if (!active.has(node.id) || patches[node.id]) continue;
+        const change = nativeMove(node, ...delta);
+        if (!change) continue;
+        patches[node.id] = change;
+        const b = rect(node.box);
+        previews.set(node.id, [b[0] + delta[0], b[1] + delta[1], b[2], b[3]]);
+      }
+    }
+    commitPatches(patches, label);
+  }
+  function layoutBoxes(asGroups = true) {
+    const ids = asGroups ? state.selection : expandIds(state.selection, groups, nodes);
+    const members = new Set();
+    for (const id of ids)
+      if (groups.has(id)) expandIds([id], groups, nodes).forEach((child) => members.add(child));
+    return [...new Set(ids)]
+      .filter((id) => !members.has(id))
+      .map((id) => ({ id, box: getBox(id) }))
+      .filter((item) => item.box);
+  }
+  function planAlignment(mode, relative, asGroups) {
+    if (typeof relative === 'boolean') relative = relative ? 'first' : 'selection';
+    const boxes = layoutBoxes(asGroups);
+    const result = alignmentPlan(boxes, mode, relative);
+    if (!result) return null;
+    for (const [id, delta] of result.deltas) {
+      if (delta.every((v) => Math.abs(v) < 1e-10)) continue;
+      if (!layoutEligible(id)) return null;
+      // Moving only part of a group would break its internal geometry.
+      if (activeNodes([id]).some((n) => n.moveAxis && Math.abs(delta[n.moveAxis === 'x' ? 1 : 0]) > 1e-10))
+        return null;
+    }
+    return result;
+  }
+  function previewAlignment(mode, relative = 'selection', asGroups = true) {
+    alignmentPreview = mode ? planAlignment(mode, relative, asGroups) : null;
+    requestDraw();
+  }
+  function align(mode, relative = 'selection', asGroups = true) {
+    previewAlignment(null);
+    const plan = planAlignment(mode, relative, asGroups);
+    if (!plan) return emit('onStatus', 'Choose movable objects or use a locked group as the reference.');
+    applyDeltas(plan.deltas, 'Align objects');
+  }
+  function sizeTargets() {
+    const items = activeNodes(state.selection).filter(
+      (n) => n.resize && ['axes', 'panel', 'colorbar', 'rect', 'ellipse'].includes(n.kind)
+    );
+    const first = nodes.get(state.selection[0]);
+    if (
+      first?.resize &&
+      !items.includes(first) &&
+      ['axes', 'panel', 'colorbar', 'rect', 'ellipse'].includes(first.kind)
+    )
+      items.unshift(first);
+    return items;
+  }
+  function matchSize(dimensions) {
+    if (!state.scene || awaitingScene) return;
+    const [key, ...rest] = sizeTargets();
+    if (!key || !rest.length) {
+      emit('onStatus', 'Select two or more panels, colorbars or shapes.');
+      return;
+    }
+    const patches = {};
+    for (const node of rest) {
+      const patch = {};
+      for (const dim of dimensions) {
+        const value = Math.abs(key.props[dim]) * Math.sign(node.props[dim] || 1);
+        if (Number.isFinite(value) && value && Math.abs(value - node.props[dim]) > 1e-8) patch[dim] = value;
+      }
+      if (Object.keys(patch).length) patches[node.id] = patch;
+    }
+    if (!Object.keys(patches).length) {
+      emit('onStatus', 'Sizes already match.');
+      return;
+    }
+    commitPatches(patches, 'Match size');
+  }
+  function distribute(axis, asGroups = true) {
+    const boxes = layoutBoxes(asGroups).filter((item) => layoutEligible(item.id));
+    if (boxes.length < 3) {
+      emit('onStatus', 'Select at least three objects to distribute');
+      return;
+    }
+    applyDeltas(distributionDeltas(boxes, axis), 'Distribute evenly');
+  }
+  function nudge(dx, dy) {
+    if (isInput(document.activeElement) || !state.scene || gesture) return;
+    const fig = nodes.get('fig')?.props || {},
+      [iw, ih] = sceneSize(),
+      dpi = Number(fig.dpi) || 100;
+    const delta = [
+      dx / (Number(fig.width) || (iw / dpi) * 25.4),
+      dy / (Number(fig.height) || (ih / dpi) * 25.4),
+    ];
+    // A held arrow key can generate many steps before Agg has rendered one
+    // frame. Accumulate from the most recent document values, not stale pixels.
+    const patches = {};
+    for (const node of activeNodes(state.selection.filter(layoutEligible))) {
+      const current = awaitingScene ? { ...node, props: { ...node.props, ...state.edits?.[node.id] } } : node;
+      const change = nativeMove(current, ...delta);
+      if (!change) continue;
+      patches[node.id] = change;
+      const [x, y, w, h] = rect(previews.get(node.id) || node.box);
+      previews.set(node.id, [
+        x + (node.moveAxis === 'y' ? 0 : delta[0]),
+        y + (node.moveAxis === 'x' ? 0 : delta[1]),
+        w,
+        h,
+      ]);
+    }
+    if (!Object.keys(patches).length) return false;
+    commitPatches(patches, 'Nudge');
+    return true;
+  }
+  function setState(patch) {
+    if (destroyed) return;
+    const oldScene = state.scene,
+      oldTool = state.tool;
+    state = { ...state, ...patch };
+    if (state.scene !== oldScene) {
+      if (
+        gesture &&
+        gesture.type !== 'pan' &&
+        !(gesture.type === 'orbit' && state.scene?.orbit?.panels.includes(gesture.id))
+      )
+        cancel();
+      awaitingScene = false;
+      previews.clear();
+      dataHover = null;
+      guides = [];
+      clearGhosts();
+      updateMaps();
+      if (state.scene?.image !== lastImage) {
+        lastImage = state.scene?.image;
+        imageReady = false;
+        if (lastImage) image.src = lastImage;
+        else image.removeAttribute('src');
+      }
+      if (!oldScene || oldScene.width !== state.scene?.width || oldScene.height !== state.scene?.height) {
+        if (view.fit || !oldScene) fit();
+      }
+    } else if ('groups' in patch) updateMaps();
+    if (state.tool !== oldTool) {
+      if (gesture) cancel();
+      dataHover = null;
+    }
+    host.dataset.cursor =
+      state.tool === 'pan' || space
+        ? 'pan'
+        : state.tool === 'note'
+          ? 'text'
+          : DRAW_TOOLS.has(state.tool) || DATA_TOOLS.has(state.tool)
+            ? 'draw'
+            : 'locked';
+    requestDraw();
+  }
+  listen(image, 'load', () => {
+    imageReady = true;
+    requestDraw();
+  });
+  listen(host, 'pointerdown', pointerDown);
+  listen(host, 'pointermove', pointerMove);
+  listen(host, 'pointerup', pointerUp);
+  listen(host, 'pointercancel', () => {
+    if (gesture) cancel();
+  });
+  listen(host, 'lostpointercapture', () => {
+    if (gesture) cancel();
+  });
+  listen(host, 'pointerleave', () => {
+    pointerInside = false;
+    emit('onPointer', null);
+    if (!gesture) {
+      hover = null;
+      dataHover = null;
+      requestDraw();
+    }
+  });
+  listen(host, 'dblclick', doubleClick);
+  listen(host, 'contextmenu', (event) => {
+    if (isInput(event.target)) return;
+    event.preventDefault();
+    const hit = hitAt(figurePoint(localPoint(event)));
+    if (hit && !state.selection.includes(hit)) setSelection([hit]);
+    emit('onContext', event, [...state.selection]);
+  });
+  listen(
+    host,
+    'wheel',
+    (event) => {
+      if (isInput(event.target) || !state.scene) return;
+      event.preventDefault();
+      if (gesture) return;
+      const multiplier = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? height : 1;
+      if (event.altKey && !event.ctrlKey && !event.metaKey && callbacks.onDataWheel) {
+        const point = figurePoint(localPoint(event));
+        const panel = resolveDataPanel(point, state.selection, groups, nodes);
+        if (!panel) return;
+        const dims = state.tool === 'rangeX' ? 'x' : state.tool === 'rangeY' ? 'y' : 'xy';
+        const step = event.deltaY || event.deltaX;
+        if (step)
+          emit('onDataWheel', {
+            panel: panel.id,
+            start: point,
+            dims,
+            step: step * multiplier,
+            ...(event.shiftKey ? { useSelection: true } : {}),
+          });
+        return;
+      }
+      if (event.shiftKey && !event.ctrlKey && !event.metaKey) {
+        view.x -= (event.deltaY + event.deltaX) * multiplier;
+        view.fit = false;
+        notifyView();
+        requestDraw();
+      } else
+        zoomTo(
+          view.zoom * Math.exp(-event.deltaY * multiplier * (event.ctrlKey ? 0.008 : 0.0015)),
+          localPoint(event)
+        );
+    },
+    { passive: false }
+  );
+  listen(host, 'keydown', (event) => {
+    if (isInput(event.target)) return;
+    if (event.key === 'Escape' && cancel()) {
+      event.preventDefault();
+      event.stopPropagation();
+    } else if (event.code === 'Space') {
+      space = true;
+      host.dataset.cursor = gesture?.type === 'pan' ? 'panning' : 'pan';
+      event.preventDefault();
+      event.stopPropagation();
+    } else if (
+      event.key === 'Enter' &&
+      state.selection.length === 1 &&
+      TEXT_KINDS.has(nodes.get(state.selection[0])?.kind)
+    ) {
+      editText(state.selection[0]);
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  });
+  listen(owner, 'keyup', (event) => {
+    if (event.code === 'Space' && space) {
+      space = false;
+      host.dataset.cursor = state.tool === 'pan' ? 'pan' : 'locked';
+    }
+  });
+  listen(owner, 'blur', () => {
+    space = false;
+    if (gesture) cancel();
+  });
+  let observer = null;
+  if (typeof ResizeObserver !== 'undefined') {
+    observer = new ResizeObserver(resize);
+    observer.observe(host);
+  } else listen(owner, 'resize', resize);
+  requestDraw();
+  return {
+    setState,
+    viewState: () => ({ ...view, width, height }),
+    restoreView: (value) => {
+      if (!value || value.fit) return fit();
+      const { width: oldWidth, height: oldHeight, ...saved } = value;
+      view = { ...saved };
+      if (oldWidth && oldHeight) {
+        view.x += (width - oldWidth) / 2;
+        view.y += (height - oldHeight) / 2;
+      }
+      notifyView();
+      requestDraw();
+    },
+    selectByKind: (kind) => {
+      const matches = [...nodes.values()].filter(
+        (node) =>
+          isVisible(node) &&
+          node.box &&
+          (node.box[2] > 0 || node.box[3] > 0) &&
+          (kind === 'labels'
+            ? TEXT_KINDS.has(node.kind) && /^\s*(?:\([a-z0-9]{1,3}\)|[a-z]\.?$)/i.test(node.props?.text || '')
+            : kind === 'panels'
+              ? ['axes', 'panel'].includes(node.kind)
+              : kind === 'text'
+                ? isText(node)
+                : node.move && node.move !== 'data')
+      );
+      setSelection(matches.map((n) => n.id));
+    },
+    fit,
+    setZoom: (value) => zoomTo(value),
+    zoomBy: (factor) => zoomTo(view.zoom * factor),
+    align,
+    previewAlignment,
+    distribute,
+    nudge,
+    cancel,
+    matchSize,
+    sizeCount: () => sizeTargets().length,
+    destroy() {
+      destroyed = true;
+      if (frame) scheduler.cancelAnimationFrame(frame);
+      if (gesture) releasePointer(gesture);
+      observer?.disconnect();
+      cleanup.forEach((fn) => fn());
+      editor?.element.remove();
+      paper.remove();
+      ghostLayer.remove();
+      overlay.remove();
+      empty.remove();
+      dataTip.remove();
+      host.classList.remove('pfe-viewport');
+      delete host.dataset.cursor;
+    },
+  };
+}

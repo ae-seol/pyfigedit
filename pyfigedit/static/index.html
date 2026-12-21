@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="referrer" content="no-referrer">
+  <title>PyFigEdit</title>
+  <link rel="icon" href="/static/mark.svg" type="image/svg+xml">
+  <link rel="preload" href="/static/vendor/inter.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/static/app.css">
+  <link rel="stylesheet" href="/static/layers.css">
+  <link rel="stylesheet" href="/static/viewport.css">
+  <link rel="stylesheet" href="/static/inspector.css">
+  <link rel="stylesheet" href="/static/stylepanel.css">
+  <link rel="stylesheet" href="/static/dock.css">
+  <link rel="stylesheet" href="/static/plot-data.css">
+  <link rel="stylesheet" href="/static/ranges.css">
+  <link rel="stylesheet" href="/static/workspace.css">
+  <link rel="stylesheet" href="/static/views.css">
+  <link rel="stylesheet" href="/static/transfer.css">
+  <script type="module" src="/static/app.js"></script>
+</head>
+<body>
+<div id="studio" class="studio">
+  <header class="topbar">
+    <div class="brand"><img alt="" src="/static/mark.svg"><span>PyFigEdit</span></div>
+    <button id="file-menu" class="btn quiet file-trigger" aria-haspopup="menu">File<i data-glyph="chevron-down" data-size="14"></i></button>
+    <button id="quick-examples" class="btn quiet" title="Examples and Code transfer" aria-haspopup="dialog"><i data-glyph="layout-template" data-size="15"></i>Examples</button>
+    <span class="divider"></span>
+    <div class="title-wrap" id="rename-tab" hidden>
+      <input id="doc-name" class="doc-name" maxlength="140" value="Untitled" aria-label="Project name" title="Rename project" spellcheck="false">
+      <span id="dirty-mark" title="Unsaved changes" hidden></span>
+    </div>
+    <div class="top-history">
+      <button id="undo" class="icon-btn" aria-label="Undo" title="Undo  Ctrl Z" disabled><i data-glyph="undo-2" data-size="17"></i></button>
+      <button id="redo" class="icon-btn" aria-label="Redo" title="Redo  Ctrl Shift Z" disabled><i data-glyph="redo-2" data-size="17"></i></button>
+    </div>
+    <nav id="file-tabs" class="file-tabs" aria-label="Open figures" role="tablist"></nav>
+    <button id="new-page" class="icon-btn" aria-label="New blank page" title="New blank page"><i data-glyph="plus" data-size="17"></i></button>
+    <button id="view-menu" class="icon-btn" aria-label="Arrange views" title="Arrange views · split or open in a new window" aria-haspopup="menu"><i data-glyph="panels-right-bottom" data-size="17"></i></button>
+    <div class="grow"></div>
+    <div class="top-actions">
+      <button id="help" class="icon-btn top-help" title="Help & shortcuts  ?" aria-label="Help & shortcuts"><i data-glyph="circle-help" data-size="18"></i></button>
+      <span class="divider"></span>
+      <button class="btn secondary" id="open-source" aria-label="Open" title="Open Python, .ipynb, data or a project in a new tab · Ctrl O. Only an untouched starter is replaced."><i data-glyph="folder-open"></i><span>Open</span></button>
+      <button class="btn secondary" id="run" title="Run Python  Ctrl Enter"><i data-glyph="play" data-size="15"></i><span>Run</span></button>
+      <div id="save-group"><button id="save" class="btn secondary" title="Save all tabs and history · Ctrl S" aria-label="Save project"><i data-glyph="save" data-size="16"></i><span>Save</span></button><button id="save-scope" class="btn secondary" title="Choose which tabs to save" aria-label="Save options" aria-haspopup="menu" hidden><i data-glyph="chevron-down" data-size="13"></i></button></div>
+      <button class="btn primary" id="export"><i data-glyph="download"></i><span>Export</span></button>
+    </div>
+  </header>
+  <main id="workbench" class="workbench">
+    <aside id="left" class="layers-host" aria-label="Layers"></aside>
+    <section id="center" class="center">
+      <div class="toolbar" aria-label="Figure tools">
+        <button id="toggle-left" class="icon-btn toggle-left" aria-label="Toggle layers" title="Layers  [" aria-pressed="true"><i data-glyph="panel-left"></i></button>
+        <div id="tool-buttons" class="tool-cluster editor-only"></div>
+        <button id="select-kind" class="icon-btn editor-only" title="Select text or panels" aria-label="Select by type"><i data-glyph="chevron-down" data-size="13"></i></button>
+        <button id="add-panel" class="btn secondary" title="Place a figure on the page" hidden><i data-glyph="plus" data-size="14"></i><span>Add panel</span></button>
+        <button id="arrange-panels" class="icon-btn" aria-label="Arrange panels" title="Arrange panels" hidden><i data-glyph="grid-2x2"></i></button>
+        <button id="panel-labels" class="icon-btn panel-labels" aria-label="Panel labels" title="Label selected or all panels" aria-haspopup="menu">(a)</button>
+        <div class="data-cluster">
+          <button id="range-menu" class="data-trigger" aria-label="Axis limits" title="Axis limits · X, Y, box zoom and fit" aria-pressed="false" aria-haspopup="menu"><i data-glyph="move-horizontal" data-size="16"></i><span>Axis limits</span><i data-glyph="chevron-down" data-size="11"></i></button>
+          <button id="annotation-menu" class="data-trigger" aria-label="Annotations" title="Inset, guides, bands, points and scale bars" aria-pressed="false" aria-haspopup="menu"><i data-glyph="square-dashed" data-size="16"></i><span>Annotate</span><i data-glyph="chevron-down" data-size="11"></i></button>
+        </div>
+        <span class="divider"></span>
+        <div class="tool-cluster">
+          <button id="snap" class="icon-btn" aria-label="Snap" aria-pressed="true" title="Snap & alignment guides  S"><i data-glyph="magnet"></i></button>
+          <button id="group-menu" class="icon-btn menu-btn" aria-label="Group" title="Group · Ungroup" aria-haspopup="menu"><i data-glyph="group"></i><i data-glyph="chevron-down" data-size="11"></i></button>
+          <button id="align-menu" class="icon-btn menu-btn" aria-label="Align & distribute" title="Align & distribute  Ctrl Shift A" aria-haspopup="menu"><i data-glyph="align-start-vertical"></i><i data-glyph="chevron-down" data-size="11"></i></button>
+        </div>
+        <div class="grow"></div>
+        <button id="preflight" class="icon-btn" aria-label="Preflight" title="Preflight · paper preview" aria-pressed="false"><i data-glyph="scan-line" data-size="17"></i></button>
+        <button id="proof" class="icon-btn" aria-label="Grayscale preview" title="Grayscale preview · export original colors  B" aria-pressed="false"><i data-glyph="contrast" data-size="16"></i></button>
+        <div class="zoom-group">
+          <button id="zoom-out" class="icon-btn" title="Zoom out  −" aria-label="Zoom out"><i data-glyph="minus" data-size="15"></i></button>
+          <button id="zoom" class="zoom-btn" title="Zoom" aria-haspopup="menu"><span id="zoom-value">100%</span><i data-glyph="chevron-down" data-size="11"></i></button>
+          <button id="zoom-in" class="icon-btn" title="Zoom in  +" aria-label="Zoom in"><i data-glyph="plus" data-size="15"></i></button>
+          <button id="fit" class="icon-btn" title="Fit to screen  0" aria-label="Fit to screen"><i data-glyph="scan"></i></button>
+        </div>
+        <button id="toggle-right" class="icon-btn toggle-right" aria-label="Toggle properties" title="Properties  ]" aria-pressed="true"><i data-glyph="panel-right"></i></button>
+      </div>
+      <div id="views">
+        <div id="view-tree"></div>
+        <div id="view-overlays">
+          <img id="saved-view" alt="Last saved figure preview" hidden>
+          <section id="paper-preview" aria-label="Paper preview" hidden></section>
+          <div id="page-start" hidden><button class="btn secondary" id="place-first"><i data-glyph="plus"></i>Add panel</button><span>or drag a figure tab here</span></div>
+          <div id="pending-review" hidden><span>Review the source before running.</span><button id="review-files" class="btn quiet" hidden></button><button id="review-source" class="btn secondary" hidden>Review source</button><button id="review-add" class="btn secondary">Add data</button><button id="review-run" class="btn primary" title="Run Python · Ctrl Enter">Run</button></div>
+          <div id="tool-hint" class="tool-hint" role="status" hidden><strong></strong><span></span><kbd>Esc</kbd></div>
+          <button id="proof-hint" class="proof-hint" hidden title="Return to color"><i data-glyph="contrast" data-size="13"></i>Grayscale preview<i data-glyph="x" data-size="12"></i></button>
+          <div id="loading" class="load-card"><i class="spinner"></i><div><strong>Connecting to Python</strong><span>Preparing Matplotlib</span></div><button id="cancel-run" class="btn secondary" hidden>Stop</button></div>
+          <div id="board-label" class="board-label" hidden><i data-glyph="frame" data-size="13"></i><span></span></div>
+          <div id="drawing-status" class="drawing-status" hidden><i class="spinner"></i><span>Rendering</span></div>
+          <button id="drill-out" class="drill-out" hidden><i data-glyph="corner-up-left" data-size="14"></i><span></span></button>
+        </div>
+        <div id="view-drop" hidden><span></span></div>
+      </div>
+      <div id="window-drop" hidden><i data-glyph="external-link" data-size="16"></i>New window</div>
+    </section>
+    <aside id="right" class="sidebar" aria-label="Properties and styles">
+      <div class="side-tabs" id="side-tabs" aria-label="Editing mode">
+        <button id="properties-tab" aria-pressed="true"><i data-glyph="sliders-horizontal" data-size="15"></i>Properties</button>
+        <button id="style-tab" aria-pressed="false"><i data-glyph="palette"></i>Style</button>
+        <button id="history" aria-pressed="false"><i data-glyph="undo-2"></i>History</button>
+      </div>
+      <div class="side-scroll" id="props-scroll">
+        <button id="fit-labels" class="btn secondary" hidden>Clipped labels · Adjust margins</button>
+        <div id="panel-link" hidden></div><div id="camera" hidden></div>
+        <div id="properties"></div>
+        <section id="panel-tray" hidden></section>
+        <section id="quick" class="quick" hidden></section>
+      </div>
+      <section class="side-scroll" id="history-panel" hidden></section>
+      <div id="paper-controls" class="side-scroll" hidden></div>
+      <div class="side-scroll" id="style-panel" hidden></div>
+    </aside>
+  </main>
+  <section id="dock" class="dock" aria-label="Python panel">
+    <div id="notices" aria-live="polite"></div>
+    <div id="dock-handle" role="separator" aria-orientation="horizontal" tabindex="0" title="Drag vertically to resize" aria-label="Panel height"></div>
+    <div class="dockbar">
+      <div class="dock-tabs">
+        <button data-dock="source" title="Edit Python source  Ctrl K"><i data-glyph="file-code" data-size="16"></i><span>Source</span><span id="code-dirty" hidden></span></button>
+        <button data-dock="data" title="Staged files and variables"><i data-glyph="database" data-size="15"></i><span>Data</span><span class="counter" id="data-count">0</span></button>
+        <button data-dock="code" title="Edited Python function"><i data-glyph="code-xml" data-size="17"></i><span>Edited function</span></button>
+        <button data-dock="log" title="Log"><i data-glyph="square-terminal" data-size="16"></i><span>Log</span><span class="counter" id="log-count" hidden></span></button>
+      </div>
+      <div class="grow"></div>
+      <button class="btn quiet copy-action" id="copy-output" title="Copy edited function to clipboard"><i data-glyph="copy" data-size="15"></i><span>Copy function</span></button>
+      <span class="divider"></span>
+      <button class="icon-btn" id="dock-full" title="Expand panel" aria-label="Expand panel" hidden><i data-glyph="maximize-2" data-size="15"></i></button>
+      <button class="icon-btn" id="dock-toggle" title="Toggle panel" aria-label="Toggle panel"><i data-glyph="chevron-up"></i></button>
+    </div>
+    <div id="dock-content" hidden>
+      <div class="dock-pane source-pane" data-pane="source">
+        <div class="code-column">
+          <div class="pane-heading">
+            <i data-glyph="file-code" data-size="14"></i><strong id="source-name">figure.py</strong>
+            <span id="need-run" class="tag warn" hidden>Run needed</span>
+            <div class="grow"></div>
+            <button class="btn quiet" id="paste-code" title="Replace source with clipboard text"><i data-glyph="clipboard-paste" data-size="14"></i>Paste</button>
+            <button class="btn quiet" id="reset-code" title="Restore last run"><i data-glyph="rotate-ccw" data-size="14"></i>Restore</button>
+            <button class="btn primary" id="run-dock"><i data-glyph="play" data-size="13"></i>Run<kbd>Ctrl ↵</kbd></button>
+          </div>
+          <div class="code-surface" id="source-editor"></div>
+        </div>
+        <div class="config-column">
+          <label class="check"><input type="checkbox" id="keep-edits" checked>Keep edits on rerun</label>
+          <div id="source-references" class="input-match" hidden></div>
+          <label class="field">Entry function<input id="entry" list="entries" placeholder="Automatic" spellcheck="false" autocomplete="off"></label>
+          <datalist id="entries"></datalist>
+          <label class="field">Arguments <span>JSON</span><textarea id="arguments" rows="2" spellcheck="false" placeholder='{"x": "$values", "scale": 2}'>{}</textarea></label>
+          <label class="field">Working directory<input id="cwd" placeholder="Auto · data or launch directory" spellcheck="false"></label>
+          <p class="note trusted"><i data-glyph="shield-check" data-size="15"></i>Run trusted code only. It has your local permissions.</p>
+        </div>
+      </div>
+      <div class="dock-pane data-pane" data-pane="data" hidden>
+        <div class="file-column">
+          <div class="pane-heading"><strong>Staged inputs</strong><span id="file-summary"></span><div class="grow"></div><button class="btn secondary" id="plot-file"><i data-glyph="chart-no-axes-combined" data-size="15"></i>Plot data</button><button class="btn secondary" id="add-data"><i data-glyph="plus" data-size="15"></i>Add files</button></div>
+          <div id="file-list"></div>
+        </div>
+        <div class="config-column data-help">
+          <h3>Input mapping</h3>
+          <div id="data-references" class="input-match" hidden></div>
+          <div id="input-vars"></div>
+          <div id="data-recipe" hidden></div>
+          <p class="note" id="data-hint">Plot a file in a new tab or match an input to your Python script and run it.</p>
+        </div>
+      </div>
+      <div class="dock-pane output-pane" data-pane="code" hidden>
+        <div class="pane-heading">
+          <span id="function-label"></span><div class="grow"></div>
+          <button id="code-jump" class="btn quiet" hidden><i data-glyph="corner-up-left" data-size="14"></i>Jump to edits</button>
+          <select id="code-version" aria-label="Function version"><option value="short">Compact</option><option value="full" selected>Portable</option></select>
+          <button id="code-export" class="btn secondary" title="Export the edited drawing and its plotted values">Function + DB</button>
+        </div>
+        <p id="code-hint" class="code-hint"></p>
+        <div class="code-surface" id="output-editor"></div>
+      </div>
+      <div class="dock-pane log-pane" data-pane="log" hidden>
+        <div class="pane-heading"><strong>Log</strong><div class="grow"></div><button class="btn quiet" id="clear-log"><i data-glyph="trash-2" data-size="14"></i>Clear log</button></div>
+        <div id="log-list" aria-live="polite"></div>
+      </div>
+    </div>
+  </section>
+  <footer class="statusbar">
+    <span id="connection" class="connection"><i></i><span>Connecting</span></span>
+    <span class="divider"></span><span id="runtime"></span>
+    <span class="divider"></span><span id="entry-label"></span>
+    <span class="grow"></span>
+    <span id="nudge-value" role="status"></span><span id="pointer"></span>
+    <span id="integrity" title="Plotted arrays and masks compared with the current run before edits" hidden></span><span id="object-count"></span><span class="divider"></span><span id="timing"></span>
+  </footer>
+</div>
+<input id="open-input" type="file" accept=".py,.pyw,.ipynb,.txt,.json,.zip,.pyfig,.npz,.npy,.csv,.tsv,.dat,.sqlite,.sqlite3,.db,.jpg,.jpeg,.tif,.tiff,.png,.webp" multiple hidden>
+<input id="panel-input" type="file" accept=".py,.ipynb,.pyfig,.pyfig.json,.pyfig.zip,.zip,.csv,.tsv,.txt,.dat,.sqlite,.sqlite3,.db,.npy,.npz,.jpg,.jpeg,.tif,.tiff,.png,.webp" multiple hidden>
+<input id="plot-input" type="file" accept=".csv,.tsv,.txt,.dat,.sqlite,.sqlite3,.db,.npy,.npz" hidden>
+<input id="data-input" type="file" multiple hidden>
+<input id="layout-input" type="file" accept=".json" hidden>
+<div class="drop-overlay" id="drop-overlay" hidden><div><i data-glyph="upload" data-size="26"></i>Open Python, project or data</div></div>
+<div id="popup" class="popup" role="menu" hidden></div>
+<dialog id="modal"><div id="modal-body"></div></dialog>
+</body>
+</html>

@@ -1,0 +1,181 @@
+{
+  "schema": "pyfigedit-layout/1",
+  "edits": {
+    "fig": {
+      "width": 88.0,
+      "height": 53.37704918032788
+    },
+    "gid:response": {
+      "spinecolor": "#222222",
+      "spinewidth": 0.5,
+      "gridY": false,
+      "gridcolor": "#c6cbd2",
+      "gridalpha": 0.5,
+      "gridwidth": 0.35,
+      "ymin": -0.08,
+      "ymax": 1.22
+    },
+    "gid:response/title": {
+      "size": 8.0,
+      "family": "Arial"
+    },
+    "gid:response/xlabel": {
+      "size": 7.0,
+      "family": "Arial"
+    },
+    "gid:response/ylabel": {
+      "size": 7.0,
+      "family": "Arial"
+    },
+    "gid:response/xticks": {
+      "size": 6.5,
+      "color": "#222222",
+      "family": "Arial",
+      "pad": 2.0,
+      "length": 2.5,
+      "width": 0.5
+    },
+    "gid:response/yticks": {
+      "size": 6.5,
+      "color": "#222222",
+      "family": "Arial",
+      "pad": 2.0,
+      "length": 2.5,
+      "width": 0.5
+    },
+    "gid:trace_a": {
+      "linewidth": 1.0,
+      "color": "#0072b2",
+      "markerfacecolor": "#0072b2",
+      "markeredgecolor": "#0072b2"
+    },
+    "gid:trace_b": {
+      "linewidth": 1.0,
+      "color": "#d55e00",
+      "markerfacecolor": "#d55e00",
+      "markeredgecolor": "#d55e00",
+      "linestyle": "--"
+    },
+    "gid:band_a": {
+      "linewidth": 0.5,
+      "facecolor": "#0072b2",
+      "edgecolor": "#0072b2"
+    },
+    "gid:band_b": {
+      "linewidth": 0.5,
+      "facecolor": "#d55e00",
+      "edgecolor": "#d55e00"
+    },
+    "gid:onset": {
+      "size": 7.0,
+      "family": "Arial",
+      "dx": -0.12,
+      "dy": -0.11
+    },
+    "gid:response/legend0": {
+      "size": 6.5,
+      "titlesize": 6.5,
+      "family": "Arial",
+      "titlefamily": "Arial",
+      "dx": -0.025,
+      "dy": -0.025
+    },
+    "new:panel-a": {
+      "kind": "note",
+      "text": "(a)",
+      "x": 0.02,
+      "y": 0.035,
+      "size": 8,
+      "family": "Arial",
+      "panel": "gid:response",
+      "weight": "bold",
+      "color": "#222222"
+    }
+  },
+  "groups": [
+    {
+      "id": "group:traces",
+      "name": "Sensor curves",
+      "children": [
+        "gid:trace_a",
+        "gid:band_a",
+        "gid:trace_b",
+        "gid:band_b"
+      ]
+    }
+  ],
+  "names": {},
+  "locked": [],
+  "preset": "nature-communications",
+  "palette": "okabe-ito",
+  "customColors": [],
+  "anchors": {
+    "fig": [
+      "figure",
+      "Figure"
+    ],
+    "gid:response": [
+      "axes",
+      "Axes 1",
+      "",
+      "s",
+      "V"
+    ],
+    "gid:response/title": [
+      "title",
+      "Title"
+    ],
+    "gid:response/xlabel": [
+      "xlabel",
+      "X label"
+    ],
+    "gid:response/ylabel": [
+      "ylabel",
+      "Y label"
+    ],
+    "gid:response/xticks": [
+      "ticks",
+      "X ticks"
+    ],
+    "gid:response/yticks": [
+      "ticks",
+      "Y ticks"
+    ],
+    "gid:trace_a": [
+      "line",
+      "Sensor A",
+      "",
+      "parent",
+      "gid:response"
+    ],
+    "gid:trace_b": [
+      "line",
+      "Sensor B",
+      "",
+      "parent",
+      "gid:response"
+    ],
+    "gid:band_a": [
+      "patch",
+      "Fill 1",
+      "",
+      "parent",
+      "gid:response"
+    ],
+    "gid:band_b": [
+      "patch",
+      "Fill 2",
+      "",
+      "parent",
+      "gid:response"
+    ],
+    "gid:onset": [
+      "annotation",
+      "Input on"
+    ],
+    "gid:response/legend0": [
+      "legend",
+      "Legend"
+    ]
+  }
+}

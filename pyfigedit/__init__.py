@@ -1,0 +1,103 @@
+"""PyFigEdit public API. Importing this module does not choose a Matplotlib backend."""
+
+__version__ = "0.4.0"
+
+
+def load_results(database="results.sqlite"):
+    """Read the final numeric arrays as results[panel][series][field]."""
+    import json
+    import sqlite3
+    from contextlib import closing
+    from io import BytesIO
+    from pathlib import Path
+
+    import numpy as np
+
+    results = {}
+    uri = Path(database).expanduser().resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        db.execute("PRAGMA trusted_schema = OFF")
+        rows = db.execute(
+            "SELECT panel, series, field, data, mask, dtype, shape FROM results "
+            "ORDER BY panel, series, field"
+        )
+        for panel, series, field, data, mask, dtype, shape in rows:
+            array = np.load(BytesIO(data), allow_pickle=False)
+            if str(array.dtype) != dtype or list(array.shape) != json.loads(shape):
+                raise ValueError(f"Invalid array metadata for {panel}/{series}/{field}")
+            if mask is not None:
+                mask = np.load(BytesIO(mask), allow_pickle=False)
+                if mask.dtype != bool or mask.shape != array.shape:
+                    raise ValueError(f"Invalid mask for {panel}/{series}/{field}")
+                array = np.ma.array(array, mask=mask)
+            results.setdefault(panel, {}).setdefault(series, {})[field] = array
+    return results
+
+
+def save_results(path, panels):
+    """Write final arrays from one or more sources to a new results database."""
+    from .transport import save_results as save
+
+    return save(path, panels)
+
+
+def edit(source=None, /, *args, **options):
+    """Start a local editor for a plotting callable, Figure, .py path or source text.
+
+    Use options data, arguments, files, layout, entry, cwd, port, open_browser and block.
+    Positional arguments are bound to the plotting function by name. The editor
+    never writes to your plotting function or modifies your original Figure.
+    """
+    from .app import edit as launch
+
+    return launch(source, *args, **options)
+
+
+def bind_data(fig, data):
+    """Verify panel.series links, XY arrays and units against structured final results."""
+    from .integrity import bind_data as check
+
+    return check(fig, data)
+
+
+def assemble(sources, *, out, **options):
+    """Create an editable page from a list of Figures or reviewed project files."""
+    from .assembly import assemble as collect
+
+    return collect(sources, out=out, **options)
+
+
+def freeze(source, /, *args, out, **options):
+    """Capture a trusted function, existing Figure or .py file as final results plus one renderer."""
+    from .transport import freeze as convert
+
+    return convert(source, *args, out=out, **options)
+
+
+def apply_layout(fig, project):
+    """Apply settings from a layout, project dictionary or saved JSON to a new figure."""
+    import json
+    import warnings
+    from pathlib import Path
+
+    from .preferences import register_fonts
+
+    register_fonts()
+    from .artists import apply_edits
+    from .identity import checked_edits
+    from .integrity import coordinates, verify_coordinates
+
+    before = coordinates(fig)
+
+    if isinstance(project, (str, Path)):
+        project = json.loads(Path(project).read_text(encoding="utf-8-sig"))
+    edits, stale = checked_edits(fig, project)
+    if stale:
+        warnings.warn(
+            "Skipped changed units, ambiguous series, or missing targets: " + ", ".join(stale),
+            stacklevel=2,
+        )
+    for warning in apply_edits(fig, edits):
+        warnings.warn(warning, stacklevel=2)
+    verify_coordinates(fig, before)
+    return fig

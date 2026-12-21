@@ -1,0 +1,14 @@
+PyFigEdit 0.4.0
+
+Open a terminal in this folder with Python 3.10+.
+Run "python install.py --codex" to install the editor, skill and local plugin.
+For the editor alone use "python install.py".
+Start the SQLite tutorial with "python launch.py --demo panels".
+To plot your own data use Open in the editor or "python launch.py measurements.csv".
+For a script, open the reviewed .py file and its data together, then choose Run.
+Save keeps an editable project. Export offers artwork, SQLite and a plotting function.
+Use File → Quit editor when finished.
+
+On Windows, PyFigEdit.cmd also launches the editor.
+Read docs/guide.md or docs/guide.ko.md for the saved demo, Python use and data checks.
+Start a new Codex chat after installing the integration.

@@ -1,0 +1,348 @@
+"""Child Python interpreter. Only the parent may initialize it.
+
+The wire uses a separate descriptor: plot code can print progress normally.
+Process separation keeps source failures from replacing an existing document.
+This is *not* a sandbox: submitted Python runs as the current user.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import linecache
+import os
+import pickle
+import sys
+import time
+import traceback
+import warnings
+from pathlib import Path
+
+
+class Tail(io.TextIOBase):
+    def __init__(self, limit=20000):
+        self.text = ""
+        self.limit = limit
+
+    @property
+    def encoding(self):
+        return "utf-8"
+
+    def write(self, value):
+        self.text = (self.text + value[-self.limit :])[-self.limit :]
+        return len(value)
+
+    def flush(self):
+        pass
+
+
+class Runner:
+    engine = None
+
+    def start(self, doc, folder, files, cwd, initial, width=1500, module_dir="", **kw):
+        import ast
+
+        import matplotlib
+
+        from .engine import FigureEngine
+        from .identity import stale_ids, stale_placements, unit_changes
+        from .inputs import resolve_inputs, stage_relative_inputs
+        from .source import _choose_entry, build
+        from .workspace import layout_targets, project
+
+        matplotlib.use("Agg", force=True)
+        from .preferences import register_fonts
+
+        register_fonts()
+        started = time.monotonic()
+        self.doc = project(doc)
+        self.files = files
+        self.folder = Path(folder)
+        directory = Path(cwd)
+        paper = None
+        if (
+            not initial
+            and not module_dir
+            and files
+            and directory.resolve() == self.folder.resolve()
+        ):
+            from .author_cases import identify
+
+            paper = identify(self.doc, self.folder, files)
+            if not paper and not self.doc.get("cwd"):
+                stage_relative_inputs(self.folder, self.doc["source"], files)
+        if not directory.is_dir():
+            raise FileNotFoundError(f"Working directory not found. {directory}")
+        sys.path.insert(0, str(directory))
+        os.chdir(directory)
+        sys.argv = [str(directory / doc["filename"])]
+        namespace = {}
+        if initial:
+            # Only the launching Python process creates this private file.
+            # This argument is never taken from an HTTP request or project.
+            with Path(initial).open("rb") as reader:
+                namespace = pickle.load(reader)
+        selected = doc["entry"] or _choose_entry(ast.parse(doc["source"], filename=doc["filename"]))
+        bindings = {}
+        ns, info = resolve_inputs(
+            folder,
+            files,
+            doc["source"],
+            doc["arguments"],
+            namespace,
+            entry=selected,
+            bindings=bindings,
+        )
+        filename = str(directory / doc["filename"])
+        linecache.cache[filename] = (
+            len(doc["source"]),
+            None,
+            doc["source"].splitlines(True),
+            filename,
+        )
+        if self.doc.get("sheet"):
+            # A saved page is declarative. Never execute embedded tab Python
+            # when showing the page or its last saved previews.
+            from matplotlib.figure import Figure
+            from .source import BuildResult
+
+            result = BuildResult(
+                Figure(figsize=(180 / 25.4, 120 / 25.4), layout="none"), "make_figure", [], 1
+            )
+        else:
+            from .author_runtime import paper_environment
+
+            with paper_environment(paper, self.folder) as variables:
+                result = build(
+                    doc["source"],
+                    doc["entry"],
+                    doc["arguments"],
+                    filename,
+                    {**ns, **variables},
+                    module_dir=module_dir,
+                )
+            if paper:
+                result.fig._pyfigedit_gallery_key = "paper:" + paper
+        self.entry = result.entry
+        self.plot_mapping = None
+        if (
+            not initial
+            and not module_dir
+            and directory.resolve() == self.folder.resolve()
+            and (self.folder / "results.sqlite").is_file()
+        ):
+            from .plot_selection import template_mapping
+
+            self.plot_mapping = template_mapping(self.doc, self.folder)
+        self.engine = FigureEngine(result.fig)
+        if kw.get("panels"):
+            self.engine.set_panels(kw["panels"])
+        anchors = self.engine.anchors
+        # Structural names protect against silently applying a line edit to a
+        # different series when the builder or the data's order has changed.
+        previous = doc.get("anchors", {})
+        edits = doc["edits"].copy()
+        stale = stale_ids(previous, anchors, layout_targets(self.doc))
+        stale.extend(stale_placements(edits, stale, anchors))
+        for key in stale:
+            edits.pop(key, None)
+        rendered = self.engine.render(edits, width=width)
+        issues = result.warnings
+        if stale:
+            issues.extend(unit_changes(previous, anchors, stale))
+            issues.append(
+                "Skipped edits with changed units, missing or ambiguous targets. "
+                + ", ".join(stale[:30])
+            )
+        return {
+            **rendered,
+            "entry": result.entry,
+            "authorCase": paper,
+            "plotKind": self.plot_mapping["settings"]["kind"] if self.plot_mapping else "",
+            "warnings": issues,
+            "inputs": info,
+            "bindings": bindings,
+            "figures": result.figures,
+            "edits": edits,
+            "stale": stale,
+            "anchors": anchors,
+            "buildMs": round((time.monotonic() - started) * 1000),
+        }
+
+    def dispatch(self, action, params):
+        if action == "plot-open" and self.engine is None:
+            from .data_plots import PlotReader
+
+            self.reader = PlotReader(Path.cwd(), params["name"])
+            return self.reader.inspect()
+        if action == "plot-table":
+            return self.reader.inspect(**params)
+        if action == "plot-preview":
+            return self.reader.preview(params["spec"])
+        if action == "plot-finish":
+            return self.reader.finish(params["preview"])
+        if action == "start" and self.engine is None:
+            return self.start(**params)
+        if not self.engine:
+            raise RuntimeError("Figure is not ready.")
+        if action == "fonts":
+            from .preferences import register_fonts
+
+            return {"fonts": register_fonts()}
+        if action == "render":
+            return self.engine.render(**params)
+        if action == "range":
+            return self.engine.range_request(params["operation"])
+        if action == "orbit":
+            return self.engine.orbit(params["panel"], params["version"])
+        if action == "layers":
+            return self.engine.layers(params["ids"])
+        if action == "measure":
+            return self.engine.measure(params["edits"])
+        if action == "panels":
+            return self.engine.set_panels(params["previews"])
+        if action == "panel_frame":
+            from .snapshot import figure_snapshot, limit_callbacks
+
+            fig = self.engine._compose(params["edits"])
+            with limit_callbacks(fig):
+                return figure_snapshot(fig, True)
+        if action == "export":
+            # The parent creates private snapshots from a running, reviewed
+            # worker. No project path or uploaded bytes are deserialized here.
+            files = params.pop("frames", {})
+            if files:
+                from matplotlib.backends.backend_agg import FigureCanvasAgg
+
+                mounted = {}
+                for name, path in files.items():
+                    with Path(path).open("rb") as stream:
+                        child = pickle.load(stream)
+                    FigureCanvasAgg(child)
+                    mounted[name] = child
+                params["panels"] = mounted
+            return self.engine.export(**params)
+        if action == "database" and self.plot_mapping:
+            from .plot_selection import plot_pair
+
+            return plot_pair(self, {}, True, only_database=True)
+        if action == "capture":
+            from .transport import capture
+
+            if self.plot_mapping and not params.get("preserve_ids"):
+                from .plot_selection import plot_pair
+
+                return plot_pair(self, params["edits"], params.get("points", False))
+
+            return capture(
+                self.engine._restore(),
+                params["edits"],
+                preserve_ids=params.get("preserve_ids", False),
+                points=params.get("points", False),
+            )
+        if action == "code":
+            code = self.engine.code(self.doc, self.entry, params["edits"])
+            if self.plot_mapping:
+                from .plot_code import portable_plot
+
+                direct = portable_plot(self.plot_mapping, params["edits"], self.engine._nodes)[0]
+                if direct:
+                    code["function"] = direct
+            return code
+        raise ValueError("Unknown render operation.")
+
+
+def _encode(value):
+    return (
+        json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode(
+            "utf-8"
+        )
+        + b"\n"
+    )
+
+
+def missing_input(exc, folder=None):
+    """Report an actionable staged name for Python and NumPy file loaders."""
+    from .workspace import safe_name
+
+    if not isinstance(exc, FileNotFoundError):
+        return ""
+    name = getattr(exc, "filename", None)
+    if not name and str(exc).endswith(" not found."):
+        # numpy.loadtxt and genfromtxt use a text-only FileNotFoundError.
+        name = str(exc).removesuffix(" not found.")
+    if not name:
+        return ""
+    candidate = Path(str(name))
+    if candidate.is_absolute() and (not folder or candidate.parent != Path(folder)):
+        return ""
+    if not candidate.is_absolute() and len(candidate.parts) != 1:
+        return ""
+    try:
+        return safe_name(candidate.name)
+    except (ValueError, TypeError):
+        return ""
+
+
+def main():
+    wire_in = os.fdopen(os.dup(sys.stdin.fileno()), "rb")
+    wire_out = os.fdopen(os.dup(sys.stdout.fileno()), "wb")
+    with open(os.devnull, "rb") as empty:
+        os.dup2(empty.fileno(), sys.stdin.fileno())
+    os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+    runner = Runner()
+    for line in wire_in:
+        console = Tail()
+        binary = b""
+        try:
+            cmd = json.loads(line)
+            with (
+                contextlib.redirect_stdout(console),
+                contextlib.redirect_stderr(console),
+                warnings.catch_warnings(record=True) as messages,
+            ):
+                warnings.simplefilter("default")
+                answer = runner.dispatch(cmd["action"], cmd["params"])
+            if isinstance(answer, bytes):
+                binary, answer = answer, {}
+            issues = answer.get("warnings", [])
+            issues.extend(
+                str(w.message)[:1200]
+                for w in messages
+                if not issubclass(w.category, (DeprecationWarning, ResourceWarning))
+            )
+            response = _encode(
+                {
+                    "ok": True,
+                    "bytes": len(binary),
+                    "data": {
+                        **answer,
+                        "warnings": list(dict.fromkeys(issues))[:35],
+                        "log": console.text,
+                    },
+                }
+            )
+        except BaseException as exc:
+            binary = b""
+            detail = traceback.format_exc()[-18000:]
+            response = _encode(
+                {
+                    "ok": False,
+                    "error": f"{type(exc).__name__} · {exc}"[:2500],
+                    "missing": missing_input(exc, getattr(runner, "folder", None)),
+                    "trace": detail,
+                    "log": console.text,
+                }
+            )
+        try:
+            wire_out.write(response)
+            if binary:
+                wire_out.write(binary)
+            wire_out.flush()
+        except (BrokenPipeError, OSError):
+            return
+
+
+if __name__ == "__main__":
+    main()

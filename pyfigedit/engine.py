@@ -1,0 +1,684 @@
+"""A single retained plot and its discardable rendering copies (worker side)."""
+
+from __future__ import annotations
+
+import base64
+import gc
+import io
+import math
+import pickle
+import time
+from copy import deepcopy
+
+import matplotlib as mpl
+import numpy as np
+from matplotlib.backends.backend_agg import FigureCanvasAgg, RendererAgg
+from PIL import Image
+
+from . import artists
+from .codes import versions
+from .identity import anchors
+from .preflight import rendering_hints
+from .snapshot import copy_figure, figure_snapshot, limit_callbacks
+from .styles import source_categories
+from .workspace import sanitize_edits
+
+
+def _shape(fig):
+    width, height = map(float, fig.get_size_inches())
+    if not all(0 < x <= 400 and math.isfinite(x) for x in (width, height)):
+        raise ValueError("Dimensions must be positive and at most 10,160 mm.")
+    return width, height
+
+
+def _check_bounds(fig, edits):
+    """Reject invalid endpoints that Matplotlib normally coerces silently."""
+    if not edits:
+        return
+    targets = artists.artist_map(fig)
+    for key, props in edits.items():
+        obj = targets.get(key)
+        if obj is None:
+            if not key.startswith("new:"):
+                raise ValueError(f"Missing object {key}")
+            continue
+        if obj is fig:
+            if any(float(props.get(k, 1)) <= 0 for k in ("width", "height")):
+                raise ValueError("Width and height must be positive.")
+            continue
+        if any(k in props for k in ("vmin", "vmax")):
+            mapped = getattr(obj, "mappable", obj)
+            if hasattr(mapped, "get_clim"):
+                left, right = mapped.get_clim()
+                left, right = props.get("vmin", left), props.get("vmax", right)
+                if left is not None and right is not None and left >= right:
+                    raise ValueError("Color limits must satisfy vmin < vmax.")
+                use_log = props.get("normMode") == "log" or (
+                    "normMode" not in props and isinstance(mapped.norm, mpl.colors.LogNorm)
+                )
+                if use_log and any(value is not None and value <= 0 for value in (left, right)):
+                    raise ValueError("Log color limits must be positive.")
+        for axis in ("x", "y", "z"):
+            start, end, scale = axis + "min", axis + "max", axis + "scale"
+            if not hasattr(obj, "get_" + axis + "lim") or not ({start, end, scale} & props.keys()):
+                continue
+            lo, hi = getattr(obj, "get_" + axis + "lim")()
+            a, b = props.get(start, lo), props.get(end, hi)
+            if a == b:
+                raise ValueError("Use distinct limits. Reversed axes are supported.")
+            if props.get(scale, getattr(obj, "get_" + axis + "scale")()) == "log":
+                if any(props[k] <= 0 for k in (start, end) if k in props):
+                    raise ValueError("Log axis limits must be positive.")
+            if props.get(scale, getattr(obj, "get_" + axis + "scale")()) == "logit":
+                if any(not 0 < props[k] < 1 for k in (start, end) if k in props):
+                    raise ValueError("Logit limits must be between 0 and 1.")
+
+
+def _json_ready(obj):
+    """Handle numpy scalars, exotic marker types and empty bounds defensively."""
+    if isinstance(obj, dict):
+        return {k: _json_ready(v) for k, v in obj.items()}
+    if isinstance(obj, (tuple, list)):
+        return [_json_ready(v) for v in obj]
+    if isinstance(obj, np.ndarray):
+        return _json_ready(obj.tolist()) if obj.size <= 200 else None
+    if isinstance(obj, np.generic):
+        return _json_ready(obj.item())
+    if isinstance(obj, float) and not math.isfinite(obj):
+        return None
+    if isinstance(obj, (str, float, int, type(None))):
+        return obj
+    return str(obj)
+
+
+def _image(canvas, preview):
+    image = Image.frombuffer(
+        "RGBA", canvas.get_width_height(), canvas.buffer_rgba(), "raw", "RGBA", 0, 1
+    )
+    return _png(image, preview)
+
+
+def _png(image, preview=True):
+    output = io.BytesIO()
+    image.save(output, format="PNG", compress_level=1 if preview else 3)
+    return "data:image/png;base64," + base64.b64encode(output.getvalue()).decode("ascii")
+
+
+class FigureEngine:
+    """Never call the plot builder during a style or layout change.
+
+    A serialized snapshot is created locally inside this worker, from the
+    already-constructed trusted Figure. No uploaded pickle is accepted. Lambda
+    formatters and notebook classes often need the deepcopy fallback.
+    """
+
+    def __init__(self, fig):
+        from matplotlib import pyplot as plt
+
+        plt.close(fig)
+        FigureCanvasAgg(fig)
+        _shape(fig)
+        self.dpi = float(fig.dpi)
+        self._original = self._blob = None
+        calibrated = False
+        try:
+            with limit_callbacks(fig) as calibrated:
+                self._blob = figure_snapshot(fig, calibrated)
+            self._restore()
+        except Exception:
+            if calibrated:
+                raise ValueError(
+                    "Cannot copy linked axis transforms. Check cloudpickle and referenced callbacks."
+                )
+            self._blob = None
+            self._original = fig
+            try:
+                self._restore()
+            except Exception as exc:
+                raise ValueError(
+                    "Cannot clone this figure. Check open files and UI handles."
+                ) from exc
+        from .integrity import coordinates
+
+        self._coordinates = coordinates(fig)
+        from .artist_runtime import _units
+        from .artists import _index_records
+
+        entries = _index_records(fig)
+        panels = {key: obj for key, kind, obj, _, _ in entries if kind == "axes"}
+        self._bindings = [
+            {
+                "id": key,
+                "panel": parent,
+                "label": str(name),
+                "kind": kind,
+                "units": list(_units(panels[parent])),
+                "explicit": key.startswith("gid:") and "/" not in key,
+            }
+            for key, kind, obj, parent, name in entries
+            if key in self._coordinates and parent in panels
+        ]
+        self.anchors = anchors(fig)
+        self._series = source_categories(fig)
+        # Objects already authored by an earlier exported function are part
+        # of this run's baseline. Deleting them must hide the source artist.
+        self._authored = {
+            a.get_gid(): _json_ready(a._pfe_new_props) for a in artists._authored_objects(fig)
+        }
+        self._cache = None
+        self._retained = None
+        self._recent = []
+        self._orbit_version = 0
+        self._orbit_state = None
+        self._orbit_cache = None
+        self._layers = None
+        self._nodes = []
+        self._draft = None
+        self._calls = 0
+        self._panels = {}
+        self._panel_checks = {}
+        self._panel_sizes = {}
+        # An exported page can be opened from the code + DB pair as well as
+        # its project. Validate the source results independently of the layout.
+        from .integrity import verify_coordinates
+
+        for name, child in getattr(fig, "_pyfigedit_panels", {}).items():
+            if hasattr(child, "get_axes"):
+                self._panel_checks[name] = verify_coordinates(child, coordinates(child))
+
+    def set_panels(self, previews):
+        """Update only changed source tabs. Each preview is decoded once."""
+        from .composition import preview_array
+
+        for name, item in previews.items():
+            self._panels[name] = preview_array(item["image"])
+            self._panel_checks[name] = item["integrity"]
+            self._panel_sizes[name] = {"width": item.get("width"), "minFont": item.get("minFont")}
+        self._draft = self._layers = self._cache = self._retained = None
+        self._recent.clear()
+        return {}
+
+    def _restore(self):
+        fig = pickle.loads(self._blob) if self._blob is not None else copy_figure(self._original)
+        FigureCanvasAgg(fig)
+        return fig
+
+    def _changed(self, previous, edits):
+        """Safe absolute setters for repeated live gestures. Always replay on commit."""
+        # A derived view, inset or guide may depend on another artist. Replay
+        # these from the snapshot even when only that other artist has changed.
+        if any(
+            k.startswith("new:") or any(a in p for a in ("xfit", "yfit", "zfit", "surface"))
+            for k, p in edits.items()
+        ):
+            return None
+        delta = {}
+        allowed = {
+            "xmin",
+            "xmax",
+            "ymin",
+            "ymax",
+            "zmin",
+            "zmax",
+            "linewidth",
+            "markersize",
+            "color",
+            "facecolor",
+            "edgecolor",
+            "alpha",
+            "rotation",
+            "size",
+            "ticksize",
+            "labelsize",
+            "tickpad",
+            "length",
+            "pad",
+            "spinewidth",
+            "gridwidth",
+            "gridalpha",
+            "dx",
+            "dy",
+            "markerfacecolor",
+            "markeredgecolor",
+            "titlesize",
+        }
+        if not previous.keys() <= edits.keys():
+            return None
+        for key, p in edits.items():
+            old = previous.get(key, {})
+            if not old.keys() <= p.keys():
+                return None
+            diff = {k: v for k, v in p.items() if k not in old or old[k] != v}
+            if diff:
+                if key.startswith("new:") or not diff.keys() <= allowed:
+                    return None
+                if "dx" in diff or "dy" in diff:
+                    diff.update({k: p[k] for k in ("dx", "dy") if k in p})
+                delta[key] = diff
+        return delta
+
+    def _compose(self, edits, preview=False, panels=None):
+        sanitize_edits(edits)
+        fig = delta = None
+        if preview and self._draft:
+            fig, prev = self._draft
+            self._draft = None
+            delta = self._changed(prev, edits)
+        if delta is None:
+            fig, delta = self._restore(), edits
+        if panels is not None or self._panels:
+            from .composition import place
+
+            fig._pyfigedit_panels = self._panels if panels is None else panels
+            fig._pyfigedit_place = place
+        if delta:
+            _check_bounds(fig, delta)
+            problems = artists.apply_edits(fig, delta)
+            if problems:
+                raise ValueError("\n".join(problems[:12]))
+        _shape(fig)
+        return fig
+
+    @staticmethod
+    def _set_resolution(fig, width):
+        w, h = _shape(fig)
+        dpi = min((width + 0.01) / w, (3600 + 0.01) / h, math.sqrt(8_000_000 / (w * h)))
+        if min(w, h) * dpi < 2:
+            raise ValueError("Check the figure aspect ratio.")
+        if fig.dpi != dpi:
+            fig.set_dpi(dpi)
+
+    @property
+    def _frame(self):
+        # Undo only needs the cached pixels and inspector state. Reconstitute
+        # a worker-side Figure lazily for layer, query and orbit operations.
+        if self._retained is None and self._cache:
+            edits, width, _ = self._cache
+            fig = self._compose(edits)
+            self._set_resolution(fig, width)
+            fig.canvas.draw()
+            self._retained = fig
+        return self._retained
+
+    def _keep_recent(self):
+        if not self._cache or self._panels:
+            return
+        scene = self._cache[2]
+        # Keep a few bounded scenes, never the Matplotlib object graphs.
+        cost = len(scene["image"]) + 3200 * len(scene["nodes"])
+        cost += sum(140 * len(path) for n in scene["nodes"] for path in n.get("paths", ()))
+        if cost > 4_000_000:
+            return
+        self._recent.insert(0, (cost, self._cache))
+        while len(self._recent) > 5 or sum(n for n, _ in self._recent) > 6_000_000:
+            self._recent.pop()
+
+    def _orbit_info(self, edits, width, nodes):
+        views = [
+            n["id"]
+            for n in nodes
+            if n["kind"] == "axes" and (n["props"].get("native3D") or n["props"].get("surface"))
+        ]
+        if not views:
+            self._orbit_state = self._orbit_cache = None
+            return {}
+        from .orbit import mesh_edits
+
+        state = width, views, mesh_edits(edits)
+        if state != self._orbit_state:
+            self._orbit_version += 1
+            self._orbit_cache = None
+            self._orbit_state = deepcopy(state)
+        return {"orbit": {"version": self._orbit_version, "panels": views}}
+
+    def _turn(self, edits, width):
+        """Reuse a fixed-layout frame only for absolute camera angle changes.
+
+        The previous committed scene stays immutable. If a draw or validation
+        fails, the worker recovers the previous frame from the accepted edits.
+        """
+        if (
+            not self._orbit_state
+            or not self._cache
+            or not self._retained
+            or width != self._cache[1]
+            or self._retained.get_layout_engine() is not None
+        ):
+            return None
+        original = self._cache[0]
+        if not original.keys() <= edits.keys():
+            return None
+        turns = {}
+        for key, props in edits.items():
+            previous = original.get(key, {})
+            if previous == props:
+                continue
+            if key not in self._orbit_state[1] or not previous.keys() <= props.keys():
+                return None
+            changed = {k: v for k, v in props.items() if previous.get(k) != v}
+            if not changed or changed.keys() - {"azimuth", "elevation", "roll"}:
+                return None
+            if any(type(v) not in (int, float) or not math.isfinite(v) for v in changed.values()):
+                return None
+            turns[key] = artists._validate(changed, "axes")
+        if not turns:
+            return None
+        fig = self._retained
+        mapping = artists.artist_map(fig)
+        self._retained = None
+        for key, props in turns.items():
+            ax = mapping[key]
+            view = getattr(ax, "_pfe_surface_axes", ax)
+            view.view_init(
+                elev=props.get("elevation", view.elev),
+                azim=props.get("azimuth", view.azim),
+                roll=props.get("roll", view.roll),
+            )
+        return fig
+
+    def render(self, edits, width=1500, preview=False, include_ranges=False):
+        start = time.monotonic()
+        width = min(3200, max(480, int(width)))
+        if preview:
+            width = min(width, 1040)
+        if not preview:
+            sanitize_edits(edits)
+            if self._cache and self._cache[:2] == (edits, width):
+                self._draft = None
+                return {"scene": self._cache[2], "ms": 0, "cached": True}
+            for index, (_, entry) in enumerate(self._recent):
+                if entry[:2] == (edits, width):
+                    self._recent.pop(index)
+                    self._keep_recent()
+                    self._draft = self._layers = self._retained = None
+                    self._nodes = entry[2]["nodes"]
+                    scene = {**entry[2], **self._orbit_info(edits, width, self._nodes)}
+                    self._cache = entry[0], width, scene
+                    return {"scene": scene, "ms": 0, "cached": True}
+        fig = None if preview else self._turn(edits, width)
+        if fig is None:
+            fig = self._compose(edits, preview)
+        self._set_resolution(fig, width)
+        fig.canvas.draw()
+        x, y = fig.canvas.get_width_height()
+        scene = {"image": _image(fig.canvas, preview), "width": x, "height": y}
+        if preview:
+            if include_ranges:
+                from matplotlib.axes import Axes
+
+                from .ranges import range_info
+
+                elements = artists.artist_map(fig)
+                scene["ranges"] = _json_ready(
+                    {
+                        key: range_info(panel)
+                        for key, panel in elements.items()
+                        if isinstance(panel, Axes) and panel.name in ("rectilinear", "3d")
+                    }
+                )
+                scene["colorLimits"] = _json_ready(
+                    {
+                        key: getattr(element, "mappable", element).get_clim()
+                        for key, element in elements.items()
+                        if hasattr(getattr(element, "mappable", element), "get_clim")
+                    }
+                )
+            self._draft = fig, deepcopy(edits)
+        else:
+            self._draft = None
+            from .integrity import verify_coordinates
+
+            scene["integrity"] = verify_coordinates(fig, self._coordinates)
+            scene["bindings"] = self._bindings
+            if self._panel_checks:
+                from .integrity import page_integrity
+
+                placements = {
+                    key: {**self._authored.get(key, {}), **edits.get(key, {})}
+                    for key in self._authored.keys() | edits.keys()
+                }
+                scene["integrity"] = page_integrity(
+                    scene["integrity"], placements, self._panel_checks
+                )
+            nodes = _json_ready(artists.describe(fig))
+            rendering_hints(fig, nodes)
+            for node in nodes:
+                if node["kind"] == "panel":
+                    node["sourceSize"] = self._panel_sizes.get(node["props"].get("sourceTab"), {})
+                if node["id"] in self._series:
+                    node["seriesKey"], node["seriesLinks"] = self._series[node["id"]]
+                if node["id"] in self._authored:
+                    node["authored"] = self._authored[node["id"]]
+            if nodes and nodes[0]["kind"] == "figure":
+                nodes[0]["props"]["dpi"] = self.dpi
+            scene["nodes"] = self._nodes = nodes
+            scene.update(self._orbit_info(edits, width, nodes))
+            self._keep_recent()
+            self._cache = deepcopy(edits), width, scene
+            self._retained = fig
+            self._layers = None
+        # Matplotlib artists form large cycles. Limit resident memory on long
+        # sessions without forcing a full collection on every pointer move.
+        self._calls += 1
+        if self._calls % 14 == 0:
+            gc.collect()
+        return {"scene": scene, "ms": round((time.monotonic() - start) * 1000), "cached": False}
+
+    def orbit(self, panel, version):
+        """Share a bounded preview of the committed view only, outside the render queue."""
+        from .orbit import orbit_data
+
+        if (
+            not self._orbit_state
+            or version != self._orbit_version
+            or panel not in self._orbit_state[1]
+        ):
+            raise ValueError("The selected 3D view has changed.")
+        if not self._orbit_cache or self._orbit_cache[0] != panel:
+            ax = artists.artist_map(self._frame)[panel]
+            self._orbit_cache = panel, orbit_data(self._frame, ax)
+        return self._orbit_cache[1]
+
+    def range_request(self, operation):
+        """Return a sparse proposal against the last committed renderer."""
+        from .ranges import proposal
+
+        if self._frame is None:
+            raise ValueError("Run the plot first.")
+        return _json_ready(proposal(self._frame, operation))
+
+    def layers(self, ids):
+        """Render native draggable artists once, for local GPU compositing.
+
+        The preview canvas is disposable. Export/replay always uses a new
+        Figure from the untouched snapshot, never this compositing frame.
+        """
+        if not isinstance(ids, list) or not ids or len(ids) > 24:
+            return {}
+        if self._layers and self._layers[0] == ids:
+            return self._layers[1]
+        fig = self._frame
+        if fig is None:
+            return {}
+        nodes = {n["id"]: n for n in self._nodes}
+        mapping = artists.artist_map(fig)
+        if not all(k in mapping and nodes.get(k, {}).get("move") for k in ids):
+            return {}
+        width, height = fig.canvas.get_width_height()
+        targets = []
+        for k in dict.fromkeys(ids):
+            item = mapping[k]
+            if nodes[k]["kind"] == "colorbar":
+                item = item.ax
+            if not item.get_visible():
+                return {}
+            if nodes[k]["kind"] == "ticks":
+                items = [
+                    label
+                    for tick in item._update_ticks()
+                    if tick._major
+                    for label in (tick.label1, tick.label2)
+                    if label.get_visible() and label.get_text()
+                ]
+                if not items:
+                    return {}
+                targets.append((k, items))
+            else:
+                targets.append((k, [item]))
+        overlays = []
+        restore = []
+        renderer = RendererAgg(width, height, fig.dpi)
+        layout = fig.get_layout_engine()
+        try:
+            # Automatic layout must keep the exact same axes boxes while
+            # generating the background with an object temporarily absent.
+            fig.set_layout_engine("none")
+            for key, items in targets:
+                renderer.clear()
+                for item in items:
+                    arrow = getattr(item, "arrow_patch", None)
+                    visible = arrow is not None and arrow.get_visible()
+                    try:
+                        if visible:
+                            arrow.set_visible(False)
+                        item.draw(renderer)
+                    finally:
+                        if visible:
+                            arrow.set_visible(True)
+                layer = Image.frombuffer(
+                    "RGBA", (width, height), renderer.buffer_rgba(), "raw", "RGBA", 0, 1
+                )
+                box = layer.getchannel("A").getbbox()
+                if not box:
+                    return {}
+                x, y, r, b = box
+                overlays.append(
+                    {
+                        "id": key,
+                        "image": _png(layer.crop(box)),
+                        "box": [x / width, y / height, (r - x) / width, (b - y) / height],
+                    }
+                )
+            for key, items in targets:
+                for item in items:
+                    if nodes[key]["kind"] == "ticks":
+                        restore.append((item.set_alpha, item.get_alpha()))
+                        item.set_alpha(0)
+                    else:
+                        restore.append((item.set_visible, True))
+                        item.set_visible(False)
+            fig.canvas.draw()
+            result = {"background": _image(fig.canvas, True), "layers": overlays}
+        finally:
+            for setter, value in restore:
+                setter(value)
+            # Reinstall exactly the authored engine, including None, without
+            # resetting subplot params or opting in to an rcParams default.
+            fig._layout_engine = layout
+        self._layers = ids, result
+        return result
+
+    def code(self, doc, entry, edits):
+        sanitize_edits(edits)
+        return versions({**doc, "anchors": self.anchors}, entry, edits, self._nodes)
+
+    def _crop_box(self, fig):
+        # Measure once at a bounded resolution. Use this exact box for every
+        # print backend so the dimensions shown in Export match the file.
+        extras = [
+            item
+            for item in artists._authored_objects(fig)
+            if item.get_visible()
+            and not item.get_in_layout()
+            and (item.axes is None or item.axes.get_visible())
+        ]
+        w, h = _shape(fig)
+        fig.set_dpi(min(144, 2400 / max(w, h)))
+        fig.canvas.draw()
+        opts = {}
+        if extras:
+            opts["bbox_extra_artists"] = fig.get_default_bbox_extra_artists() + extras
+        area = fig.get_tightbbox(fig.canvas.get_renderer(), **opts)
+        if area is None or area.width <= 0 or area.height <= 0:
+            from matplotlib.transforms import Bbox
+
+            return Bbox.from_bounds(0, 0, w, h)
+        return area.padded(0.1)
+
+    def measure(self, edits):
+        box = self._crop_box(self._compose(edits))
+        return {"width": box.width * 25.4, "height": box.height * 25.4}
+
+    def export(
+        self,
+        edits,
+        format="pdf",
+        dpi=300,
+        transparent=False,
+        tight=False,
+        text=True,
+        panels=None,
+        progress=None,
+    ):
+        from .export_progress import PrintProgress
+
+        watch = PrintProgress(progress)
+        watch.update("preparing")
+        if format not in {"png", "pdf", "svg", "tiff", "eps"}:
+            raise ValueError("Unsupported figure format.")
+        dpi = int(dpi)
+        if not 36 <= dpi <= 2400:
+            raise ValueError("Use 36 to 2400 dpi.")
+        fig = self._compose(edits, panels=panels)
+        w, h = _shape(fig)
+        if w * h * dpi**2 > 120_000_000 or max(w, h) * dpi > 64000:
+            raise ValueError("Output too large. Reduce dpi or page size.")
+        out = io.BytesIO()
+        opts = {
+            "savefig.bbox": None,
+            "savefig.transparent": False,
+            "svg.fonttype": "none" if text else "path",
+            "pdf.fonttype": 42,
+            "ps.fonttype": 42,
+            "svg.hashsalt": "pyfigedit",
+        }
+        kw = {}
+        crop = None
+        if tight:
+            watch.update("measuring")
+            crop = self._crop_box(fig)
+            px, py = crop.width * dpi, crop.height * dpi
+            if not math.isfinite(px * py) or px * py > 120_000_000 or max(px, py) > 64000:
+                raise ValueError("Output bounds are too large. Check off-page objects and dpi.")
+        if format == "tiff":
+            kw["pil_kwargs"] = {"compression": "tiff_lzw"}
+        if format == "pdf":
+            kw["metadata"] = {"CreationDate": None, "ModDate": None}
+        elif format == "svg":
+            kw["metadata"] = {"Date": None}
+        origin = getattr(fig, "_pyfigedit_gallery_key", None)
+        if isinstance(origin, str) and origin.startswith("paper:"):
+            from .author_cases import notice
+
+            source = notice(origin[6:])
+            if format in {"pdf", "svg", "png"}:
+                kw.setdefault("metadata", {})["Subject" if format == "pdf" else "Description"] = (
+                    source
+                )
+            elif format == "tiff":
+                kw["pil_kwargs"]["description"] = source.encode("ascii", "backslashreplace").decode(
+                    "ascii"
+                )
+            elif format == "eps":
+                kw["metadata"] = {"Creator": "PyFigEdit · source " + origin + " · see CREDIT.txt"}
+        with mpl.rc_context(opts), watch.drawing(fig):
+            fig.savefig(
+                out,
+                format=format,
+                dpi=dpi,
+                transparent=bool(transparent),
+                bbox_inches=crop,
+                facecolor="none" if transparent else fig.get_facecolor(),
+                **kw,
+            )
+        return out.getvalue()

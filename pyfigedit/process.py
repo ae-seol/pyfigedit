@@ -1,0 +1,128 @@
+"""Cancelable, disposable rendering interpreter with a bounded diagnostic log."""
+
+from __future__ import annotations
+
+import json
+import os
+import queue
+import secrets
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+
+class WorkerError(RuntimeError):
+    def __init__(self, message, trace="", log="", missing=""):
+        super().__init__(message)
+        self.trace = trace
+        self.log = log
+        self.missing = missing
+
+
+class Worker:
+    def __init__(self, root, timeout=120):
+        self.session = secrets.token_urlsafe(14)
+        self.timeout = timeout
+        self._lock = threading.Lock()
+        self._stop = threading.Lock()
+        self._outbox = queue.Queue()
+        self.closed = False
+        self.log = ""
+        # Windows pythonw may lack standard streams. Force the console interpreter
+        # with a hidden child window, holding all three streams ourselves.
+        python = Path(sys.executable)
+        if python.name.lower() == "pythonw.exe" and python.with_name("python.exe").exists():
+            python = python.with_name("python.exe")
+        package = Path(__file__).resolve().parent.parent
+        command = f"import sys;sys.path.insert(0,{str(package)!r});from pyfigedit.worker import main;main()"
+        self._process = subprocess.Popen(
+            [str(python), "-u", "-c", command],
+            cwd=root,
+            env={**os.environ, "MPLBACKEND": "Agg", "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"},
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        self._reader = threading.Thread(target=self._receive, name="pyfigedit-rpc", daemon=True)
+        self._logger = threading.Thread(target=self._diagnostics, name="pyfigedit-log", daemon=True)
+        self._reader.start()
+        self._logger.start()
+
+    def _diagnostics(self):
+        try:
+            with self._process.stderr as stream:
+                while chunk := stream.read1(4096):
+                    self.log = (self.log + chunk.decode("utf-8", "replace"))[-12000:]
+        except (OSError, ValueError):
+            pass
+
+    def _receive(self):
+        try:
+            with self._process.stdout as stream:
+                while line := stream.readline():
+                    answer = json.loads(line)
+                    size = answer.get("bytes", 0)
+                    if size:
+                        content = stream.read(size)
+                        if len(content) != size:
+                            raise EOFError("Incomplete export")
+                        answer["binary"] = content
+                    self._outbox.put(answer)
+        except (ValueError, EOFError, OSError) as exc:
+            self.log += str(exc)
+        finally:
+            self._outbox.put(None)
+
+    def call(self, action, **params):
+        payload = (
+            json.dumps(
+                {"action": action, "params": params},
+                allow_nan=False,
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+            + "\n"
+        ).encode("utf-8")
+        with self._lock:
+            if self.closed:
+                raise WorkerError("Execution interrupted.")
+            try:
+                self._process.stdin.write(payload)
+                self._process.stdin.flush()
+                result = self._outbox.get(timeout=self.timeout)
+            except queue.Empty as exc:
+                self.close()
+                raise WorkerError(
+                    f"Execution exceeded {self.timeout:g} seconds. Check code or increase --timeout.",
+                    log=self.log,
+                ) from exc
+            except (OSError, ValueError) as exc:
+                raise WorkerError("Worker disconnected. Run again.", log=self.log) from exc
+            if result is None:
+                message = "Run canceled." if self.closed else "The Python worker exited. Run again."
+                raise WorkerError(message, log=self.log)
+            if not result["ok"]:
+                raise WorkerError(
+                    result["error"],
+                    result.get("trace", ""),
+                    result.get("log", ""),
+                    result.get("missing", ""),
+                )
+            return result.get("binary", result["data"])
+
+    def close(self):
+        with self._stop:
+            if self.closed:
+                return
+            self.closed = True
+            if self._process.poll() is None:
+                self._process.kill()
+            self._process.wait(timeout=10)
+            try:
+                self._process.stdin.close()
+            except OSError:
+                pass
+            self._reader.join(timeout=0.5)
+            self._logger.join(timeout=0.5)

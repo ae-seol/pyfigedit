@@ -1,0 +1,7 @@
+interface:
+  display_name: "PyFigEdit"
+  short_description: "Turn plot results into a SQLite file and an editable figure"
+  default_prompt: "Use $pyfigedit to extract final results by panel, save one Python plotting function and a SQLite file, then open the local editor."
+
+policy:
+  allow_implicit_invocation: true

@@ -1,0 +1,541 @@
+/* Data-space controls stay distinct from page navigation. */
+.data-cluster,
+.data-trigger,
+.tool-hint,
+.proof-hint {
+  display: inline-flex;
+  align-items: center;
+}
+.data-cluster {
+  flex: none;
+  gap: 3px;
+}
+.data-trigger {
+  height: 30px;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 580;
+  padding: 0 6px;
+  border-radius: 6px;
+  color: #354a65;
+  white-space: nowrap;
+}
+.data-trigger:hover {
+  background: var(--soft);
+}
+.data-trigger[aria-pressed='true'],
+.data-trigger[aria-expanded='true'] {
+  color: #2157ca;
+  background: #e8f0ff;
+}
+.data-trigger:disabled {
+  opacity: 0.45;
+}
+.data-trigger .glyph:last-child {
+  opacity: 0.78;
+}
+.tool-hint {
+  position: absolute;
+  left: 50%;
+  top: 12px;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 24px);
+  padding: 7px 11px;
+  z-index: 4;
+  gap: 8px;
+  color: #f5f9ff;
+  background: #15283fea;
+  font-size: 12px;
+  border: 1px solid #ffffff30;
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+  pointer-events: none;
+  line-height: 1.45;
+  word-break: keep-all;
+}
+.tool-hint strong {
+  white-space: nowrap;
+  color: #acd1ff;
+}
+.tool-hint kbd {
+  margin-left: 3px;
+  border-color: #ffffff54;
+  color: white;
+  background: #ffffff15;
+}
+#viewport[data-proof='gray'] .pfe-vp-image,
+#viewport[data-proof='gray'] .pfe-vp-ghost {
+  filter: grayscale(1);
+}
+.proof-hint {
+  position: absolute;
+  right: 15px;
+  bottom: 13px;
+  background: #2a3342ee;
+  color: white;
+  gap: 5px;
+  padding: 5px 9px;
+  border-radius: 6px;
+  font-size: 11px;
+  box-shadow: var(--shadow);
+}
+.artboard:has(#drawing-status:not([hidden])) .proof-hint {
+  bottom: 48px;
+}
+#viewport[data-converting] {
+  cursor: progress;
+}
+.range-dialog {
+  margin: auto 14px auto auto;
+  width: 350px;
+  box-shadow:
+    0 15px 55px -12px #1f365c32,
+    0 0 0 1px #59698038;
+}
+.range-dialog.on-left {
+  margin: auto auto auto 14px;
+}
+.range-dialog::backdrop {
+  background: #23345112;
+  backdrop-filter: none;
+}
+.range-dialog .dialog-head {
+  padding: 14px 17px 9px;
+  gap: 4px;
+}
+.range-dialog .dialog-head h2 {
+  margin-right: auto;
+}
+.range-dialog .dialog-body {
+  padding: 4px 17px 11px;
+}
+.range-dialog .dialog-actions {
+  padding: 12px 17px;
+}
+.range-dialog input,
+.range-dialog select {
+  height: 31px;
+  min-width: 0;
+  color: #26354d;
+  background-color: #fff;
+  padding: 3px 7px;
+  width: 100%;
+  border: 1px solid #d3dae3;
+  border-radius: 6px;
+  font-size: 12px;
+  text-overflow: ellipsis;
+}
+.range-dialog input {
+  font: 12px var(--mono);
+}
+.range-dialog input:focus,
+.range-dialog select:focus {
+  border-color: #5c8af2;
+  box-shadow: 0 0 0 2px #2163ee1c;
+  outline: none;
+}
+.range-chooser {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 124px;
+  gap: 10px;
+}
+.range-chooser label,
+.range-values label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  font-size: 11px;
+  font-weight: 550;
+  color: #616f82;
+}
+.range-block {
+  padding: 11px 12px 13px;
+  margin: 11px 0 0;
+  border-radius: 10px;
+  background: #f6f8fa;
+  border: 1px solid #e5e9ef;
+}
+.range-block.changed {
+  background: #f4f8ff;
+  border-color: #d4e3fe;
+}
+.range-heading,
+.range-end,
+.range-pad {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.range-heading strong {
+  width: 23px;
+  height: 23px;
+  border-radius: 6px;
+  background: #e4ecfb;
+  color: #2656ab;
+  font-size: 12px;
+  font-weight: 670;
+  display: grid;
+  place-items: center;
+}
+.axis-scale {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.range-heading select {
+  margin-left: auto;
+  width: 147px;
+  height: 28px;
+  padding-block: 2px;
+}
+.range-values {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 24px minmax(0, 1fr);
+  gap: 6px;
+  margin-top: 9px;
+  align-items: end;
+}
+.range-end {
+  justify-content: space-between;
+  color: var(--muted);
+  font-weight: 450;
+}
+.range-end code {
+  font: 550 11px var(--mono);
+  color: #405067;
+}
+.range-values .icon-btn {
+  width: 24px;
+  height: 30px;
+}
+.range-pad {
+  margin-top: 10px;
+  justify-content: end;
+  font-size: 11.5px;
+  color: #455771;
+}
+.range-pad input {
+  width: 60px;
+  height: 26px;
+  text-align: right;
+}
+.range-help,
+.range-status,
+.range-current {
+  font-size: 11.5px;
+  margin-top: 10px;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+  color: var(--muted);
+}
+.range-current {
+  margin-top: 7px;
+  color: #225dba;
+}
+.range-status {
+  min-height: 18px;
+  margin-top: 6px;
+  font-weight: 560;
+}
+.range-status.error {
+  color: #ae303a;
+}
+.range-status.ready {
+  color: #137b67;
+}
+@container center (max-width: 802px) {
+  .toolbar {
+    padding: 0 8px;
+    gap: 3px;
+  }
+  .toolbar .tool-cluster {
+    gap: 1px;
+  }
+  .toolbar .divider {
+    margin: 0 1px;
+  }
+  .toolbar .data-trigger {
+    gap: 2px;
+    padding: 0 4px;
+  }
+}
+@container center (max-width: 787px) {
+  .data-trigger span {
+    display: none;
+  }
+  .data-cluster {
+    gap: 0;
+  }
+  .toolbar #zoom-out,
+  .toolbar #zoom-in {
+    display: none;
+  }
+  .toolbar #proof {
+    display: none;
+  }
+}
+@container center (max-width: 583px) {
+  .toolbar .icon-btn:not(.menu-btn) {
+    width: 25px;
+  }
+  .toolbar .menu-btn {
+    width: 31px;
+    gap: 0;
+  }
+  .toolbar .data-trigger {
+    padding-inline: 2px;
+  }
+  .toolbar .divider,
+  .toolbar #fit {
+    display: none;
+  }
+  .toolbar {
+    padding-inline: 5px;
+    gap: 1px;
+  }
+}
+@container center (max-width: 510px) {
+  .toolbar {
+    display: grid;
+    grid-template-columns: 28px auto 29px 1fr 28px;
+    grid-template-rows: repeat(2, 32px);
+    padding: 3px 6px;
+    gap: 1px;
+  }
+  .toolbar .data-cluster {
+    grid-area: 2 / 1 / 3 / 3;
+    justify-self: start;
+  }
+  .toolbar .data-trigger span {
+    display: inline;
+  }
+  .toolbar .data-trigger {
+    padding-inline: 4px;
+    gap: 3px;
+  }
+  .toolbar .tool-cluster:not(#tool-buttons) {
+    grid-area: 2 / 1 / 3 / 4;
+    justify-self: end;
+  }
+  .toolbar #proof {
+    display: inline-flex;
+    grid-area: 1 / 4;
+    justify-self: end;
+  }
+  .toolbar .zoom-group {
+    grid-area: 2 / 4 / 3 / 6;
+  }
+  .toolbar #fit {
+    display: inline-flex;
+  }
+  .tool-hint {
+    font-size: 11px;
+    padding: 6px 8px;
+  }
+}
+@container center (max-width: 367px) {
+  .toolbar .data-trigger span,
+  .toolbar #proof,
+  .toolbar #fit {
+    display: none;
+  }
+  .toolbar .icon-btn:not(.menu-btn) {
+    width: 23px;
+  }
+  .toolbar {
+    padding-inline: 4px;
+  }
+}
+@media (max-width: 560px) {
+  .range-dialog,
+  .range-dialog.on-left {
+    margin: auto auto 10px;
+    width: calc(100vw - 20px);
+    max-width: 400px;
+  }
+  .range-dialog .range-side {
+    display: none;
+  }
+  .range-dialog .dialog-body {
+    max-height: calc(81vh - 120px);
+  }
+  .range-dialog .dialog-head {
+    padding-top: 10px;
+  }
+}
+
+.color-block {
+  display: grid;
+  gap: 10px;
+}
+.color-block > label {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: #526278;
+}
+.color-scale-summary {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #405779;
+  overflow-wrap: anywhere;
+}
+.color-scale-strip {
+  height: 12px;
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 1px #12213817;
+}
+.color-scale-numbers {
+  display: flex;
+  justify-content: space-between;
+  margin-top: -6px;
+  font: 11px var(--mono);
+  color: #415779;
+}
+.color-scale-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.color-scale-pair label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  font-size: 11px;
+  color: #526278;
+}
+.color-dialog .check input {
+  width: 14px;
+  height: 14px;
+}
+.color-dialog .check {
+  margin-bottom: 0;
+}
+.color-dialog :disabled:not(button) {
+  color: var(--muted);
+  background-color: var(--soft);
+}
+.pi-limits-action:not([hidden]) + .pi-limits-action:not([hidden]) {
+  margin-top: 0;
+}
+
+/* XYZ ranges are data coordinates. They do not rotate with the camera. */
+dialog.range-dialog:has(.range-blocks) {
+  width: min(390px, calc(100vw - 26px));
+  max-height: calc(100dvh - 24px);
+}
+.range-dialog:has(.range-blocks) .dialog-body {
+  max-height: calc(100dvh - 154px);
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.range-chooser.single {
+  grid-template-columns: minmax(0, 1fr);
+}
+.range-batch {
+  display: flex;
+  gap: 4px;
+  justify-content: space-between;
+  align-items: center;
+  margin: 6px -3px 0;
+  flex-wrap: wrap;
+}
+.range-axis-box {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: #385272;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.range-axis-box input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+}
+.range-batch .btn {
+  font-size: 11.5px;
+  padding: 5px 6px;
+  color: #2358bb;
+}
+.range-heading .axis-scale {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.range-heading select {
+  flex: 0 1 194px;
+  width: auto;
+  font-size: 11.5px;
+}
+.range-blocks .range-block {
+  margin-top: 6px;
+  padding: 8px 10px;
+}
+.range-block[data-axis='x'] strong {
+  background: #fce6e5;
+  color: #b33237;
+}
+.range-block[data-axis='y'] strong {
+  background: #dff3ec;
+  color: #126a4e;
+}
+.range-block[data-axis='z'] strong {
+  background: #e1eafe;
+  color: #2454ba;
+}
+.range-block .range-values {
+  margin-top: 5px;
+}
+.range-dialog .range-block .range-pad {
+  margin: 6px 0 0;
+}
+.range-dialog .range-current {
+  margin-top: 4px;
+  font-size: 10.5px;
+}
+.range-dialog.spatial .range-end {
+  font-size: 10px;
+}
+.range-dialog .range-help {
+  line-height: 1.4;
+}
+@media (max-height: 740px) {
+  .range-dialog .dialog-head {
+    padding: 8px 13px 5px;
+  }
+  .range-dialog:has(.range-blocks) .dialog-body {
+    max-height: calc(100dvh - 129px);
+    padding: 3px 13px 6px;
+  }
+  .range-dialog .dialog-actions {
+    padding: 8px 13px;
+  }
+  .range-blocks .range-block {
+    padding: 6px 9px;
+  }
+  .range-block .range-values {
+    margin-top: 3px;
+  }
+  .range-values label {
+    gap: 2px;
+  }
+  .range-dialog .range-pad input {
+    height: 22px;
+  }
+  .range-dialog .range-block .range-pad {
+    margin-top: 4px;
+  }
+  .range-dialog .range-blocks .range-heading select {
+    height: 26px;
+  }
+  .range-dialog .range-status,
+  .range-dialog .range-help {
+    margin-top: 4px;
+  }
+}

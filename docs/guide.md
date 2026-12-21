@@ -1,0 +1,142 @@
+# PyFigEdit guide
+
+[한국어](guide.ko.md) · [Download the examples](https://github.com/ae-seol/pyfigedit/releases/download/v0.4.0/PyFigEdit-examples-24.zip)
+
+Edit Matplotlib figures visually. Check the plotted data. Get a Python function back.
+
+PyFigEdit opens a local browser editor. Its **Export → Function + DB** option separates an existing plotting pipeline into two files. `results.sqlite` holds the final plotted values by panel and series. `figure.py` defines a single `make_figure(database)` function that draws those values. An edit changes a copy of the Matplotlib Figure without rerunning the analysis.
+
+![A page assembled from two source tabs](images/pyfigedit-page.png)
+
+## Install from this repository
+
+Give Codex the Git repository URL and say “Install PyFigEdit from this repository, including the local plugin and skill.” Codex can clone this repository into its own folder, inspect the installer and run the following commands from the checkout.
+
+```sh
+python install.py --codex
+python install.py --codex --check
+```
+
+The installer creates `.venv` here, installs the editor in editable mode, installs the `pyfigedit` skill, and registers the local `pyfigedit@pyfigedit-local` plugin with the Codex CLI. Use a new Codex chat. Restart Codex if its tool list is stale. Keep the checkout in place.
+
+For the Python editor alone, run `python install.py`. To add just the skill, use `python install.py --skill`. On systems where the Python command is `python3`, use that spelling throughout. Windows also has `Setup.cmd` and `PyFigEdit.cmd`. The prebuilt frontend needs no Node installation at runtime.
+
+Requires Python 3.10 or later, a compatible Matplotlib 3.10 or 3.11 wheel and a browser. The plugin requires a Codex CLI with `plugin add` and `plugin marketplace add`. [Codex setup and troubleshooting](codex-skill.md) includes the CLI fallback.
+
+### Where we've tested PyFigEdit
+
+- **Windows 11** (Python 3.11.9) — We edited a figure, reopened a saved project and exported PNG and PDF files.
+- **Ubuntu 22.04 LTS on WSL 2** (Python 3.10.12) — We opened a project saved on Windows and recreated the exported PNG from its Python code and data.
+- **macOS** — We haven't tested on a Mac yet. We ran the Intel Mac version of Python 3.11.18 on Windows using [Darling in WSL 2](https://docs.darlinghq.org/wsl-build.html). We edited a two-panel figure and exported PNG and PDF files.
+
+## Compose two panels
+
+From the PyFigEdit folder, open the saved project shown above.
+
+~~~sh
+python launch.py examples/page/figure-1.pyfig.zip
+~~~
+
+Review the Trace and Map source tabs, then choose **Run linked figures** on the page. Double-click the map, select **Image 1** in Layers, then choose **3D surface**. Drag the surface to change the view. Switch back to **2D** or use **History** to revisit an earlier edit.
+
+![Viewing the saved energy–time map as a surface](images/pyfigedit-surface.png)
+
+The [editable project](../examples/page/figure-1.pyfig.zip) includes the source tabs. Compare your edit with the [saved PDF](../examples/page/figure-1.pdf). **+** starts a blank page. Drag in another figure tab, choose a thumbnail, or use **Add panel**.
+
+- **Save all tabs** saves the project, staged files and each tab’s history. To share one figure, right-click its tab and choose **Save this tab**.
+- **Export** produces final artwork or a ZIP with the combined Python function and SQLite results. Use Preflight beside the grayscale control to preview a one- or two-column article with a caption.
+- Drag across objects to select them. Ctrl/Cmd-drag starts a selection inside a plot. Use the menu beside the pointer to select only panel labels or only panels. Nudge with arrows (0.1 mm), Ctrl/Cmd+arrows (0.01 mm) or Shift+arrows (1 mm).
+
+```python
+import pyfigedit as pfe
+
+# Use two Matplotlib figures you already have in memory.
+page = pfe.assemble({"Trace": fig_a, "Map": fig_b}, out="paper.pyfig.zip", width=178)
+pfe.edit(page)
+```
+
+[Page workflow and print sizes](publication.md) · [Combined renderer and database](../examples/page/figure-1_results.zip)
+
+## Try a database-backed example
+
+```sh
+python launch.py --demo panels
+```
+
+Under **Data**, switch between **baseline** and **treated**. The two panels query different rows of the same database. Change a line or legend, then switch runs. The values change and the styles stay associated with the corresponding series. Open **History** to inspect or restore an edit. Use **File → Quit editor** to stop the server.
+
+In Codex, ask for a paper figure based on a trusted script or final arrays, then say “Open this figure in the editor and send me its local link.” If the plugin has not loaded yet, `python launch.py link --demo panels` opens the editor and prints the private local URL.
+
+## Explore a published example
+
+Choose **Examples → Code transfer → Research papers**. Select **Field sweep** and compare the two traces in **Original figure** and **Edited figure**. Under **Generated code**, choose **Jump to edits** to see which lines changed. **Try it yourself → Run edited** opens the edited plot. Undo once to restore the original. See the [five examples and their credits](../pyfigedit/DATA-NOTICES.md) before sharing a figure or its data.
+
+For a notebook, choose **Open** with the notebook and its inputs. Select the cells you need and choose **Review Python** to inspect them in order. Only run code you trust. See [importing and editing data](workflow.md) for relative paths, variables and saving.
+
+## Convert an existing analysis
+
+```sh
+python launch.py freeze analysis.py --entry plot --data measurements.npz --out paper-edit --open
+```
+
+For a reproducible local trial, use `python launch.py freeze examples/summary.py --out paper-edit --open`. The [analysis](../examples/summary.py) generates 64 traces. The [sample renderer](../examples/portable/figure.py) and [sample database](../examples/portable/results.sqlite) contain only the plotted summaries.
+
+Use a new output folder. The converter runs the trusted script once, extracts native artists and replays the generated function against only the saved database. It checks the captured array digests. It never overwrites the source. An existing notebook Figure can skip execution of the original analysis entirely.
+
+```python
+import pyfigedit as pfe
+
+script, db = pfe.freeze(fig, out="paper-edit")
+session = pfe.edit(script, files=[db], block=False)
+```
+
+For use in your existing notebook, install this checkout in that environment with `python -m pip install -e ".[tables]"`. When recomputing an analysis would be expensive, use the in-memory Figure. Custom analysis imports must be available to the original Python interpreter.
+
+```python
+from figure import make_figure
+
+fig = make_figure("results.sqlite")
+fig.savefig("panel.pdf")
+```
+
+Run this from the output folder. Use **Edited function** for one source-based callable. With layout edits, the short copy may import `pyfigedit.apply_layout`. The Python API also exposes a standalone helper version through `session.get_code("function")` for supported single figures. The data remains separate in both cases.
+
+## Use Python objects directly
+
+```python
+import matplotlib.pyplot as plt
+import pyfigedit as pfe
+
+data = {"panel_a": {"experiment": {
+    "x": [0, 1, 2], "y": [1.2, 2.4, 1.7], "x_unit": "s", "y_unit": "mV"
+}}}
+
+def make_figure(data):
+    fig, ax = plt.subplots()
+    ax.set_gid("panel_a")
+    series = data["panel_a"]["experiment"]
+    ax.plot(series["x"], series["y"], gid="panel_a.experiment", label="Measured")
+    ax.set(xlabel="Time (s)", ylabel="Voltage (mV)")
+    ax.legend()
+    pfe.bind_data(fig, data)
+    return fig
+
+editor = pfe.edit(make_figure, data, block=False)
+```
+
+Use `editor.get_code("paste")` after a successful run or `editor.apply_to(make_figure(other_data))` to apply the saved layout to a fresh Figure. For `viewer = pfe.edit(fig, block=False)`, `viewer.get_figure()` returns an edited copy. A live Figure alone does not contain the original analysis code.
+
+For an existing PNG, JPEG or TIFF, use **Open**. Each image is a single layer. **3D surface** shows scalar values or pixel brightness as heights. Drag to orbit. The camera controls use Matplotlib and add no runtime dependency.
+
+## What is checked
+
+- Explicit, unique artist IDs preserve the link when series move. Missing targets and ambiguous line reorders are skipped. Unit changes invalidate associated axes edits. Assign semantic IDs before converting and declare units explicitly when possible.
+- Committed renders compare supported coordinate arrays and masks against the current run. The footer shows the number of checked series. A new dataset creates a new baseline.
+- The comparisons do not validate the scientific analysis, establish the meaning of a label, or guarantee identical visual styling. Review axes, colors, annotations, fonts and uncertainty bands at the intended publication size.
+- Common 3D curves, scatter points, surfaces and wireframes support camera edits. Custom transforms, polar projections, nested axes, contour sets and some legends may need an adapter. The [conversion guide](../skills/pyfigedit/references/authoring.md) explains how to extract final arrays from other libraries.
+
+## Guides
+
+[Workflow and data schema](workflow.md) · [Paper figures](publication.md) · [Fonts and styles](styles.md) · [Validation results](validation/README.md) · [Test your installation](testing.md)
+
+Run only trusted code. Python runs with your account permissions. The server listens on `127.0.0.1`. Keep its link private. A frozen database includes plotted values, including hidden series and masked data buffers. Review them and any labels before redistribution.

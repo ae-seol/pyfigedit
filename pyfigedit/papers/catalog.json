@@ -1,0 +1,1149 @@
+[
+  {
+    "id": "resonance",
+    "title": "Pentacene field sweep",
+    "field": "Magnetic resonance",
+    "panel": "Figure 6 · ISE and EPR",
+    "label": "Field sweep",
+    "focus": "Line color, markers and legend",
+    "year": 2026,
+    "journal": "Physical Review B",
+    "volume": "113",
+    "article": "024311",
+    "paperTitle": "Overtone Rabi oscillation of optically polarized triplet electron spins and nuclear hyperpolarization in powder",
+    "paperAuthors": "Koichiro Miyanishi · Takuya F. Segawa · Makoto Negoro · Akinori Kagawa · Kazuyuki Takeda",
+    "paperDOI": "10.1103/df6v-ml76",
+    "codeAuthors": "MIYANISHI, KOICHIRO",
+    "dataAuthors": "MIYANISHI, KOICHIRO",
+    "codeDOI": "10.5281/zenodo.17945785",
+    "dataDOI": "10.5281/zenodo.17945785",
+    "codeTitle": "Plot data for manuscript: \"Overtone Rabi oscillation of optically polarized triplet electron spins and nuclear hyperpolarization in powder\"",
+    "dataTitle": "Plot data for manuscript: \"Overtone Rabi oscillation of optically polarized triplet electron spins and nuclear hyperpolarization in powder\"",
+    "codeTerms": "https://creativecommons.org/licenses/by/4.0/",
+    "dataTerms": "https://creativecommons.org/licenses/by/4.0/",
+    "codeLicense": "CC BY 4.0",
+    "dataLicense": "CC BY 4.0",
+    "copyright": "No separate copyright line supplied in the deposit or selected files. Attribution to the listed creators is retained.",
+    "scope": "The deposit lists the plotting data together with the example Python files for reading and plotting those values. Both are in the single licensed ZIP.",
+    "compatibility": "Run the script beside both tables. Its change of directory stays in the isolated plotting process. PyFigEdit captures the call to show().",
+    "archive": "data.zip",
+    "sourcePath": "data/figure_6/DatPlot_pentacene_ISE.py",
+    "script": "DatPlot_pentacene_ISE.py",
+    "inputs": [
+      "PHPT_mag_ISE.txt",
+      "PHPT_mag_EPR.txt"
+    ],
+    "sha256": "d4a24d47877a4f07ea83461224a839d8ab22313f16322dfc59060a08c1630eb4",
+    "sourceLF": "f12b8d3188f4781db47cce5661c87f3fb88fea9bf68cad853fae8de6f48f0314",
+    "inputHashes": {
+      "PHPT_mag_ISE.txt": "af6736a8f1ead6ab7f218e5baacd5c06a6f582c9bbe39acd24cda79ad87c9afe",
+      "PHPT_mag_EPR.txt": "0c54faf057a0348a125902e0991010c34d8d35851ce819691239d095b82e5655"
+    },
+    "inputPaths": {
+      "PHPT_mag_ISE.txt": "data/figure_6/PHPT_mag_ISE.txt",
+      "PHPT_mag_EPR.txt": "data/figure_6/PHPT_mag_EPR.txt"
+    },
+    "edits": {
+      "ax0:xlabel": {
+        "text": "Magnetic field (T)",
+        "size": 12,
+        "color": "#233849"
+      },
+      "ax0:line0": {
+        "linewidth": 2.1,
+        "color": "#085caf",
+        "marker": "o",
+        "markersize": 4.2,
+        "markerfacecolor": "white",
+        "markeredgecolor": "#085caf"
+      },
+      "ax0:line1": {
+        "linewidth": 2.1,
+        "color": "#be5826",
+        "marker": "s",
+        "markersize": 4.2,
+        "markerfacecolor": "white",
+        "markeredgecolor": "#be5826"
+      },
+      "ax0:scatter0": {
+        "alpha": 0.38,
+        "color": "#085caf",
+        "edgecolor": "#085caf",
+        "size": 29
+      },
+      "ax0:scatter1": {
+        "alpha": 0.38,
+        "color": "#be5826",
+        "edgecolor": "#be5826",
+        "size": 29
+      },
+      "ax0": {
+        "spines": "lb",
+        "spinecolor": "#3a5064",
+        "spinewidth": 0.8,
+        "gridY": true,
+        "gridalpha": 0.38,
+        "gridcolor": "#c1ccda",
+        "gridwidth": 0.7,
+        "x": 0.145,
+        "y": 0.1,
+        "w": 0.813,
+        "h": 0.735
+      },
+      "ax0:ylabel": {
+        "text": "Normalized signal (a.u.)",
+        "size": 12,
+        "color": "#233849"
+      },
+      "ax0:legend0": {
+        "frame": false,
+        "loc": "upper right",
+        "size": 10.5
+      }
+    },
+    "reviewed": "2026-12-20",
+    "archiveHash": "f036b09a140ee90f5a157578be9d2321cfd0010276f953231091e69a21832914",
+    "previousCheck": {
+      "version": "0.4.0-20261220T074607242457Z-6d736afa49",
+      "digest": "6312def085cde7e7904436a5f2f0de2a464aa90f18709f043d2c07a1a1dee1a6",
+      "components": 4
+    },
+    "changes": [
+      [
+        "Spectra",
+        "Black and red",
+        "Blue circles and rust squares, 2.1 pt"
+      ],
+      [
+        "X label",
+        "Magnetic Field (T)",
+        "Magnetic field (T), 12 pt"
+      ],
+      [
+        "Legend",
+        "Boxed, automatic",
+        "Upper right, no frame"
+      ],
+      [
+        "Axes",
+        "Full box",
+        "Left and bottom spines, light Y grid"
+      ]
+    ],
+    "task": "Select DNP under Layers and change Line → Width. Try a new line color, then export the two spectra.",
+    "packageHash": "ec7548a304d59a19c944a684182e8b4f9d0ebb53356580e5f6a6bb2157b5f854",
+    "generatedHash": "a95be8b4710910e76edea00b2db553881c3b9a2f25194a81777c5bf23ce023ad",
+    "verification": {
+      "dpi": 160,
+      "pixelDifferences": 0,
+      "width": 926,
+      "height": 584,
+      "digest": "6312def085cde7e7904436a5f2f0de2a464aa90f18709f043d2c07a1a1dee1a6",
+      "components": 4
+    },
+    "scriptLines": 27
+  },
+  {
+    "id": "lattice",
+    "title": "Monitored lattice dynamics",
+    "field": "Statistical physics",
+    "panel": "Figure 1 · time evolution",
+    "label": "Lattice dynamics",
+    "focus": "Heatmaps and shared axes",
+    "year": 2025,
+    "journal": "Physical Review B",
+    "volume": "111",
+    "article": "094315",
+    "paperTitle": "Symmetry-protection Zeno phase transition in monitored lattice gauge theories",
+    "paperAuthors": "Matteo M. Wauters · Edoardo Ballini · Alberto Biella · Philipp Hauke",
+    "paperDOI": "10.1103/physrevb.111.094315",
+    "codeAuthors": "Wauters, Matteo Michele",
+    "dataAuthors": "Wauters, Matteo Michele",
+    "codeDOI": "10.5281/zenodo.13970175",
+    "dataDOI": "10.5281/zenodo.13970175",
+    "codeTitle": "Data for ''Symmetry-protection Zeno phase transition in monitored lattice gauge theories''",
+    "dataTitle": "Data for ''Symmetry-protection Zeno phase transition in monitored lattice gauge theories''",
+    "codeTerms": "https://creativecommons.org/licenses/by/4.0/",
+    "dataTerms": "https://creativecommons.org/licenses/by/4.0/",
+    "codeLicense": "CC BY 4.0",
+    "dataLicense": "CC BY 4.0",
+    "copyright": "No separate copyright line supplied in the deposit or selected files. Attribution to the listed creators is retained.",
+    "scope": "The deposit identifies both the numerical files and the Python scripts used to generate the figures. Its single license covers the combined archive.",
+    "compatibility": "Run plot_fig1.py with the five text files beside it. PyFigEdit captures the figure before the original PDF write.",
+    "archive": "FiguresData.tar",
+    "sourcePath": "figure1/plot_fig1.py",
+    "script": "plot_fig1.py",
+    "inputs": [
+      "time.txt",
+      "t_evo_correct_lam0.2.txt",
+      "t_evo_correct_lam1.0.txt",
+      "t_evo_error.txt",
+      "t_evo_exact.txt"
+    ],
+    "sha256": "c5962ecdf8cdf3419dfdd19bbfe3f5938ff2c58ed33ee3762d3f10611bdc8c9b",
+    "sourceLF": "ff26620b1862cbd179b16127e73bc24df7706d215111dcc1e6fb0bc24f0a2f6f",
+    "inputHashes": {
+      "time.txt": "624ca8e351bd19d611a152211850a029e0030013c40ef637a3541d50a086071f",
+      "t_evo_correct_lam0.2.txt": "5b006a95366d3f9fba91d72df731d7d4c02eefcaa36688d7f4c942fb42c204fd",
+      "t_evo_correct_lam1.0.txt": "650720949927cfcdb69510bd00d195fb50d041e4c9dc555b8cfa344b017d969d",
+      "t_evo_error.txt": "84c119d104fda5f407f22c674dd0bd71236979defc5c9a051d7a98ef786d819c",
+      "t_evo_exact.txt": "24b537ee7c76bebfb2407a0600359935c8ab28a6d3571e1bbfda429aa9a7d095"
+    },
+    "inputPaths": {
+      "time.txt": "figure1/time.txt",
+      "t_evo_correct_lam0.2.txt": "figure1/t_evo_correct_lam0.2.txt",
+      "t_evo_correct_lam1.0.txt": "figure1/t_evo_correct_lam1.0.txt",
+      "t_evo_error.txt": "figure1/t_evo_error.txt",
+      "t_evo_exact.txt": "figure1/t_evo_exact.txt"
+    },
+    "edits": {
+      "ax2:xlabel": {
+        "text": "Qubit index",
+        "size": 11
+      },
+      "ax0:image0": {
+        "cmap": "magma"
+      },
+      "ax1:image0": {
+        "cmap": "magma"
+      },
+      "ax2:image0": {
+        "cmap": "magma"
+      },
+      "ax3:image0": {
+        "cmap": "magma"
+      },
+      "ax0:title": {
+        "size": 10.5,
+        "color": "#202f46",
+        "weight": "bold",
+        "text": "Exact"
+      },
+      "ax0": {
+        "spinecolor": "#253852",
+        "spinewidth": 0.6
+      },
+      "ax1:title": {
+        "size": 10.5,
+        "color": "#202f46",
+        "weight": "bold"
+      },
+      "ax1": {
+        "spinecolor": "#253852",
+        "spinewidth": 0.6
+      },
+      "ax2:title": {
+        "size": 10.5,
+        "color": "#202f46",
+        "weight": "bold"
+      },
+      "ax2": {
+        "spinecolor": "#253852",
+        "spinewidth": 0.6
+      },
+      "ax3:title": {
+        "size": 10.5,
+        "color": "#202f46",
+        "weight": "bold"
+      },
+      "ax3": {
+        "spinecolor": "#253852",
+        "spinewidth": 0.6
+      },
+      "fig": {
+        "width": 145,
+        "height": 139
+      },
+      "ax0:ylabel": {
+        "text": "$tJ$",
+        "size": 11
+      },
+      "ax2:ylabel": {
+        "text": "$tJ$",
+        "size": 11
+      },
+      "ax3:xlabel": {
+        "text": "Qubit index",
+        "size": 11
+      }
+    },
+    "reviewed": "2026-12-20",
+    "archiveHash": "93b9533a6308668c9d3ead3b44167839a369b5a8463284764c4a6b8dd7f241dd",
+    "previousCheck": {
+      "version": "0.4.0-20261220T074607242457Z-6d736afa49",
+      "digest": "4caaaf7fd883e2240b1e55c0537441c7bd238cd79be6a191dfaa9025505f5fa8",
+      "components": 4
+    },
+    "changes": [
+      [
+        "Four maps",
+        "Viridis",
+        "Magma, original color limits"
+      ],
+      [
+        "X labels",
+        "qubit number, left only",
+        "Qubit index on both lower panels"
+      ],
+      [
+        "Page",
+        "127 × 152.4 mm",
+        "145 × 139 mm"
+      ],
+      [
+        "Titles",
+        "Default weight",
+        "Bold, 10.5 pt"
+      ]
+    ],
+    "task": "Select an image under Axes 1 and change its colormap. The other maps and the measured array stay available for comparison.",
+    "packageHash": "8e5a291b0020eef83b5d6572aef425b7d1ae72bceb6abbcb0df67f8ae9410b1f",
+    "generatedHash": "4838f50b41e496e07d98883d1033f28123836fc1e2e928f38a90d4e49020de6b",
+    "verification": {
+      "dpi": 160,
+      "pixelDifferences": 0,
+      "width": 822,
+      "height": 786,
+      "digest": "4caaaf7fd883e2240b1e55c0537441c7bd238cd79be6a191dfaa9025505f5fa8",
+      "components": 4
+    },
+    "scriptLines": 41
+  },
+  {
+    "id": "seaice",
+    "title": "Arctic sea-ice budget",
+    "field": "Climate science",
+    "panel": "Figure 11 · growth and melt",
+    "label": "Sea-ice budget",
+    "focus": "Grouped bars and legend",
+    "year": 2021,
+    "journal": "Climate Dynamics",
+    "volume": "56",
+    "article": "1407-1432",
+    "paperTitle": "Impact of ocean heat transport on the Arctic sea-ice decline: a model study with EC-Earth3",
+    "paperAuthors": "David Docquier · Torben Koenigk · Ramon Fuentes-Franco · Mehdi Pasha Karami · Yohan Ruprich-Robert",
+    "paperDOI": "10.1007/s00382-020-05540-8",
+    "codeAuthors": "Docquier David",
+    "dataAuthors": "Docquier David",
+    "codeDOI": "10.5281/zenodo.4291971",
+    "dataDOI": "10.5281/zenodo.4292003",
+    "codeTitle": "OSeaIce scripts",
+    "dataTitle": "OSeaIce post-processed data",
+    "codeTerms": "https://opensource.org/license/mit",
+    "dataTerms": "https://creativecommons.org/licenses/by/4.0/",
+    "codeLicense": "MIT",
+    "dataLicense": "CC BY 4.0",
+    "copyright": "Copyright (c) 2020 David Docquier",
+    "scope": "The code archive contains an explicit MIT LICENSE. The linked data release, version 2, separately licenses the processed arrays under CC BY 4.0.",
+    "compatibility": "Seven absolute NumPy paths are mapped to local copies. The two tick-selection parameters siconc_threshold = 0 and lat_threshold = 40 come from the authors’ fig12-13.py in v4.2. Original save calls are intercepted. Use python run_figure.py in the source ZIP.",
+    "archive": "ddocquier/OSeaIce-v4.2.zip",
+    "sourcePath": "ddocquier-OSeaIce-e60c203/fig11.py",
+    "script": "fig11.py",
+    "inputs": [
+      "vfxice_siconc0.npy",
+      "vfxbog_siconc0.npy",
+      "vfxopw_siconc0.npy",
+      "vfxdyn_siconc0.npy",
+      "vfxsni_siconc0.npy",
+      "vfxbom_siconc0.npy",
+      "vfxsum_siconc0.npy"
+    ],
+    "sha256": "574647c65de4426c46236f9948c3fe24955efb6302239125d121bcabfec1d80c",
+    "sourceLF": "574647c65de4426c46236f9948c3fe24955efb6302239125d121bcabfec1d80c",
+    "inputHashes": {
+      "vfxice_siconc0.npy": "984cce4395416b3c27e7e60a63502341d88814839e81682e46950e450d00d85e",
+      "vfxbog_siconc0.npy": "384ae216c9d3689ea4a74fcd0ea917f3c22c6b12c09d7ba794a7d75632aa2f56",
+      "vfxopw_siconc0.npy": "14df4653acca9c4f16e51fe00b1ed2208071aae4ba9fff4103747972ac9a4122",
+      "vfxdyn_siconc0.npy": "28640bbe799b54ed95178f1f6961994bd404556ff56efd2d1a3ec1c559dfba0f",
+      "vfxsni_siconc0.npy": "a914275fb28743526f0a89d6f4e72b17f46b37140db8d0b1dc9193b915f51007",
+      "vfxbom_siconc0.npy": "fbdfe79280ac83282ba85ed1961800c4b7f8a60ecbadf3792ef384114c37817a",
+      "vfxsum_siconc0.npy": "234fbf4364ff7b4cc6e82785a30b698f02f39bc9481b594af18e88c1fe8b8e67"
+    },
+    "inputPaths": {
+      "vfxice_siconc0.npy": "vfxice_siconc0.npy",
+      "vfxbog_siconc0.npy": "vfxbog_siconc0.npy",
+      "vfxopw_siconc0.npy": "vfxopw_siconc0.npy",
+      "vfxdyn_siconc0.npy": "vfxdyn_siconc0.npy",
+      "vfxsni_siconc0.npy": "vfxsni_siconc0.npy",
+      "vfxbom_siconc0.npy": "vfxbom_siconc0.npy",
+      "vfxsum_siconc0.npy": "vfxsum_siconc0.npy"
+    },
+    "edits": {
+      "ax0": {
+        "spines": "lb",
+        "spinecolor": "#3a5064",
+        "spinewidth": 0.8,
+        "gridY": true,
+        "gridalpha": 0.38,
+        "gridcolor": "#c1ccda",
+        "gridwidth": 0.7
+      },
+      "ax0:title": {
+        "size": 23,
+        "weight": "bold",
+        "color": "#183753"
+      },
+      "ax0:lefttitle": {
+        "size": 22,
+        "color": "#516879"
+      },
+      "ax0:line0": {
+        "color": "#3d5167",
+        "linewidth": 1.05
+      },
+      "ax0:bar0": {
+        "facecolor": "#1c558b",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax0:bar1": {
+        "facecolor": "#168778",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax0:bar2": {
+        "facecolor": "#70b8a1",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax0:bar3": {
+        "facecolor": "#a8b6c8",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax0:bar4": {
+        "facecolor": "#c44f44",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax0:bar5": {
+        "facecolor": "#dd9e44",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax0:bar6": {
+        "facecolor": "#223346",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax1": {
+        "spines": "lb",
+        "spinecolor": "#3a5064",
+        "spinewidth": 0.8,
+        "gridY": true,
+        "gridalpha": 0.38,
+        "gridcolor": "#c1ccda",
+        "gridwidth": 0.7
+      },
+      "ax1:title": {
+        "size": 23,
+        "weight": "bold",
+        "color": "#183753"
+      },
+      "ax1:lefttitle": {
+        "size": 22,
+        "color": "#516879"
+      },
+      "ax1:line0": {
+        "color": "#3d5167",
+        "linewidth": 1.05
+      },
+      "ax1:bar0": {
+        "facecolor": "#1c558b",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax1:bar1": {
+        "facecolor": "#168778",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax1:bar2": {
+        "facecolor": "#70b8a1",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax1:bar3": {
+        "facecolor": "#a8b6c8",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax1:bar4": {
+        "facecolor": "#c44f44",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax1:bar5": {
+        "facecolor": "#dd9e44",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax1:bar6": {
+        "facecolor": "#223346",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax2": {
+        "spines": "lb",
+        "spinecolor": "#3a5064",
+        "spinewidth": 0.8,
+        "gridY": true,
+        "gridalpha": 0.38,
+        "gridcolor": "#c1ccda",
+        "gridwidth": 0.7
+      },
+      "ax2:title": {
+        "size": 23,
+        "weight": "bold",
+        "color": "#183753"
+      },
+      "ax2:lefttitle": {
+        "size": 22,
+        "color": "#516879"
+      },
+      "ax2:line0": {
+        "color": "#3d5167",
+        "linewidth": 1.05
+      },
+      "ax2:bar0": {
+        "facecolor": "#1c558b",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax2:bar1": {
+        "facecolor": "#168778",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax2:bar2": {
+        "facecolor": "#70b8a1",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax2:bar3": {
+        "facecolor": "#a8b6c8",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax2:bar4": {
+        "facecolor": "#c44f44",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax2:bar5": {
+        "facecolor": "#dd9e44",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax2:bar6": {
+        "facecolor": "#223346",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax3": {
+        "spines": "lb",
+        "spinecolor": "#3a5064",
+        "spinewidth": 0.8,
+        "gridY": true,
+        "gridalpha": 0.38,
+        "gridcolor": "#c1ccda",
+        "gridwidth": 0.7
+      },
+      "ax3:title": {
+        "size": 23,
+        "weight": "bold",
+        "color": "#183753"
+      },
+      "ax3:lefttitle": {
+        "size": 22,
+        "color": "#516879"
+      },
+      "ax3:line0": {
+        "color": "#3d5167",
+        "linewidth": 1.05
+      },
+      "ax3:bar0": {
+        "facecolor": "#1c558b",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax3:bar1": {
+        "facecolor": "#168778",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax3:bar2": {
+        "facecolor": "#70b8a1",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax3:bar3": {
+        "facecolor": "#a8b6c8",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax3:bar4": {
+        "facecolor": "#c44f44",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax3:bar5": {
+        "facecolor": "#dd9e44",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax3:bar6": {
+        "facecolor": "#223346",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax4": {
+        "spines": "lb",
+        "spinecolor": "#3a5064",
+        "spinewidth": 0.8,
+        "gridY": true,
+        "gridalpha": 0.38,
+        "gridcolor": "#c1ccda",
+        "gridwidth": 0.7
+      },
+      "ax4:title": {
+        "size": 23,
+        "weight": "bold",
+        "color": "#183753"
+      },
+      "ax4:lefttitle": {
+        "size": 22,
+        "color": "#516879"
+      },
+      "ax4:line0": {
+        "color": "#3d5167",
+        "linewidth": 1.05
+      },
+      "ax4:bar0": {
+        "facecolor": "#1c558b",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax4:bar1": {
+        "facecolor": "#168778",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax4:bar2": {
+        "facecolor": "#70b8a1",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax4:bar3": {
+        "facecolor": "#a8b6c8",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax4:bar4": {
+        "facecolor": "#c44f44",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax4:bar5": {
+        "facecolor": "#dd9e44",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax4:bar6": {
+        "facecolor": "#223346",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax5": {
+        "spines": "lb",
+        "spinecolor": "#3a5064",
+        "spinewidth": 0.8,
+        "gridY": true,
+        "gridalpha": 0.38,
+        "gridcolor": "#c1ccda",
+        "gridwidth": 0.7
+      },
+      "ax5:title": {
+        "size": 23,
+        "weight": "bold",
+        "color": "#183753"
+      },
+      "ax5:lefttitle": {
+        "size": 22,
+        "color": "#516879"
+      },
+      "ax5:line0": {
+        "color": "#3d5167",
+        "linewidth": 1.05
+      },
+      "ax5:bar0": {
+        "facecolor": "#1c558b",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax5:bar1": {
+        "facecolor": "#168778",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax5:bar2": {
+        "facecolor": "#70b8a1",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax5:bar3": {
+        "facecolor": "#a8b6c8",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax5:bar4": {
+        "facecolor": "#c44f44",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax5:bar5": {
+        "facecolor": "#dd9e44",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax5:bar6": {
+        "facecolor": "#223346",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax6": {
+        "spines": "lb",
+        "spinecolor": "#3a5064",
+        "spinewidth": 0.8,
+        "gridY": true,
+        "gridalpha": 0.38,
+        "gridcolor": "#c1ccda",
+        "gridwidth": 0.7
+      },
+      "ax6:title": {
+        "size": 23,
+        "weight": "bold",
+        "color": "#183753"
+      },
+      "ax6:lefttitle": {
+        "size": 22,
+        "color": "#516879"
+      },
+      "ax6:line0": {
+        "color": "#3d5167",
+        "linewidth": 1.05
+      },
+      "ax6:bar0": {
+        "facecolor": "#1c558b",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax6:bar1": {
+        "facecolor": "#168778",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax6:bar2": {
+        "facecolor": "#70b8a1",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax6:bar3": {
+        "facecolor": "#a8b6c8",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax6:bar4": {
+        "facecolor": "#c44f44",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax6:bar5": {
+        "facecolor": "#dd9e44",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax6:bar6": {
+        "facecolor": "#223346",
+        "edgecolor": "white",
+        "linewidth": 1.2
+      },
+      "ax0:legend0": {
+        "frame": false,
+        "size": 21,
+        "ncols": 2,
+        "loc": "upper left"
+      },
+      "ax1:ylabel": {
+        "text": "Δ growth vs. CTRL\n(cm yr$^{-1}$)",
+        "size": 21
+      },
+      "ax4:ylabel": {
+        "text": "Δ growth vs. CTRL\n(cm yr$^{-1}$)",
+        "size": 21
+      },
+      "ax0:ylabel": {
+        "text": "Ice growth (cm yr$^{-1}$)",
+        "size": 21
+      }
+    },
+    "reviewed": "2026-12-20",
+    "archiveHash": "3986520923a68fb1dcee6f8fa6485c3500540b90962a51994681de7b8c9f90a8",
+    "repository": "https://github.com/ddocquier/OSeaIce/tree/v4.2",
+    "changes": [
+      [
+        "Seven terms",
+        "Primary colors",
+        "Cool growth, warm melt, navy net"
+      ],
+      [
+        "49 bars",
+        "Touching edges",
+        "White borders, 1.2 pt"
+      ],
+      [
+        "Legend",
+        "Single column",
+        "Two columns, 21 pt"
+      ],
+      [
+        "Axes",
+        "Boxed panels",
+        "Light horizontal grid and zero lines"
+      ]
+    ],
+    "task": "Select Basal growth under Axes 1. Change its fill color and check the legend. Ctrl+Z undoes one edit at a time.",
+    "packageHash": "3caed15e5206adfcde1727500881d07105004fea79217b291f4dc5f63a473331",
+    "generatedHash": "9c0e6cf16c9653205996f05688bbaa1a6815c3addd434b841c98f2766fe973aa",
+    "verification": {
+      "dpi": 160,
+      "pixelDifferences": 0,
+      "width": 2683,
+      "height": 2700,
+      "digest": "3f95a6955608c7138fefa1ee2e9acecffe29e1bd40579d781d6dd00798a30c4e",
+      "components": 56
+    },
+    "scriptLines": 200
+  },
+  {
+    "id": "merger",
+    "title": "Neutron-star merger",
+    "field": "Nuclear astrophysics",
+    "panel": "Figure 3 · reaction times",
+    "label": "Reaction times",
+    "focus": "Log scale and uncertainty bands",
+    "year": 2026,
+    "journal": "Physical Review Letters",
+    "volume": "137",
+    "article": "052701",
+    "paperTitle": "r-Process Nucleosynthesis with Ab Initio Nuclear Masses around the N = 82 Shell Closure",
+    "paperAuthors": "J. Kuske · T. Miyagi · A. Arcones · A. Schwenk",
+    "paperDOI": "10.1103/k4lv-436c",
+    "codeAuthors": "Kuske, Jan · Miyagi, Takayuki · Arcones, Almudena · Schwenk, Achim",
+    "dataAuthors": "Kuske, Jan · Miyagi, Takayuki · Arcones, Almudena · Schwenk, Achim",
+    "codeDOI": "10.5281/zenodo.20328988",
+    "dataDOI": "10.5281/zenodo.20328988",
+    "codeTitle": "Data: r-process nucleosynthesis with ab initio nuclear masses around the N=82 shell closure",
+    "dataTitle": "Data: r-process nucleosynthesis with ab initio nuclear masses around the N=82 shell closure",
+    "codeTerms": "https://creativecommons.org/licenses/by/4.0/",
+    "dataTerms": "https://creativecommons.org/licenses/by/4.0/",
+    "codeLicense": "CC BY 4.0",
+    "dataLicense": "CC BY 4.0",
+    "copyright": "No separate copyright line supplied in the deposit or selected files. Attribution to the listed creators is retained.",
+    "scope": "The deposit describes the data and Python scripts for the figures together. The selected simulation output and script are in the same licensed archive.",
+    "compatibility": "A private dataUpload/data folder restores the original relative path. Run fig3.py from dataUpload in the source ZIP. The editor intercepts the PDF save call.",
+    "archive": "dataUpload.zip",
+    "sourcePath": "dataUpload/fig3.py",
+    "script": "fig3.py",
+    "inputs": [
+      "timescales_NSM.txt"
+    ],
+    "sha256": "43bcfb63bcfa7270d0ab4dc54dd92bbe1717249834d5dd35ee03c4aedd4862d6",
+    "sourceLF": "43bcfb63bcfa7270d0ab4dc54dd92bbe1717249834d5dd35ee03c4aedd4862d6",
+    "inputHashes": {
+      "timescales_NSM.txt": "d815fe2f27968f1fb4756edc04febfbdc36e7ce2bc1c14b60f98350887005dd8"
+    },
+    "inputPaths": {
+      "timescales_NSM.txt": "dataUpload/data/timescales_NSM.txt"
+    },
+    "edits": {
+      "fig": {
+        "width": 132,
+        "height": 77
+      },
+      "ax0": {
+        "x": 0.157,
+        "y": 0.07,
+        "w": 0.8,
+        "h": 0.74,
+        "spinecolor": "#34526b",
+        "spinewidth": 0.8
+      },
+      "ax0:xlabel": {
+        "text": "Time (s)",
+        "size": 10
+      },
+      "ax0:ylabel": {
+        "text": "$\\log_{10}(\\tau / \\mathrm{s})$",
+        "size": 10
+      },
+      "ax0:xticks": {
+        "values": "0.1, 0.2, 0.5, 1, 2, 3",
+        "labels": "0.1\n0.2\n0.5\n1\n2\n3",
+        "minor": false,
+        "size": 9
+      },
+      "ax0:yticks": {
+        "size": 9
+      },
+      "ax0:legend0": {
+        "size": 9,
+        "frame": false
+      },
+      "ax0:line0": {
+        "linewidth": 1.65
+      },
+      "ax0:line1": {
+        "linewidth": 1.65
+      },
+      "ax0:line2": {
+        "linewidth": 1.65
+      },
+      "ax0:line3": {
+        "linewidth": 0.86
+      },
+      "ax0:line4": {
+        "linewidth": 0.86
+      },
+      "ax0:line5": {
+        "linewidth": 0.86
+      },
+      "ax0:line6": {
+        "linewidth": 0.86
+      },
+      "ax0:line7": {
+        "linewidth": 0.86
+      },
+      "ax0:line8": {
+        "linewidth": 0.86
+      }
+    },
+    "reviewed": "2026-12-20",
+    "archiveHash": "59ca9f6b23f5c7e11fa2ad90865bf6aaf4dac14f819dbfb83907e6ce088bedc2",
+    "changes": [
+      [
+        "Page",
+        "82.55 × 41.28 mm",
+        "132 × 77 mm"
+      ],
+      [
+        "Logarithmic time axis",
+        "Overlapping tick labels",
+        "Six labeled positions, same limits"
+      ],
+      [
+        "Reaction curves",
+        "1 pt throughout",
+        "1.65 pt centers, 0.86 pt bounds"
+      ],
+      [
+        "Legend",
+        "Boxed symbols",
+        "No frame, original symbol mapping"
+      ]
+    ],
+    "task": "Select X ticks and inspect the six positions on the log axis. Select the legend to adjust its size, then export.",
+    "packageHash": "4aba061153e3f908055beff2a5fc941716d4a199a14784e8810a0f5ef872f487",
+    "generatedHash": "d2698fde5877b286a0ea782148eb6ff8f5f83903f20e1cacf270a1804bf53e27",
+    "verification": {
+      "dpi": 160,
+      "pixelDifferences": 0,
+      "width": 772,
+      "height": 449,
+      "digest": "d7a2fe1196c81164074b730049f61a71adb849f37614a0a96d9b2ae94850d130",
+      "components": 16
+    },
+    "scriptLines": 93
+  },
+  {
+    "id": "erbium",
+    "title": "Erbium resonances",
+    "field": "Atomic spectroscopy",
+    "panel": "Fig. S2 folder · detuning scan",
+    "label": "Erbium resonances",
+    "focus": "Error bars and fitted curves",
+    "year": 2024,
+    "journal": "Physical Review Letters",
+    "volume": "133",
+    "article": "223402",
+    "paperTitle": "Optical Tweezer Arrays of Erbium Atoms",
+    "paperAuthors": "D. S. Grün · S. J. M. White · A. Ortu · A. Di Carli · H. Edri · M. Lepers · M. J. Mark · F. Ferlaino",
+    "paperDOI": "10.1103/physrevlett.133.223402",
+    "codeAuthors": "Schneider Grün, Daniel · White, Samuel James Murray · Ortu, Antonio · Di Carli, Andrea · Edri, Hagai · Lepers, Maxence · Mark, Manfred · Ferlaino, Francesca",
+    "dataAuthors": "Schneider Grün, Daniel · White, Samuel James Murray · Ortu, Antonio · Di Carli, Andrea · Edri, Hagai · Lepers, Maxence · Mark, Manfred · Ferlaino, Francesca",
+    "codeDOI": "10.5281/zenodo.13465445",
+    "dataDOI": "10.5281/zenodo.13465445",
+    "codeTitle": "Dataset of the article Optical Tweezer Arrays of Erbium Atoms",
+    "dataTitle": "Dataset of the article Optical Tweezer Arrays of Erbium Atoms",
+    "codeTerms": "https://creativecommons.org/licenses/by/4.0/",
+    "dataTerms": "https://creativecommons.org/licenses/by/4.0/",
+    "codeLicense": "CC BY 4.0",
+    "dataLicense": "CC BY 4.0",
+    "copyright": "No separate copyright line supplied in the deposit or selected files. Attribution to the listed creators is retained. Original script header retained, including @author: x2241143.",
+    "scope": "The deposit specifies per-figure tables, fitted curves and the Python reproduction scripts in one licensed archive.",
+    "compatibility": "Run the script in the directory containing both tables. pandas is required. It creates a Matplotlib figure without calling show().",
+    "archive": "Zenodo data.zip",
+    "sourcePath": "Fig S2/Data_supp_resonances.py",
+    "script": "Data_supp_resonances.py",
+    "inputs": [
+      "Data_supp_resonance_exp.txt",
+      "Data_supp_resonance_fit.txt"
+    ],
+    "sha256": "f82fea15cb712e4c025cddd7fb4475372588515892720be30f533c99bf61981b",
+    "sourceLF": "771e56a90087d15062cd3429aa3555d8bafa1c3fde853ba7cda486b6cb738b54",
+    "inputHashes": {
+      "Data_supp_resonance_exp.txt": "207867448cf34c00376fe0f8e1394dd0628d9ec05144976fe44801c294efb5e4",
+      "Data_supp_resonance_fit.txt": "95827bf50c2a94e2d8a4117ca5ba1b08f7ac068f387c44058e037f0570b401af"
+    },
+    "inputPaths": {
+      "Data_supp_resonance_exp.txt": "Fig S2/Data_supp_resonance_exp.txt",
+      "Data_supp_resonance_fit.txt": "Fig S2/Data_supp_resonance_fit.txt"
+    },
+    "edits": {
+      "ax0:xlabel": {
+        "text": "Detuning (Γ)",
+        "size": 12
+      },
+      "ax0:line5": {
+        "linewidth": 2.0,
+        "color": "#1f4f85"
+      },
+      "ax0:line6": {
+        "linewidth": 2.0,
+        "color": "#008679"
+      },
+      "ax0:line7": {
+        "linewidth": 2.0,
+        "color": "#b96a13"
+      },
+      "ax0:line8": {
+        "linewidth": 2.0,
+        "color": "#8846a0"
+      },
+      "ax0:line9": {
+        "linewidth": 2.0,
+        "color": "#bd3b4f"
+      },
+      "ax0": {
+        "facecolor": "#fbfcff",
+        "spines": "lb",
+        "gridY": true,
+        "gridalpha": 0.28,
+        "gridcolor": "#bfcdda",
+        "x": 0.145,
+        "y": 0.065,
+        "w": 0.817,
+        "h": 0.8
+      },
+      "ax0:ylabel": {
+        "size": 12
+      },
+      "ax0:line0": {
+        "color": "#1f4f85",
+        "markeredgecolor": "#1f4f85",
+        "markerfacecolor": "white",
+        "markersize": 4.9,
+        "marker": "o"
+      },
+      "ax0:collection0": {
+        "edgecolor": "#1f4f85",
+        "linewidth": 1.1
+      },
+      "ax0:line1": {
+        "color": "#008679",
+        "markeredgecolor": "#008679",
+        "markerfacecolor": "white",
+        "markersize": 4.9,
+        "marker": "s"
+      },
+      "ax0:collection1": {
+        "edgecolor": "#008679",
+        "linewidth": 1.1
+      },
+      "ax0:line2": {
+        "color": "#b96a13",
+        "markeredgecolor": "#b96a13",
+        "markerfacecolor": "white",
+        "markersize": 4.9,
+        "marker": "^"
+      },
+      "ax0:collection2": {
+        "edgecolor": "#b96a13",
+        "linewidth": 1.1
+      },
+      "ax0:line3": {
+        "color": "#8846a0",
+        "markeredgecolor": "#8846a0",
+        "markerfacecolor": "white",
+        "markersize": 4.9,
+        "marker": "D"
+      },
+      "ax0:collection3": {
+        "edgecolor": "#8846a0",
+        "linewidth": 1.1
+      },
+      "ax0:line4": {
+        "color": "#bd3b4f",
+        "markeredgecolor": "#bd3b4f",
+        "markerfacecolor": "white",
+        "markersize": 4.9,
+        "marker": "v"
+      },
+      "ax0:collection4": {
+        "edgecolor": "#bd3b4f",
+        "linewidth": 1.1
+      }
+    },
+    "reviewed": "2026-12-20",
+    "archiveHash": "42944deb8c87f018735a317e21509c1f9b5d0448026433ad7b1639db333a805d",
+    "previousCheck": {
+      "version": "0.4.0-20261220T074607242457Z-6d736afa49",
+      "digest": "28f24e0f4e948e3a26b2175425263744701f7bf2f110b6470e531e10d5587fbf",
+      "components": 15
+    },
+    "changes": [
+      [
+        "Five scans",
+        "Same dot marker",
+        "Five distinct markers and matching fits"
+      ],
+      [
+        "Fit widths",
+        "1.5 pt",
+        "2 pt"
+      ],
+      [
+        "X label",
+        "detuning (Gamma)",
+        "Detuning (Γ), 12 pt"
+      ],
+      [
+        "Error bars",
+        "Original palette",
+        "Matched to each series, 1.1 pt"
+      ]
+    ],
+    "task": "Select a fit line or a set of error bars in Layers. Change its width and export the edited figure with all five scans intact.",
+    "packageHash": "74acf5be4def47e972a6275333c3cd5610e7f9b3cc32caef9721bac820f9916c",
+    "generatedHash": "3dda82dd80e240b0aff274c4e142878d1bf3480b14bc722d341ec7333ceeb7b2",
+    "verification": {
+      "dpi": 160,
+      "pixelDifferences": 0,
+      "width": 977,
+      "height": 719,
+      "digest": "28f24e0f4e948e3a26b2175425263744701f7bf2f110b6470e531e10d5587fbf",
+      "components": 15
+    },
+    "scriptLines": 63
+  }
+]

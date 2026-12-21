@@ -1,0 +1,1738 @@
+"""Freeze the results of trusted plotting code into one renderer and a SQLite file.
+
+The capture boundary is the Matplotlib artist tree after the analysis has run.
+The database contains plotted values, never a pickle, callback or Python expression.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import json
+import os
+import re
+import sqlite3
+import tempfile
+from contextlib import closing
+from io import BytesIO
+from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
+
+import numpy as np
+
+from .workspace import MAX_BYTES, MAX_TEXT
+
+_HEADER = '''def make_figure(database="results.sqlite"):
+    """Plot saved results. Choose another database with the same panel and series keys."""
+    import json
+    import sqlite3
+    from contextlib import closing
+    from io import BytesIO
+    from pathlib import Path
+
+    import matplotlib.pyplot as plt
+    import numpy as np
+    from matplotlib import colors
+    from matplotlib.collections import LineCollection, PolyCollection
+    from matplotlib.patches import Rectangle
+
+    def load_panel(db, panel, expected):
+        metadata = db.execute(
+            "SELECT series, gid, kind, x_unit, y_unit FROM series_info WHERE panel=?",
+            (panel,),
+        ).fetchall()
+        identity = {key: (gid, kind, x_unit, y_unit) for key, gid, kind, x_unit, y_unit in metadata}
+        for key, contract in expected.items():
+            if identity.get(key) != contract:
+                raise ValueError(f"Missing series, different type or units in {panel} / {key}")
+        rows = db.execute(
+            "SELECT series, field, data, mask, dtype, shape FROM results WHERE panel = ? ORDER BY series, field",
+            (panel,),
+        )
+        series = {}
+        for key, field, blob, mask, dtype, shape in rows:
+            if key not in expected:
+                continue
+            value = np.load(BytesIO(blob), allow_pickle=False)
+            if str(value.dtype) != dtype or list(value.shape) != json.loads(shape):
+                raise ValueError(f"Invalid column metadata in {panel} / {key} / {field}")
+            if mask is not None:
+                mask = np.load(BytesIO(mask), allow_pickle=False)
+                if mask.shape != value.shape or mask.dtype != bool:
+                    raise ValueError(f"Invalid mask in {panel} / {key} / {field}")
+                value = np.ma.array(value, mask=mask)
+            series.setdefault(key, {})[field] = value
+        return series
+
+    uri = Path(database).expanduser().resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        db.execute("PRAGMA trusted_schema = OFF")
+'''
+
+
+def _blob(array):
+    with BytesIO() as stream:
+        np.save(stream, array, allow_pickle=False)
+        return stream.getvalue()
+
+
+def _put(db, panel, key, **columns):
+    for field, value in columns.items():
+        array = np.asanyarray(value)
+        if array.dtype.hasobject:
+            raise ValueError(
+                f"{panel}/{key}/{field} contains Python objects. Supply numeric or string arrays."
+            )
+        mask = _blob(np.ma.getmaskarray(array)) if np.ma.is_masked(array) else None
+        db.execute(
+            "INSERT INTO results VALUES(?,?,?,?,?,?,?)",
+            (
+                panel,
+                key,
+                field,
+                str(array.dtype),
+                json.dumps(array.shape),
+                _blob(np.ma.getdata(array)),
+                mask,
+            ),
+        )
+
+
+def _schema(db):
+    db.execute("CREATE TABLE panels(panel TEXT PRIMARY KEY, title TEXT, xlabel TEXT, ylabel TEXT)")
+    db.execute(
+        "CREATE TABLE series_info(panel TEXT REFERENCES panels, series TEXT, gid TEXT UNIQUE, "
+        "kind TEXT, label TEXT, x_unit TEXT, y_unit TEXT, PRIMARY KEY(panel,series))"
+    )
+    db.execute(
+        "CREATE TABLE results(panel TEXT REFERENCES panels, series TEXT, field TEXT, "
+        "dtype TEXT, shape TEXT, data BLOB NOT NULL, mask BLOB, PRIMARY KEY(panel,series,field))"
+    )
+
+
+def save_results(path, panels):
+    """For custom adapters. Input is {panel: {series: {field: final_array}}}."""
+    path = Path(path)
+    with path.open("xb"):
+        pass
+    try:
+        with closing(sqlite3.connect(path)) as db:
+            _schema(db)
+            for panel, series in panels.items():
+                db.execute("INSERT INTO panels VALUES(?,?,?,?)", (panel, "", "", ""))
+                for name, values in series.items():
+                    gid = f"{panel}.{name}"
+                    db.execute(
+                        "INSERT INTO series_info VALUES(?,?,?,?,?,?,?)",
+                        (
+                            panel,
+                            name,
+                            gid,
+                            "results",
+                            name,
+                            str(values.get("x_unit", "")),
+                            str(values.get("y_unit", "")),
+                        ),
+                    )
+                    _put(db, panel, name, **values)
+            db.commit()
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+    return path
+
+
+def _lit(value):
+    if isinstance(value, (np.generic, np.ndarray)):
+        value = value.tolist()
+    if isinstance(value, tuple):
+        return "(" + ", ".join(map(_lit, value)) + ("," if len(value) == 1 else "") + ")"
+    if isinstance(value, list):
+        return "[" + ", ".join(map(_lit, value)) + "]"
+    if isinstance(value, float) and not np.isfinite(value):
+        return "np." + str(value) if value >= 0 or np.isnan(value) else "-np.inf"
+    if not isinstance(value, (float, int, str, bool, type(None))):
+        raise ValueError(f"Unsupported style value {type(value).__name__}. Use a custom adapter.")
+    return repr(value)
+
+
+def _kw(**props):
+    return ", ".join(k + "=" + _lit(v) for k, v in props.items() if v is not None)
+
+
+def _font(text):
+    import matplotlib as mpl
+
+    return dict(
+        fontsize=text.get_fontsize(),
+        family=text.get_fontfamily(),
+        weight=text.get_weight(),
+        style=text.get_fontstyle(),
+        color=text.get_color(),
+        rotation=text.get_rotation(),
+        math_fontfamily=text.get_math_fontfamily(),
+        usetex=bool(text.get_usetex())
+        if text.get_usetex() or mpl.rcParams["text.usetex"]
+        else None,
+    )
+
+
+def _tex_settings(fig):
+    """Keep the TeX configuration used to measure and draw a TeX plot."""
+    import matplotlib as mpl
+    from matplotlib.text import Text
+
+    texts = [item for item in fig.findobj(Text) if item.get_text() and item.get_visible()]
+    if not texts or not any(item.get_usetex() for item in texts):
+        return {}
+    return {
+        "text.usetex": bool(mpl.rcParams["text.usetex"])
+        or all(item.get_usetex() for item in texts),
+        "text.latex.preamble": mpl.rcParams["text.latex.preamble"],
+        "font.family": list(mpl.rcParams["font.family"]),
+        "font.size": float(mpl.rcParams["font.size"]),
+    }
+
+
+def _text(text, owner, name, transform):
+    from matplotlib.text import Annotation
+
+    if isinstance(text, Annotation):
+        if not isinstance(text.xycoords, str) or not isinstance(text.anncoords, str):
+            raise ValueError(
+                "Custom annotation transform. Port this annotation in a drawing adapter."
+            )
+        options = _kw(
+            xy=text.xy,
+            xytext=text.get_position(),
+            xycoords=text.xycoords,
+            textcoords=text.anncoords,
+            **_font(text),
+            ha=text.get_ha(),
+            va=text.get_va(),
+            gid=name,
+        )
+        if text.arrowprops:
+            # Copy literal options only. Patch callbacks cannot be transferred.
+            if not all(isinstance(v, (str, int, float, bool)) for v in text.arrowprops.values()):
+                raise ValueError(
+                    "Complex annotation arrow. Port this annotation in a drawing adapter."
+                )
+            options += ", arrowprops=" + repr(dict(text.arrowprops))
+        return f"{owner}.annotate({text.get_text()!r}, {options})"
+    options = _kw(
+        **_font(text), ha=text.get_ha(), va=text.get_va(), gid=name, zorder=text.get_zorder()
+    )
+    return f"{owner}.text(*{_lit(text.get_position())}, {text.get_text()!r}, transform={transform}, {options})"
+
+
+def _palette(obj, columns):
+    """Keep custom colors and overrides on built-in maps in numeric storage."""
+    from matplotlib import colormaps
+
+    cmap = obj.get_cmap()
+    if cmap.name in colormaps and cmap == colormaps[cmap.name]:
+        return repr(cmap.name)
+    if not 1 <= cmap.N <= 65536:
+        raise ValueError("Use a color lookup table with 1 to 65,536 entries.")
+    columns["palette"] = np.vstack(
+        [cmap(np.arange(cmap.N)), cmap.get_bad(), cmap.get_under(), cmap.get_over()]
+    )
+    return (
+        f"colors.ListedColormap(s['palette'][:-3], name={cmap.name!r}).with_extremes("
+        "bad=s['palette'][-3], under=s['palette'][-2], over=s['palette'][-1])"
+    )
+
+
+def _norm(obj):
+    from matplotlib import colors
+
+    norm = obj.norm
+    options = dict(vmin=norm.vmin, vmax=norm.vmax)
+    if type(norm) is colors.SymLogNorm:
+        options.update(
+            linthresh=norm.linthresh, base=norm._scale.base, linscale=norm._scale.linscale
+        )
+    elif type(norm) is colors.PowerNorm:
+        options.update(gamma=norm.gamma)
+    elif type(norm) is colors.BoundaryNorm:
+        options = dict(
+            boundaries=norm.boundaries, ncolors=norm.Ncmap, clip=norm.clip, extend=norm.extend
+        )
+    elif type(norm) is colors.TwoSlopeNorm:
+        options["vcenter"] = norm.vcenter
+    elif type(norm) not in (colors.Normalize, colors.LogNorm):
+        raise ValueError(
+            f"Custom color normalization {type(norm).__name__} needs a drawing adapter."
+        )
+    return f"colors.{type(norm).__name__}({_kw(**options)})"
+
+
+def _artist_style(obj):
+    label = obj.get_label()
+    return dict(
+        label=label if isinstance(label, str) and not label.startswith("_") else None,
+        zorder=obj.get_zorder(),
+        alpha=obj.get_alpha(),
+        visible=obj.get_visible(),
+        rasterized=obj.get_rasterized(),
+    )
+
+
+def _band(obj):
+    # Recover y1/y2 only for the canonical Matplotlib topology. The two
+    # curves can cross. Keep their input order instead of guessing a bound.
+    if getattr(obj, "t_direction", None) != "x" or len(obj.get_paths()) != 1:
+        return None
+    v = obj.get_paths()[0].vertices
+    n = (len(v) - 3) // 2
+    if n <= 0 or 2 * n + 3 != len(v):
+        return None
+    a, b = v[1 : n + 1], v[n + 2 : -1][::-1]
+    if not (
+        np.array_equal(a[:, 0], b[:, 0])
+        and np.array_equal(v[0], b[0])
+        and np.array_equal(v[n + 1], b[-1])
+        and np.array_equal(v[-1], b[0])
+    ):
+        return None
+    return {"x": a[:, 0], "y1": a[:, 1], "y2": b[:, 1]}
+
+
+def _series_id(obj, name, label):
+    """Do not silently reassign anonymous or duplicate series by insertion position."""
+    import hashlib
+
+    if label:
+        tag = re.sub(r"[^a-zA-Z0-9_]+", "_", label).strip("_")[:54]
+        if tag:
+            return tag
+    digest = hashlib.sha256()
+    if hasattr(obj, "levels") and hasattr(obj, "filled"):
+        from .integrity import contour_geometry
+
+        arrays = contour_geometry(obj).values()
+    elif hasattr(obj, "get_xydata"):
+        arrays = [obj.get_xydata()]
+    elif hasattr(obj, "get_array"):
+        arrays = [obj.get_array()]
+        if hasattr(obj, "get_offsets"):
+            arrays.append(obj.get_offsets())
+        if hasattr(obj, "get_paths") and obj.get_array() is None:
+            arrays.extend(p.vertices for p in obj.get_paths())
+    elif hasattr(obj, "patches"):
+        arrays = [[(*p.get_xy(), p.get_width(), p.get_height()) for p in obj.patches]]
+    elif hasattr(obj, "get_path"):
+        arrays = [obj.get_path().vertices]
+    else:
+        arrays = []
+    for values in arrays:
+        if values is not None:
+            digest.update(np.ascontiguousarray(values).tobytes())
+    return (
+        ("band" if name == "FillBetweenPolyCollection" else name.lower())
+        + "_"
+        + digest.hexdigest()[:12]
+    )
+
+
+def _bar_type(cb, axis, emit):
+    from matplotlib.ticker import FixedLocator, FixedFormatter, FuncFormatter
+
+    dim = axis.axis_name
+    emit(f"bar.ax.{dim}axis.set_label_position({axis.get_label_position()!r})")
+    emit(f"bar.ax.{dim}axis.labelpad = {_lit(axis.labelpad)}")
+    where = axis.get_ticks_position()
+    if where not in ("default", "unknown"):
+        emit(f"bar.ax.{dim}axis.set_ticks_position({where!r})")
+    if isinstance(cb.locator, FixedLocator):
+        tick_values = cb.get_ticks()
+        labels = ""
+        if isinstance(axis.get_major_formatter(), (FixedFormatter, FuncFormatter)):
+            text = axis.get_major_formatter().format_ticks(tick_values)
+            labels = f", labels={text!r}"
+        emit(f"bar.set_ticks({_lit(tick_values)}{labels})")
+    ticks = axis.get_major_ticks()
+    if ticks:
+        tick = ticks[0]
+        text = tick.label1 if tick.label1.get_visible() else tick.label2
+        options = _kw(
+            labelsize=text.get_fontsize(),
+            labelcolor=text.get_color(),
+            pad=tick.get_pad(),
+            width=tick.tick1line.get_markeredgewidth(),
+            length=tick.tick1line.get_markersize(),
+        )
+        emit(f"bar.ax.tick_params({options})")
+        emit(f"bar.outline.set_linewidth({float(cb.outline.get_linewidth())!r})")
+
+
+def _contour_artist(obj, ref, gid, options, emit, save, norms):
+    """Recreate a native contour set from the final paths, without interpolating a grid."""
+    import matplotlib as mpl
+    from .integrity import contour_geometry
+
+    is_3d = obj.axes.name == "3d"
+    if not is_3d and obj.get_transform() != obj.axes.transData:
+        raise ValueError("Custom contour transforms need a drawing adapter.")
+    columns = contour_geometry(obj)
+    # ContourSet in 3.10 ignores several Collection constructor keywords.
+    # Apply those properties with public setters after construction.
+    style = {key: options.pop(key) for key in ("visible", "rasterized", "label")}
+    style["gid"] = gid
+    colors = obj.colors
+    scale = ""
+    if colors is not None:
+        options["colors"] = mpl.colors.to_rgba_array(colors).tolist()
+    else:
+        scale = ", cmap=" + _palette(obj, columns)
+        ident = id(obj.norm)
+        if ident not in norms:
+            norms[ident] = f"norm_{len(norms) + 1}"
+            emit(f"{norms[ident]} = {_norm(obj)}")
+        scale += f", norm={norms[ident]}"
+    save(**columns)
+    options.update(
+        filled=bool(obj.filled),
+        extend=obj.extend,
+        hatches=obj.hatches,
+        antialiased=obj.get_antialiased().tolist(),
+    )
+    emit("from matplotlib.contour import ContourSet")
+    emit("from matplotlib.path import Path as ContourPath")
+    emit("counts = s['sizes']")
+    emit("points = s['vertices']")
+    emit("if (counts.ndim != 1 or counts.dtype.kind not in 'iu' or np.any(counts < 0)")
+    emit("        or len(counts) != len(s['coded']) or counts.sum() != len(points)")
+    emit("        or len(s['codes']) != len(points) or s['levels'].ndim != 1")
+    emit(f"        or points.shape != (len(points), {3 if is_3d else 2})):")
+    emit("    raise ValueError('Invalid contour paths')")
+    emit("cuts = np.cumsum(counts)[:-1]")
+    emit(
+        "parts = list(zip(np.split(points, cuts), np.split(s['codes'], cuts), s['coded'], strict=True))"
+    )
+    emit("paths = [ContourPath(v[:, :2], c if coded else None) for v, c, coded in parts]")
+    emit(f"nlevels = len(s['levels']) - {int(obj.filled)}")
+    # ContourSet requires base-level segments for its initial bounds. Extended
+    # fills can have two additional bands, and some levels may have no islands.
+    emit("segments = [[path.vertices] for path in paths[:nlevels]]")
+    emit("if not any(len(seg[0]) for seg in segments):")
+    emit("    segments = [[np.zeros((1, 2))] for _ in range(nlevels)]")
+    emit(f"{ref} = ContourSet(ax, s['levels'], segments, {_kw(**options)}{scale})")
+    emit(f"{ref}.set({_kw(**style)})")
+    emit(f"{ref}.set_paths(paths)")
+    emit(f"{ref}.set_linewidths({_lit(obj.get_linewidths())})")
+    emit(f"{ref}.set_linestyles({_lit(obj._us_linestyles)})")
+    if is_3d:
+        emit("from mpl_toolkits.mplot3d import art3d")
+        emit(
+            f"art3d.collection_2d_to_3d({ref}, axlim_clip={bool(getattr(obj, '_axlim_clip', False))})"
+        )
+        emit(f"{ref}._3dverts_codes = [(v, c if coded else None) for v, c, coded in parts]")
+    if getattr(obj, "colorbar", None) is not None:
+        cb = obj.colorbar
+        cax = cb.ax
+        axis = cax.yaxis if cb.orientation == "vertical" else cax.xaxis
+        bounds = list(cax.get_position().bounds)
+        if cb.extend != "neither":
+            # get_position() excludes triangular extensions. Restore their space
+            # before the colorbar locator applies its own shrink a second time.
+            low, high = cb._proportional_y()[1]
+            low = low if cb._extend_lower() else 0
+            high = high if cb._extend_upper() else 0
+            dim = int(cb.orientation == "vertical")
+            bounds[dim] -= low * bounds[dim + 2]
+            bounds[dim + 2] *= 1 + low + high
+        bar_options = _kw(
+            orientation=cb.orientation,
+            spacing=cb.spacing,
+            drawedges=cb.drawedges,
+            extendfrac=cb.extendfrac,
+            extendrect=cb.extendrect,
+        )
+        emit(f"bar = fig.colorbar({ref}, cax=fig.add_axes({_lit(bounds)}), {bar_options})")
+        emit(f"bar.set_label({axis.label.get_text()!r}, {_kw(**_font(axis.label))})")
+        _bar_type(cb, axis, emit)
+
+
+def _marker_style(obj):
+    # getters resolve "auto" against the old line color. Preserve that link
+    # so that later color changes also reach the face, border and legend.
+    def color(key):
+        value = getattr(obj, "_" + key, None)
+        if isinstance(value, str) and value.lower() == "auto":
+            return "auto"
+        return getattr(obj, "get_" + key)()
+
+    every = obj.get_markevery()
+    if isinstance(every, slice):
+        every = list(range(len(obj.get_xdata())))[every]
+    return dict(
+        markersize=obj.get_markersize(),
+        markeredgewidth=obj.get_markeredgewidth(),
+        markeredgecolor=color("markeredgecolor"),
+        markerfacecolor=color("markerfacecolor"),
+        fillstyle=obj.get_fillstyle(),
+        markevery=every,
+    )
+
+
+def _spatial_artist(obj, ref, gid, options, emit, save):
+    """Capture true vertices, never the view-dependent XY drawing paths."""
+    from .integrity import geometry_3d
+    from mpl_toolkits.mplot3d.art3d import (
+        Line3D,
+        Path3DCollection,
+        Poly3DCollection,
+        Line3DCollection,
+    )
+
+    values = geometry_3d(obj)
+    options["axlim_clip"] = bool(getattr(obj, "_axlim_clip", False))
+    if values is None:
+        raise ValueError(f"{type(obj).__name__} needs a custom 3D adapter.")
+    if isinstance(obj, Line3D):
+        save(x=values[0], y=values[1], z=values[2])
+        props = _kw(
+            **options,
+            gid=gid,
+            color=obj.get_color(),
+            linestyle=obj.get_linestyle(),
+            linewidth=obj.get_linewidth(),
+            marker=obj.get_marker(),
+            **_marker_style(obj),
+        )
+        emit(f"{ref}, = ax.plot(s['x'],s['y'],s['z'],{props})")
+        return
+    array = obj.get_array()
+    palette = {}
+    scale = f", cmap={_palette(obj, palette)}, norm={_norm(obj)}" if array is not None else ""
+    if isinstance(obj, Path3DCollection):
+        path = obj.get_paths()[0]
+        edge = obj._original_edgecolor
+        if not isinstance(edge, str):
+            edge = obj._edgecolors
+        save(
+            x=values[0],
+            y=values[1],
+            z=values[2],
+            **palette,
+            sizes=obj._sizes3d,
+            marker=path.vertices,
+            widths=obj._linewidths3d,
+            colors=array if array is not None else obj._facecolors,
+            **({"codes": path.codes} if path.codes is not None else {}),
+        )
+        props = _kw(**options, gid=gid, edgecolors=edge, depthshade=obj.get_depthshade())
+        emit("from matplotlib.path import Path as MarkerPath")
+        emit("marker = MarkerPath(s['marker'], s.get('codes'))")
+        emit(
+            f"{ref}=ax.scatter(s['x'],s['y'],s['z'],s=s['sizes'],c=s['colors'],marker=marker,"
+            f"linewidths=s['widths'],{props}{scale})"
+        )
+    elif isinstance(obj, (Poly3DCollection, Line3DCollection)):
+        poly = isinstance(obj, Poly3DCollection)
+        parts = values[1:]
+        if not parts:
+            raise ValueError("Empty 3D collection.")
+        columns = {
+            "vertices": np.concatenate(parts),
+            "sizes": [len(chunk) for chunk in parts],
+            "edge": obj._edgecolor3d if poly else obj.get_edgecolor(),
+            "width": obj.get_linewidths(),
+        }
+        if array is not None:
+            columns["values"] = array
+        elif poly:
+            columns["face"] = obj._facecolor3d
+        save(**columns, **palette)
+        kind = "Poly3DCollection" if poly else "Line3DCollection"
+        emit(f"from mpl_toolkits.mplot3d.art3d import {kind}")
+        # Lists of polygons are padded into a float64 array by Matplotlib.
+        # Preserve the original vertex dtype and avoid allocating a Python
+        # object for every face when the mesh is regular.
+        emit("sizes = s['sizes']")
+        emit("if len(sizes) and np.all(sizes == sizes[0]) and sizes[0] > 0:")
+        emit("    pieces = s['vertices'].reshape(len(sizes), int(sizes[0]), 3)")
+        emit("else:")
+        emit("    pieces = np.split(s['vertices'], np.cumsum(sizes)[:-1])")
+        suffix = ", facecolors=s['face']" if "face" in columns else ""
+        props = _kw(**options, gid=gid, antialiaseds=obj.get_antialiased())
+        emit(
+            f"{ref}={kind}(pieces,edgecolors=s['edge'],linewidths=s['width'],{props}{scale}{suffix})"
+        )
+        if array is not None:
+            emit(f"{ref}.set_array(s['values'])")
+        emit(f"ax.add_collection3d({ref},autolim=False)")
+    else:
+        raise ValueError(f"Use an adapter for {type(obj).__name__}.")
+    if getattr(obj, "colorbar", None) is not None:
+        cb = obj.colorbar
+        cax = cb.ax
+        axis = cax.yaxis if cb.orientation == "vertical" else cax.xaxis
+        emit(
+            f"bar=fig.colorbar({ref},cax=fig.add_axes({_lit(cax.get_position().bounds)}),orientation={cb.orientation!r})"
+        )
+        emit(f"bar.set_label({axis.label.get_text()!r}, {_kw(**_font(axis.label))})")
+        _bar_type(cb, axis, emit)
+
+
+def _minor_ticks(axis, dim, emit):
+    """Keep minor marks responsive to edited limits, including minorticks_on()."""
+    from matplotlib import ticker
+
+    locator = axis.get_minor_locator()
+    if isinstance(locator, ticker.AutoMinorLocator):
+        divisions = getattr(locator, "ndivs", None)
+        arg = "" if divisions is None else _lit(divisions)
+        expression = f"AutoMinorLocator({arg})"
+    elif isinstance(locator, ticker.MultipleLocator):
+        expression = f"MultipleLocator({_lit(locator._edge.step)}, offset={_lit(locator._offset)})"
+    elif isinstance(locator, ticker.FixedLocator):
+        expression = f"FixedLocator({_lit(locator.locs)})"
+    elif isinstance(locator, ticker.LogLocator):
+        expression = f"LogLocator(base={_lit(locator._base)}, subs={_lit(locator._subs)})"
+    elif isinstance(locator, ticker.NullLocator) and axis.get_scale() == "log":
+        expression = "NullLocator()"
+    else:
+        return
+    emit("from matplotlib import ticker as mticker")
+    emit(f"ax.{dim}axis.set_minor_locator(mticker.{expression})")
+    if isinstance(axis.get_minor_formatter(), ticker.NullFormatter) and axis.get_scale() == "log":
+        emit(f"ax.{dim}axis.set_minor_formatter(mticker.NullFormatter())")
+    ticks = axis.get_minor_ticks()
+    if not ticks:
+        return
+    tick = ticks[0]
+    first, second = ("bottom", "top") if dim == "x" else ("left", "right")
+    sides = {
+        first: tick.tick1line.get_visible(),
+        second: tick.tick2line.get_visible(),
+        "label" + first: tick.label1.get_visible(),
+        "label" + second: tick.label2.get_visible(),
+    }
+    options = _kw(
+        length=tick.tick1line.get_markersize(),
+        width=tick.tick1line.get_markeredgewidth(),
+        color=tick.tick1line.get_color(),
+        direction=tick.get_tickdir(),
+        pad=tick.get_pad(),
+        labelsize=tick.label1.get_fontsize(),
+        labelcolor=tick.label1.get_color(),
+        labelfontfamily=tick.label1.get_fontfamily(),
+        **sides,
+    )
+    emit(f"ax.tick_params(axis={dim!r}, which='minor', {options})")
+    grid = tick.gridline
+    if grid.get_visible():
+        style = _kw(
+            color=grid.get_color(),
+            linestyle=grid.get_linestyle(),
+            linewidth=grid.get_linewidth(),
+            alpha=grid.get_alpha(),
+        )
+        emit(f"ax.grid(True, which='minor', axis={dim!r}, {style})")
+
+
+def _secondary_axis(child, emit):
+    """Freeze displayed secondary tick coordinates without serializing functions.
+
+    Use the original affine map for linear calibration if it agrees at the
+    endpoints, interior samples and tick positions. Nonlinear calibrations and
+    transformed locations must stay in the authored function.
+    """
+    dim = child._orientation
+    owner = child._parent
+    if child._transform is not None or getattr(owner, f"get_{dim}scale")() != "linear":
+        raise ValueError("Custom secondary axis transform. Supply the original calibration.")
+    axis = getattr(child, dim + "axis")
+    forward, inverse = child._functions
+    lo, hi = getattr(owner, f"get_{dim}lim")()
+    x = np.linspace(lo, hi, 33)
+    y = np.asarray(forward(x.copy()), dtype=float)
+    gain = (y[-1] - y[0]) / (hi - lo)
+    offset = y[0] - gain * lo
+    if not (
+        np.isfinite(y).all()
+        and gain != 0
+        and np.allclose(y, x * gain + offset, rtol=1e-12, atol=1e-13)
+        and np.allclose(inverse(y.copy()), x, rtol=1e-12, atol=1e-13)
+    ):
+        raise ValueError("Nonlinear secondary axis. Supply the original calibration.")
+    ticks = axis.get_majorticklocs()
+    if not np.allclose(inverse(ticks.copy()), (ticks - offset) / gain, rtol=1e-12, atol=1e-13):
+        raise ValueError("Irregular secondary axis ticks. Supply the original calibration.")
+    g, b = _lit(gain), _lit(offset)
+    emit(
+        f"secondary = ax.secondary_{dim}axis({_lit(child._loc)}, "
+        f"functions=(lambda v: v*{g}+({b}), lambda v: (v-({b}))/({g})))"
+    )
+    emit(
+        f"secondary.set_{dim}label({axis.label.get_text()!r}, labelpad={_lit(axis.labelpad)}, "
+        f"{_kw(**_font(axis.label))})"
+    )
+    emit(f"secondary.set_gid({_lit(child.get_gid())})")
+    emit(f"secondary.set_visible({child.get_visible()!r})")
+    if len(ticks):
+        tick = axis.get_major_ticks()[0]
+        label = tick.label1 if tick.label1.get_visible() else tick.label2
+        style = _kw(
+            labelsize=label.get_fontsize(),
+            labelcolor=label.get_color(),
+            width=tick.tick1line.get_markeredgewidth(),
+            length=tick.tick1line.get_markersize(),
+            direction=tick.get_tickdir(),
+            labelrotation=label.get_rotation(),
+            pad=tick.get_pad(),
+        )
+        emit(f"secondary.tick_params(axis={dim!r}, {style})")
+        if (
+            type(axis.get_major_locator()).__name__ != "AutoLocator"
+            or type(axis.get_major_formatter()).__name__ != "ScalarFormatter"
+        ):
+            labels = axis.get_major_formatter().format_ticks(ticks)
+            emit(f"secondary.set_{dim}ticks({_lit(ticks)}, labels={labels!r})")
+    for side, spine in child.spines.items():
+        emit(
+            f"secondary.spines[{side!r}].set({_kw(visible=spine.get_visible(), color=spine.get_edgecolor(), linewidth=spine.get_linewidth())})"
+        )
+
+
+def _legend_artwork(legend):
+    """Capture explicit legend keys as drawn line/rectangle glyphs, not Python handlers."""
+    from matplotlib.lines import Line2D
+    from matplotlib.offsetbox import DrawingArea
+    from matplotlib.patches import Rectangle
+
+    boxes = legend._legend_handle_box.findobj(DrawingArea)
+    if len(boxes) != len(legend.get_texts()):
+        raise ValueError("Use an adapter for this legend layout.")
+    rows = []
+    for box in boxes:
+        shapes = []
+        for obj in box.get_children():
+            if isinstance(obj, Line2D):
+                x, y = obj.get_data()
+                options = _kw(
+                    linewidth=obj.get_linewidth(),
+                    color=obj.get_color(),
+                    linestyle=obj.get_linestyle(),
+                    marker=obj.get_marker(),
+                    markersize=obj.get_markersize(),
+                    markerfacecolor=obj.get_markerfacecolor(),
+                    markeredgecolor=obj.get_markeredgecolor(),
+                    markeredgewidth=obj.get_markeredgewidth(),
+                    markevery=obj.get_markevery(),
+                    alpha=obj.get_alpha(),
+                    visible=obj.get_visible(),
+                )
+                shapes.append(f"Line2D({_lit(x)}, {_lit(y)}, {options})")
+            elif isinstance(obj, Rectangle):
+                style = _kw(
+                    facecolor=obj.get_facecolor(),
+                    edgecolor=obj.get_edgecolor(),
+                    hatch=obj.get_hatch(),
+                    alpha=obj.get_alpha(),
+                    fill=obj.get_fill(),
+                    linewidth=obj.get_linewidth(),
+                    linestyle=obj.get_linestyle(),
+                    visible=obj.get_visible(),
+                )
+                shapes.append(
+                    f"Rectangle({_lit(obj.get_xy())}, {_lit(obj.get_width())}, "
+                    f"{_lit(obj.get_height())}, {style})"
+                )
+            else:
+                raise ValueError(f"Use a drawing adapter for a {type(obj).__name__} legend key.")
+        if not shapes:
+            raise ValueError("Empty custom legend key.")
+        rows.append("[" + ", ".join(shapes) + "]")
+    return rows
+
+
+def _restore_legend_artwork(emit, glyphs):
+    emit("from matplotlib.lines import Line2D")
+    emit("from matplotlib.offsetbox import DrawingArea")
+    emit("keys = [" + ", ".join(glyphs) + "]")
+    emit("boxes = legend._legend_handle_box.findobj(DrawingArea)")
+    emit("for i, (box, shapes) in enumerate(zip(boxes, keys, strict=True)):")
+    emit("    box._children.clear()")
+    emit("    for shape in shapes:")
+    emit("        box.add_artist(shape)")
+    emit("    legend.legend_handles[i] = shapes[0]")
+
+
+def _point_rows(db, panel, key, fields):
+    """Optional SQL-readable copy of plotted line/scatter samples, never the input DB."""
+    arrays = [np.ma.asarray(fields[k]) for k in ("x", "y", "z") if k in fields]
+    if len(arrays) < 2 or any(
+        a.ndim != 1 or a.dtype.kind not in "iufb" or a.shape != arrays[0].shape for a in arrays
+    ):
+        return
+
+    def column(a):
+        mask = np.ma.getmaskarray(a)
+        for i, x in enumerate(np.ma.getdata(a)):
+            if mask[i] or not np.isfinite(x):
+                yield None
+            elif a.dtype.kind in "iub":
+                if int(x) > 2**63 - 1:
+                    raise ValueError(
+                        "Unsigned integer exceeds the SQLite range. Uncheck readable rows to keep the exact arrays."
+                    )
+                yield int(x)
+            else:
+                yield float(x)
+
+    def rows():
+        for i, coords in enumerate(zip(*(column(a) for a in arrays))):
+            yield (panel, key, i, coords[0], coords[1], coords[2] if len(coords) > 2 else None)
+
+    db.executemany("INSERT INTO plot_points VALUES(?,?,?,?,?,?)", rows())
+
+
+def _capture(fig, db, preserve_ids=False, points=False):
+    """Generate explicit native drawing statements. Analysis code never enters the output."""
+    import matplotlib as mpl
+    from matplotlib.collections import (
+        LineCollection,
+        PathCollection,
+        PolyCollection,
+        QuadMesh,
+    )
+    from matplotlib.axes._secondary_axes import SecondaryAxis
+    from matplotlib.container import BarContainer, ErrorbarContainer
+    from matplotlib.contour import ContourSet
+    from matplotlib.patches import Ellipse, PathPatch, Polygon, Rectangle, StepPatch
+    from matplotlib.ticker import FixedFormatter, FixedLocator, FuncFormatter
+
+    from .artist_runtime import _units
+
+    fig.canvas.draw()
+    axes = [ax for ax in fig.axes if not hasattr(ax, "_colorbar")]
+    parents = {}
+    for axis in axes:
+        for child in axis.child_axes:
+            if isinstance(child, SecondaryAxis):
+                continue
+            locator = child.get_axes_locator()
+            if (
+                child.name != "rectilinear"
+                or getattr(locator, "_transform", None) is not axis.transAxes
+                or child in parents
+                or child in axes
+            ):
+                raise ValueError("Use an adapter for a transformed or non-rectilinear inset.")
+            parents[child] = axis, tuple(locator._bounds)
+            axes.append(child)
+    if not axes or fig.subfigs or fig.artists or fig.images or fig.patches or fig.lines:
+        raise ValueError("Use an adapter for this figure layout. No partial export was written.")
+    _schema(db)
+    if points:
+        db.execute(
+            "CREATE TABLE plot_points(panel TEXT, series TEXT, sample_index INTEGER, x NUMERIC, y NUMERIC, z NUMERIC, PRIMARY KEY(panel,series,sample_index)) WITHOUT ROWID"
+        )
+    names = set()
+    next_index = {}
+
+    def unique(name, fallback):
+        name = str(name or fallback)
+        base, i = name, next_index.get(name, 2)
+        while name in names:
+            name, i = f"{base}_{i}", i + 1
+        next_index[base] = i
+        names.add(name)
+        return name
+
+    keys = [unique(ax.get_gid(), f"panel_{i + 1}") for i, ax in enumerate(axes)]
+    # Copy only this package's credited gallery metadata. Do not copy
+    # user source, read unrelated SQL tables or infer a license by filename.
+    from .gallery import data_credit, citation
+
+    origin = getattr(fig, "_pyfigedit_gallery_key", None)
+    credit = data_credit(origin) if type(origin) is str else None
+    header = _HEADER.rstrip()
+    if credit:
+        db.execute("CREATE TABLE sources(authors TEXT, url TEXT, license TEXT, changes TEXT)")
+        db.execute("INSERT INTO sources VALUES(?,?,?,?)", credit)
+        lines = header.splitlines()
+        lines[1] = "    " + repr(citation(origin))
+        header = "\n".join(lines)
+    code = [header]
+    for i, key in enumerate(keys):
+        code.append("")
+
+    def emit(line):
+        code.append("    " + line if line else "")
+
+    emit("")
+    tex = _tex_settings(fig)
+    figure_class = ""
+    if tex:
+        # TeX resolves its preamble at draw time, often well after the
+        # function returns. Avoid changing any subsequent user figures.
+        emit("from matplotlib.figure import Figure")
+        emit(f"tex_settings = {tex!r}")
+        emit("class _TeXFigure(Figure):")
+        for method in ("draw", "get_tightbbox"):
+            emit(f"    def {method}(self, *args, **kwargs):")
+            emit("        with plt.rc_context(tex_settings):")
+            emit(f"            return super().{method}(*args, **kwargs)")
+        emit("with plt.rc_context(tex_settings):")
+        figure_class = ", FigureClass=_TeXFigure"
+    first_drawing_line = len(code)
+    emit(
+        f"fig = plt.figure({_kw(figsize=fig.get_size_inches(), dpi=fig.dpi, facecolor=fig.get_facecolor(), layout='none')}{figure_class})"
+    )
+    if credit:
+        emit(f"fig._pyfigedit_gallery_key = {origin!r}")
+    refs, owners, norms = {}, {}, {}
+    for i, (ax, panel) in enumerate(zip(axes, keys), 1):
+        if ax.name not in ("rectilinear", "3d") or ax.artists or ax.tables:
+            raise ValueError(
+                f"{panel} uses a projection, inset, table or custom artist. Use a drawing adapter."
+            )
+        owners[ax] = f"ax_{i}"
+        db.execute(
+            "INSERT INTO panels VALUES(?,?,?,?)",
+            (panel, ax.get_title() or ax.get_title(loc="left"), ax.get_xlabel(), ax.get_ylabel()),
+        )
+        emit("")
+        emit(f"# Panel {i}")
+        shared = ""
+        for dim in "xyz" if ax.name == "3d" else "xy":
+            siblings = ax._shared_axes[dim].get_siblings(ax)
+            first = next((owners[o] for o in axes[: i - 1] if o in siblings), None)
+            if first:
+                shared += f", share{dim}={first}"
+        if ax.name == "3d":
+            shared += ", projection='3d'"
+        panel_gid = ax.get_gid() if preserve_ids else panel
+        if ax in parents:
+            owner, bounds = parents[ax]
+            emit(
+                f"ax_{i} = ax = {owners[owner]}.inset_axes({_lit(bounds)}, gid={panel_gid!r}, "
+                f"facecolor={_lit(ax.get_facecolor())}, zorder={_lit(ax.get_zorder())}{shared})"
+            )
+        else:
+            # imshow applies a data aspect ratio within its allocated box.
+            # Reusing the already shrunken box applies the aspect twice
+            # after a page resize, which separates shared heatmaps.
+            image_slot = bool(
+                ax.name == "rectilinear"
+                and ax.images
+                and ax.get_adjustable() == "box"
+                and ax.get_axes_locator() is None
+            )
+            bounds = ax.get_position(original=image_slot).bounds
+            emit(
+                f"ax_{i} = ax = fig.add_axes({_lit(bounds)}, gid={panel_gid!r}, facecolor={_lit(ax.get_facecolor())}{shared})"
+            )
+            if image_slot:
+                emit(f"ax.set_anchor({_lit(ax.get_anchor())})")
+        if not ax.patch.get_visible():
+            emit("ax.patch.set_visible(False)")
+        for peer in axes[: i - 1]:
+            if ax._twinned_axes.joined(ax, peer):
+                emit(f"ax._twinned_axes.join(ax, {owners[peer]})")
+                break
+        units = _units(ax)
+        if any(units):
+            emit(f"ax._pyfigedit_units = {units!r}")
+        if ax.name == "3d":
+            camera = "ortho" if np.isinf(ax._focal_length) else "persp"
+            focal = None if camera == "ortho" else float(ax._focal_length)
+            emit(f"ax.computed_zorder = {bool(ax.computed_zorder)!r}")
+            emit(f"ax.set_proj_type({camera!r},focal_length={focal!r})")
+            emit(
+                f"ax.view_init(elev={float(ax.elev)!r},azim={float(ax.azim)!r},roll={float(ax.roll)!r})"
+            )
+            # get_box_aspect already contains Matplotlib's normalization and
+            # zoom. A second normalization shifts projected edges at subpixels.
+            emit(f"ax._box_aspect = np.asarray({_lit(ax.get_box_aspect())}, dtype=float)")
+            emit(f"ax.grid({bool(getattr(ax, '_draw_grid', True))})")
+        emit(f"data = data_{i}")
+
+        bars = {p for cont in ax.containers if isinstance(cont, BarContainer) for p in cont.patches}
+        # Materializing all four ArtistLists inside this loop was quadratic
+        # on spectra and ensembles containing thousands of independent lines.
+        lines, images = set(ax.lines), set(ax.images)
+        supported = lines | images | set(ax.collections) | set(ax.patches)
+        artists = [a for a in ax.get_children() if a in supported and a not in bars]
+        artists += [cont for cont in ax.containers if isinstance(cont, BarContainer)]
+        from collections import Counter
+
+        labels = Counter(str(obj.get_label() or "") for obj in artists)
+        compact_lines = (
+            len(lines) >= 128
+            and len(lines) == len(artists)
+            and ax.name == "rectilinear"
+            and not ax.get_legend()
+            and not fig.legends
+        )
+        group = []
+        group_style = None
+
+        def flush_group():
+            if not group:
+                return
+            # A shared style is emitted once, while identities, order, masks
+            # and per-line arrays stay independent in the result database.
+            emit(f"for series_key, artist_id in {group!r}:")
+            emit("    s = data[series_key]")
+            emit(f"    ax.plot(s['x'], s['y'], gid=artist_id, {group_style})")
+            group.clear()
+
+        for j, obj in enumerate(artists, 1):
+            name = type(obj).__name__
+            label = str(obj.get_label() or "")
+            label = label if not label.startswith("_") else ""
+            stem = _series_id(obj, name, label if labels[label] == 1 else "")
+            key = unique(getattr(obj, "get_gid", lambda: None)(), f"{panel}.{stem}")
+            ref = f"series_{i}_{j}"
+            refs[obj] = ref
+            if isinstance(obj, BarContainer):
+                options = dict(
+                    label=obj.get_label() if not obj.get_label().startswith("_") else None
+                )
+            else:
+                options = _artist_style(obj)
+            gid = getattr(obj, "get_gid", lambda: None)() if preserve_ids else key
+
+            db.execute(
+                "INSERT INTO series_info VALUES(?,?,?,?,?,?,?)",
+                (panel, key, str(gid or key), name, label, *units),
+            )
+
+            def save(panel=panel, key=key, **columns):
+                _put(db, panel, key, **columns)
+                if points and (obj in lines or isinstance(obj, PathCollection)):
+                    _point_rows(db, panel, key, columns)
+                if not compact_lines:
+                    emit(f"s = data[{key!r}]")
+
+            if isinstance(obj, ContourSet):
+                _contour_artist(obj, ref, gid, options, emit, save, norms)
+            elif ax.name == "3d":
+                _spatial_artist(obj, ref, gid, options, emit, save)
+            elif obj in lines:
+                if obj.get_transform() == ax.transData:
+                    transform = ""
+                elif obj.get_transform() == ax.get_xaxis_transform():
+                    transform = "transform=ax.get_xaxis_transform(), "
+                elif obj.get_transform() == ax.get_yaxis_transform():
+                    transform = "transform=ax.get_yaxis_transform(), "
+                else:
+                    raise ValueError(f"{panel}/{key} has a custom line transform.")
+
+                def numbers(values, converted):
+                    return values if np.asanyarray(values).dtype.kind in "ifub" else converted
+
+                save(
+                    x=numbers(obj.get_xdata(), obj.get_xdata(orig=False)),
+                    y=numbers(obj.get_ydata(), obj.get_ydata(orig=False)),
+                )
+                marker = obj.get_marker()
+                if isinstance(marker, mpl.path.Path):
+                    raise ValueError(f"{panel}/{key} needs a custom marker adapter.")
+                options.update(
+                    color=obj.get_color(),
+                    linewidth=obj.get_linewidth(),
+                    linestyle=obj.get_linestyle(),
+                    marker=marker,
+                    **_marker_style(obj),
+                    drawstyle=obj.get_drawstyle(),
+                )
+                if compact_lines:
+                    style = transform + _kw(**options)
+                    if group_style != style:
+                        flush_group()
+                        group_style = style
+                    group.append((key, gid))
+                else:
+                    emit(f"{ref}, = ax.plot(s['x'], s['y'], {transform}{_kw(gid=gid, **options)})")
+            elif isinstance(obj, BarContainer):
+                rects = list(obj.patches)
+                for idx, patch in enumerate(rects):
+                    refs[patch] = f"{ref}.patches[{idx}]"
+                if not rects:
+                    raise ValueError("Empty bar container")
+                save(
+                    x=[p.get_x() for p in rects],
+                    y=[p.get_y() for p in rects],
+                    w=[p.get_width() for p in rects],
+                    h=[p.get_height() for p in rects],
+                    face=[p.get_facecolor() for p in rects],
+                    edge=[p.get_edgecolor() for p in rects],
+                )
+                options.update(
+                    linewidth=rects[0].get_linewidth(),
+                    hatch=rects[0].get_hatch(),
+                    zorder=rects[0].get_zorder(),
+                    visible=rects[0].get_visible(),
+                )
+                emit(
+                    f"{ref} = ax.bar(s['x'], s['h'], width=s['w'], bottom=s['y'], align='edge', color=s['face'], edgecolor=s['edge'], {_kw(**options)})"
+                )
+                if gid:
+                    emit(f"{ref}._pyfigedit_gid = {gid!r}")
+                emit(f"for n, rect in enumerate({ref}.patches):")
+                # Axes.bar computes widths by subtraction during unit conversion,
+                # even on plain numeric axes. Restore the exact supplied bounds.
+                emit("    rect.set_bounds(s['x'][n], s['y'][n], s['w'][n], s['h'][n])")
+                if not preserve_ids:
+                    emit(f"    rect.set_gid({key!r} + '_' + str(n))")
+            elif isinstance(obj, (Polygon, StepPatch)):
+                if obj.get_data_transform() != ax.transData:
+                    raise ValueError(f"{key} has custom geometry.")
+                options.update(
+                    facecolor=obj.get_facecolor(),
+                    edgecolor=obj.get_edgecolor(),
+                    fill=obj.get_fill(),
+                    linewidth=obj.get_linewidth(),
+                    hatch=obj.get_hatch(),
+                    linestyle=obj.get_linestyle(),
+                )
+                if isinstance(obj, StepPatch):
+                    values, edges, base = obj.get_data()
+                    save(
+                        values=values,
+                        edges=edges,
+                        **({"baseline": base} if base is not None else {}),
+                    )
+                    emit(
+                        f"{ref} = ax.stairs(s['values'],s['edges'],baseline=s.get('baseline'),"
+                        f"orientation={obj.orientation!r},{_kw(gid=gid, **options)})"
+                    )
+                else:
+                    save(xy=obj.get_xy())
+                    emit("from matplotlib.patches import Polygon")
+                    emit(
+                        f"{ref} = ax.add_patch(Polygon(s['xy'],closed={obj.get_closed()!r},{_kw(gid=gid, **options)}))"
+                    )
+            elif isinstance(obj, (Ellipse, PathPatch)):
+                if obj.get_data_transform() != ax.transData:
+                    raise ValueError(f"Custom patch transform on {key}.")
+                options.update(
+                    facecolor=obj.get_facecolor(),
+                    edgecolor=obj.get_edgecolor(),
+                    linewidth=obj.get_linewidth(),
+                    linestyle=obj.get_linestyle(),
+                    hatch=obj.get_hatch(),
+                )
+                if isinstance(obj, Ellipse):
+                    save(center=obj.center, width=obj.width, height=obj.height, angle=obj.angle)
+                    emit("from matplotlib.patches import Ellipse")
+                    emit(
+                        f"{ref} = ax.add_patch(Ellipse(s['center'], float(s['width']), float(s['height']),"
+                        f"angle=float(s['angle']),{_kw(gid=gid, **options)}))"
+                    )
+                else:
+                    path = obj.get_path()
+                    save(
+                        vertices=path.vertices,
+                        **({"codes": path.codes} if path.codes is not None else {}),
+                    )
+                    emit("from matplotlib.path import Path as MplPath")
+                    emit("from matplotlib.patches import PathPatch")
+                    emit(
+                        f"{ref} = ax.add_patch(PathPatch(MplPath(s['vertices'],s.get('codes')),{_kw(gid=gid, **options)}))"
+                    )
+            elif isinstance(obj, Rectangle):
+                if obj.get_data_transform() != ax.transData or obj.angle:
+                    raise ValueError(f"{key} uses a transformed rectangle. Use a drawing adapter.")
+                save(xy=obj.get_xy(), width=obj.get_width(), height=obj.get_height())
+                emit(
+                    f"{ref} = ax.add_patch(Rectangle(s['xy'], float(s['width']), float(s['height']), {_kw(gid=gid, facecolor=obj.get_facecolor(), edgecolor=obj.get_edgecolor(), linewidth=obj.get_linewidth(), **options)}))"
+                )
+            elif obj in images or isinstance(obj, (PathCollection, QuadMesh)):
+                arr = obj.get_array()
+                mapped = arr is not None and (isinstance(obj, PathCollection) or arr.ndim == 2)
+                palette = {}
+                scale = ""
+                if mapped:
+                    ident = id(obj.norm)
+                    if ident not in norms:
+                        norms[ident] = f"norm_{len(norms) + 1}"
+                        emit(f"{norms[ident]} = {_norm(obj)}")
+                    scale = f", cmap={_palette(obj, palette)}, norm={norms[ident]}"
+                if obj in images:
+                    save(values=arr, **palette)
+                    emit(
+                        f"{ref} = ax.imshow(s['values'], {_kw(gid=gid, extent=obj.get_extent(), origin=obj.origin, interpolation=obj.get_interpolation(), aspect=ax.get_aspect(), **options)}{scale})"
+                    )
+                elif isinstance(obj, QuadMesh):
+                    coords = obj.get_coordinates()
+                    save(values=arr, x=coords[..., 0], y=coords[..., 1], **palette)
+                    emit(
+                        f"{ref} = ax.pcolormesh(s['x'], s['y'], s['values'], shading='auto', {_kw(gid=gid, **options)}{scale})"
+                    )
+                else:
+                    if len(obj.get_paths()) != 1 or obj.get_offset_transform() != ax.transData:
+                        raise ValueError(
+                            f"{key} requires an adapter for multiple paths or custom offsets."
+                        )
+                    path = obj.get_paths()[0]
+                    offsets = obj.get_offsets()
+                    values = dict(
+                        x=offsets[:, 0],
+                        y=offsets[:, 1],
+                        sizes=obj.get_sizes(),
+                        marker=path.vertices,
+                        widths=obj.get_linewidths(),
+                        edges=obj.get_edgecolors(),
+                    )
+                    if path.codes is not None:
+                        values["codes"] = path.codes
+                    values["colors"] = arr if mapped else obj.get_facecolors()
+                    save(**values, **palette)
+                    emit("from matplotlib.path import Path as MarkerPath")
+                    emit("marker = MarkerPath(s['marker'], s.get('codes'))")
+                    emit(
+                        f"{ref} = ax.scatter(s['x'], s['y'], s=s['sizes'], marker=marker, c=s['colors'], edgecolors=s['edges'], linewidths=s['widths'], {_kw(gid=gid, **options)}{scale})"
+                    )
+                if getattr(obj, "colorbar", None) is not None:
+                    cb = obj.colorbar
+                    cax = cb.ax
+                    axis = cax.yaxis if cb.orientation == "vertical" else cax.xaxis
+                    emit(
+                        f"bar = fig.colorbar({ref}, cax=fig.add_axes({_lit(cax.get_position().bounds)}), orientation={cb.orientation!r})"
+                    )
+                    emit(f"bar.set_label({axis.label.get_text()!r}, {_kw(**_font(axis.label))})")
+                    _bar_type(cb, axis, emit)
+
+            elif isinstance(obj, (PolyCollection, LineCollection)):
+                if obj.get_array() is not None or obj.get_transform() != ax.transData:
+                    raise ValueError(
+                        f"{key} uses mapped colors or transformed geometry. Port this collection explicitly."
+                    )
+                poly = isinstance(obj, PolyCollection)
+                if not poly and getattr(obj, "_us_linestyles", None):
+                    # Use unscaled dash lengths. Matplotlib applies linewidth
+                    # scaling when it constructs the new collection.
+                    options["linestyles"] = obj._us_linestyles
+                # get_segments() discards NaNs and turns masked error bars
+                # into shape (0,). Keep native (n, 2) paths and their gaps.
+                parts = [path.vertices for path in obj.get_paths()]
+                band = _band(obj) if poly else None
+                if band is not None:
+                    save(**band)
+                    face = obj.get_facecolors()
+                    edge = obj.get_edgecolors()
+                    options.update(
+                        facecolor=face[0] if len(face) else "none",
+                        edgecolor=edge[0] if len(edge) else "none",
+                        linewidth=obj.get_linewidths()[0] if len(obj.get_linewidths()) else 0,
+                    )
+                    emit(
+                        f"{ref} = ax.fill_between(s['x'], s['y1'], s['y2'], {_kw(gid=gid, **options)})"
+                    )
+                    continue
+                if not poly and parts and len({v.shape for v in parts}) == 1:
+                    save(
+                        segments=np.asarray(parts),
+                        edge=obj.get_edgecolors(),
+                        width=obj.get_linewidths(),
+                    )
+                    emit(
+                        f"{ref} = ax.add_collection(LineCollection(s['segments'], colors=s['edge'], linewidths=s['width'], {_kw(gid=gid, **options)}))"
+                    )
+                    continue
+                vals = {f"part_{k}": v for k, v in enumerate(parts)}
+                save(
+                    **vals,
+                    face=obj.get_facecolors(),
+                    edge=obj.get_edgecolors(),
+                    width=obj.get_linewidths(),
+                )
+                kind = "PolyCollection" if poly else "LineCollection"
+                emit("parts = [s['part_' + str(k)] for k in range(" + str(len(parts)) + ")]")
+                if poly:
+                    kind = "PolyCollection"
+                    emit(
+                        "parts = [p[:-1] if len(p) and np.array_equal(p[0], p[-1]) else p for p in parts]"
+                    )
+                emit(
+                    f"{ref} = ax.add_collection({kind}(parts, facecolors=s['face'],edgecolors=s['edge'],linewidths=s['width'],{_kw(gid=gid, **options)}))"
+                )
+            else:
+                raise ValueError(
+                    f"Unsupported {name} in {panel}. Port it as an explicit result series."
+                )
+
+        flush_group()
+        # Keep the lines, caps and stems as one editable measurement series.
+        # A container created only inside legend() is invisible to subsequent
+        # edits and the legend will keep the old style on a portable replay.
+        errors = [c for c in ax.containers if isinstance(c, ErrorbarContainer)]
+        if errors:
+            emit("from matplotlib.container import ErrorbarContainer")
+        for number, error in enumerate(errors, 1):
+            line, caps, stems = error.lines
+            if (line is not None and line not in refs) or not all(
+                artist in refs for artist in (*caps, *stems)
+            ):
+                continue
+            name = f"errors_{i}_{number}"
+            cap_refs = ", ".join(refs[artist] for artist in caps)
+            stem_refs = ", ".join(refs[artist] for artist in stems)
+            fields = _kw(
+                has_xerr=bool(error.has_xerr),
+                has_yerr=bool(error.has_yerr),
+                label=error.get_label(),
+            )
+            emit(
+                f"{name} = ErrorbarContainer(({refs.get(line, 'None')}, "
+                f"tuple([{cap_refs}]), tuple([{stem_refs}])), {fields})"
+            )
+            emit(f"ax.add_container({name})")
+            refs[error] = name
+        emit(f"ax.set_axisbelow({ax.get_axisbelow()!r})")
+        if ax.name == "3d":
+            if ax.get_zscale() != "linear":
+                transform = ax.zaxis.get_transform()
+                params = ""
+                if ax.get_zscale() == "log":
+                    params = ", base=" + _lit(transform.base)
+                elif ax.get_zscale() == "symlog":
+                    params = ", " + _kw(
+                        base=transform.base,
+                        linthresh=transform.linthresh,
+                        linscale=transform.linscale,
+                    )
+                else:
+                    raise ValueError("Use an explicit adapter for this Z scale.")
+                emit(f"ax.set_zscale({ax.get_zscale()!r}{params})")
+            emit(f"ax.set_zlim({_lit(ax.get_zlim())}, view_margin=0)")
+            for dim, axis in (("x", ax.xaxis), ("y", ax.yaxis), ("z", ax.zaxis)):
+                grid = axis._axinfo["grid"]
+                style = _kw(
+                    color=grid["color"], linewidth=grid["linewidth"], linestyle=grid["linestyle"]
+                )
+                emit(f"ax.{dim}axis._axinfo['grid'].update({style})")
+                ticks = axis.get_major_ticks()
+                if ticks:
+                    tick = ticks[0]
+                    style = _kw(
+                        labelsize=tick.label1.get_fontsize(),
+                        labelcolor=tick.label1.get_color(),
+                        labelrotation=tick.label1.get_rotation(),
+                        pad=tick.get_pad(),
+                        color=tick.tick1line.get_color(),
+                        width=tick.tick1line.get_markeredgewidth(),
+                        length=tick.tick1line.get_markersize(),
+                        direction=tick.get_tickdir(),
+                    )
+                    emit(f"ax.tick_params(axis={dim!r}, {style})")
+            emit(
+                f"ax.set_zlabel({ax.get_zlabel()!r}, labelpad={_lit(ax.zaxis.labelpad)}, {_kw(**_font(ax.zaxis.label))})"
+            )
+        for dim, axis in [("x", ax.xaxis), ("y", ax.yaxis)]:
+            scale = axis.get_scale()
+            if scale not in ("linear", "log", "logit", "symlog", "asinh"):
+                raise ValueError(f"Port the {scale} axis explicitly to preserve its transform.")
+            if scale != "linear":
+                base = f", base={_lit(axis.get_transform().base)}" if scale == "log" else ""
+                if scale == "symlog":
+                    t = axis.get_transform()
+                    base = ", " + _kw(base=t.base, linthresh=t.linthresh, linscale=t.linscale)
+                if scale == "asinh":
+                    base = ", " + _kw(linear_width=axis.get_transform().linear_width)
+                emit(f"ax.set_{dim}scale({scale!r}{base})")
+            margin = ", view_margin=0" if ax.name == "3d" else ""
+            emit(f"ax.set_{dim}lim({_lit(getattr(ax, 'get_' + dim + 'lim')())}{margin})")
+            emit(
+                f"ax.set_{dim}label({axis.label.get_text()!r}, labelpad={axis.labelpad!r}, {_kw(**_font(axis.label))})"
+            )
+            if ax.name == "3d":
+                continue
+            if not axis.get_visible():
+                emit(f"ax.{dim}axis.set_visible(False)")
+            emit(f"ax.{dim}axis.set_label_position({axis.get_label_position()!r})")
+            if axis.get_ticks_position() not in ("default", "unknown"):
+                emit(f"ax.{dim}axis.set_ticks_position({axis.get_ticks_position()!r})")
+            if scale in ("linear", "log") and ax.name == "rectilinear":
+                _minor_ticks(axis, dim, emit)
+                major = axis.get_major_locator()
+                if isinstance(major, mpl.ticker.MultipleLocator):
+                    emit("from matplotlib import ticker as mticker")
+                    emit(
+                        f"ax.{dim}axis.set_major_locator(mticker.MultipleLocator({_lit(major._edge.step)}, offset={_lit(major._offset)}))"
+                    )
+            ticks = axis.get_major_ticks()
+            if ticks:
+                tick = ticks[0]
+                opts = _kw(
+                    labelsize=tick.label1.get_fontsize(),
+                    labelcolor=tick.label1.get_color(),
+                    labelfontfamily=tick.label1.get_fontfamily(),
+                    color=tick.tick1line.get_color(),
+                    width=tick.tick1line.get_markeredgewidth(),
+                    length=tick.tick1line.get_markersize(),
+                    direction=tick.get_tickdir(),
+                    labelrotation=tick.label1.get_rotation(),
+                    pad=tick.get_pad(),
+                )
+                a, b = ("bottom", "top") if dim == "x" else ("left", "right")
+                emit(
+                    f"ax.tick_params(axis={dim!r}, {opts}, {a}={tick.tick1line.get_visible()}, "
+                    f"{b}={tick.tick2line.get_visible()}, label{a}={tick.label1.get_visible()}, label{b}={tick.label2.get_visible()})"
+                )
+                grid = tick.gridline
+                if grid.get_visible():
+                    emit(
+                        f"ax.grid(True, axis={dim!r}, {_kw(color=grid.get_color(), linestyle=grid.get_linestyle(), linewidth=grid.get_linewidth(), alpha=grid.get_alpha())})"
+                    )
+            if (
+                isinstance(axis.get_major_locator(), FixedLocator)
+                or axis.get_converter() is not None
+                or isinstance(axis.get_major_formatter(), (FixedFormatter, FuncFormatter))
+            ):
+                locs = axis.get_majorticklocs()
+                labels = axis.get_major_formatter().format_ticks(locs)
+                emit(f"ax.{dim}axis.set_ticks({_lit(locs)}, labels={labels!r})")
+                emit(f"ax.set_{dim}lim({_lit(getattr(ax, 'get_' + dim + 'lim')())})")
+        if ax.name == "3d":
+            # Rebuild locators after setting scales. Use locators directly
+            # so an outlying tick does not expand explicit XYZ limits.
+            emit("from matplotlib import ticker as mticker")
+            for dim, axis in zip("xyz", (ax.xaxis, ax.yaxis, ax.zaxis)):
+                loc = axis.get_major_locator()
+                fmt = axis.get_major_formatter()
+                ticker = f"ax.{dim}axis"
+                if isinstance(loc, FixedLocator) or isinstance(
+                    fmt, (FixedFormatter, FuncFormatter)
+                ):
+                    positions = axis.get_majorticklocs()
+                    emit(f"{ticker}.set_major_locator(mticker.FixedLocator({_lit(positions)}))")
+                    if type(fmt).__name__ != "ScalarFormatter":
+                        labels = fmt.format_ticks(positions)
+                        emit(f"{ticker}.set_major_formatter(mticker.FixedFormatter({labels!r}))")
+                elif isinstance(loc, mpl.ticker.MultipleLocator):
+                    emit(
+                        f"{ticker}.set_major_locator(mticker.MultipleLocator({_lit(loc._edge.step)}, offset={_lit(loc._offset)}))"
+                    )
+                elif isinstance(loc, mpl.ticker.NullLocator):
+                    emit(f"{ticker}.set_major_locator(mticker.NullLocator())")
+                elif type(loc) is mpl.ticker.MaxNLocator:
+                    options = _kw(
+                        nbins=loc._nbins,
+                        steps=loc._steps,
+                        integer=loc._integer,
+                        symmetric=loc._symmetric,
+                        prune=loc._prune,
+                        min_n_ticks=loc._min_n_ticks,
+                    )
+                    emit(f"{ticker}.set_major_locator(mticker.MaxNLocator({options}))")
+                if isinstance(fmt, mpl.ticker.StrMethodFormatter):
+                    emit(f"{ticker}.set_major_formatter(mticker.StrMethodFormatter({fmt.fmt!r}))")
+                if not axis.get_visible():
+                    emit(f"{ticker}.set_visible(False)")
+        for child in ax.child_axes:
+            if isinstance(child, SecondaryAxis):
+                _secondary_axis(child, emit)
+        for loc, title in [
+            ("center", ax.title),
+            ("left", ax._left_title),
+            ("right", ax._right_title),
+        ]:
+            if title.get_text():
+                pad = float(ax.titleOffsetTrans.transform((0, 0))[1]) * 72 / fig.dpi
+                emit(
+                    f"ax.set_title({title.get_text()!r}, loc={loc!r}, pad={pad!r}, {_kw(**_font(title))})"
+                )
+        for edge, spine in ax.spines.items():
+            emit(
+                f"ax.spines[{edge!r}].set({_kw(visible=spine.get_visible(), color=spine.get_edgecolor(), linewidth=spine.get_linewidth())})"
+            )
+        for j, text in enumerate(ax.texts):
+            if ax.name == "3d" and hasattr(text, "get_position_3d"):
+                emit(
+                    f"ax.text(*{_lit(text.get_position_3d())}, {text.get_text()!r}, {_kw(**_font(text))})"
+                )
+                continue
+            if text.get_transform() == ax.transAxes:
+                transform = "ax.transAxes"
+            elif text.get_transform() == ax.transData or hasattr(text, "xycoords"):
+                transform = "ax.transData"
+            else:
+                raise ValueError("Custom text transform. Supply an explicit drawing adapter.")
+            emit(
+                _text(
+                    text,
+                    "ax",
+                    text.get_gid()
+                    if preserve_ids
+                    else unique(text.get_gid(), f"{panel}_text_{j + 1}"),
+                    transform,
+                )
+            )
+        # Axes3D disables the ordinary 2D frame even with visible XYZ axes.
+        if not getattr(ax, "_axis3don", ax.axison):
+            emit("ax.set_axis_off()")
+        if not ax.get_visible():
+            emit("ax.set_visible(False)")
+
+    for j, text in enumerate(fig.texts):
+        emit(
+            _text(
+                text,
+                "fig",
+                text.get_gid() if preserve_ids else unique(text.get_gid(), f"figure_text_{j + 1}"),
+                "fig.transFigure",
+            )
+        )
+    for owner in [*axes, fig]:
+        legends = (
+            fig.legends if owner is fig else ([owner.get_legend()] if owner.get_legend() else [])
+        )
+        for lg in legends:
+            handles = [
+                h
+                for group in (axes if owner is fig else [owner])
+                for h in group.get_legend_handles_labels()[0]
+            ]
+            labels = [t.get_text() for t in lg.get_texts()]
+            if not handles and owner is not fig:
+                # legend(["A", "B"]) uses implicit artist order even with no labels.
+                from matplotlib.legend import _get_legend_handles
+
+                handles = list(_get_legend_handles([owner]))[: len(labels)]
+            if handles and len(handles) == len(labels):
+                # An explicitly reordered legend must not switch series on export.
+                names = [h.get_label() for h in handles]
+                if len(set(names)) == len(names) and set(names) == set(labels):
+                    handles = [handles[names.index(label)] for label in labels]
+            glyphs = None
+            # Explicit proxies can have different colors, widths and order
+            # from the plotted lines, even with the same number of labels.
+            from matplotlib.lines import Line2D
+            from .artist_runtime import _legend_matches
+
+            custom_lines = any(
+                isinstance(handle, Line2D)
+                and isinstance(proxy, Line2D)
+                and (
+                    not _legend_matches(proxy, handle, lg)
+                    or not np.isclose(proxy.get_linewidth(), handle.get_linewidth())
+                )
+                for handle, proxy in zip(handles, lg.legend_handles)
+            )
+            if (
+                len(handles) != len(labels)
+                or not all(h in refs for h in handles)
+                or getattr(lg, "_custom_handler_map", None)
+                or custom_lines
+            ):
+                glyphs = _legend_artwork(lg)
+                emit("from matplotlib.lines import Line2D")
+                handle_code = "[Line2D([], []) for _ in range(" + str(len(labels)) + ")]"
+            else:
+                handle_code = "[" + ", ".join(refs[h] for h in handles) + "]"
+            # Keep native anchoring across changes of DPI, including right-aligned
+            # legends. Convert custom anchors into figure coordinates only once.
+            box = lg.get_bbox_to_anchor().transformed(fig.transFigure.inverted())
+            props = _kw(
+                loc=lg._loc,
+                bbox_to_anchor=tuple(box.bounds) if lg._bbox_to_anchor is not None else None,
+                borderaxespad=lg.borderaxespad,
+                frameon=lg.get_frame_on(),
+                framealpha=lg.get_frame().get_alpha(),
+                borderpad=lg.borderpad,
+                labelspacing=lg.labelspacing,
+                handlelength=lg.handlelength,
+                handleheight=lg.handleheight,
+                handletextpad=lg.handletextpad,
+                columnspacing=lg.columnspacing,
+                ncols=lg._ncols,
+                title=lg.get_title().get_text(),
+                fontsize=lg.get_texts()[0].get_fontsize() if labels else None,
+            )
+            name = owners.get(owner, "fig")
+            emit(
+                f"legend = {name}.legend({handle_code}, {labels!r}, bbox_transform=fig.transFigure, {props})"
+            )
+            if glyphs is not None:
+                _restore_legend_artwork(emit, glyphs)
+            if lg.get_title().get_text():
+                emit(f"legend.get_title().set({_kw(**_font(lg.get_title()))})")
+            for index, t in enumerate(lg.get_texts()):
+                emit(f"legend.get_texts()[{index}].set({_kw(**_font(t))})")
+    if tex:
+        code[first_drawing_line:] = [
+            "    " + line if line else line for line in code[first_drawing_line:]
+        ]
+    emit("return fig")
+    import pprint
+
+    for i, panel in enumerate(keys, 1):
+        metadata = db.execute(
+            "SELECT series,gid,kind,x_unit,y_unit FROM series_info WHERE panel=? ORDER BY series",
+            (panel,),
+        )
+        mapping = {key: (gid, kind, x_unit, y_unit) for key, gid, kind, x_unit, y_unit in metadata}
+        if len(mapping) >= 128:
+            spec = (
+                "{name: tuple(fields) for name, fields in json.loads("
+                + repr(json.dumps(mapping, ensure_ascii=False, separators=(",", ":")))
+                + ").items()}"
+            )
+        else:
+            spec = pprint.pformat(mapping, width=78, sort_dicts=True).replace(
+                "\n", "\n            "
+            )
+        code[i] = f"        data_{i} = load_panel(db, {panel!r},\n            {spec})"
+    source = "\n".join(code) + "\n"
+    compile(source, "figure.py", "exec")
+    return source
+
+
+def capture(fig, edits=None, *, preserve_ids=False, points=False):
+    """Build a two-member archive from an already computed Figure."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "results.sqlite"
+        with closing(sqlite3.connect(path)) as db:
+            source = _capture(fig, db, preserve_ids=preserve_ids or bool(edits), points=points)
+            if points and not db.execute("SELECT 1 FROM plot_points LIMIT 1").fetchone():
+                raise ValueError(
+                    "No numeric lines or scatter points found. Uncheck readable rows to export arrays."
+                )
+            db.commit()
+        if edits:
+            from .artists import describe
+            from .codes import versions
+
+            original = {"source": source, "arguments": {}}
+            nodes = [{"id": "fig", "kind": "figure"}] if edits.keys() == {"fig"} else describe(fig)
+            variants = versions(original, "make_figure", edits, nodes)
+            source = variants["function"] or variants["paste"]
+            if not source:
+                raise ValueError("Could not combine these edits into one callable.")
+        origin = getattr(fig, "_pyfigedit_gallery_key", None)
+        if isinstance(origin, str) and origin.startswith("paper:"):
+            # Keep the attribution, change history and MIT terms legible in
+            # the file and in make_figure.__doc__, including after copying.
+            from .gallery import citation
+
+            credit = citation(origin)
+            body = ast.parse(source).body[0]
+            if ast.get_docstring(body, clean=False) != credit:
+                raise ValueError("Missing paper attribution in generated code.")
+            first = body.body[0]
+            lines = source.splitlines(keepends=True)
+            block = (
+                "    (\n"
+                + "".join(
+                    "        " + repr(line) + "\n" for line in credit.splitlines(keepends=True)
+                )
+                + "    )\n"
+            )
+            source = "".join(lines[: first.lineno - 1]) + block + "".join(lines[first.end_lineno :])
+        if path.stat().st_size > MAX_BYTES or len(source.encode()) > MAX_TEXT:
+            raise ValueError("Result exceeds the project size limit.")
+        buf = BytesIO()
+        with ZipFile(buf, "w", ZIP_DEFLATED) as archive:
+            archive.writestr("figure.py", source)
+            archive.write(path, "results.sqlite")
+        return buf.getvalue()
+
+
+def write_pair(raw, out, expected=None):
+    """Commit the two outputs together after a clean replay. Never replace user files."""
+    from .studio import Studio
+
+    target = Path(out).expanduser().absolute()
+    if os.path.lexists(target):
+        raise FileExistsError(f"Choose a new output directory. {target} already exists.")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with ZipFile(BytesIO(raw)) as archive:
+        source = archive.read("figure.py").decode("utf8")
+        contents = archive.read("results.sqlite")
+    nodes = ast.parse(source).body
+    if (
+        len(nodes) != 1
+        or not isinstance(nodes[0], ast.FunctionDef)
+        or nodes[0].name != "make_figure"
+    ):
+        raise ValueError("Renderer must contain one make_figure function.")
+    check = Studio(
+        {"source": source, "filename": "figure.py", "entry": "make_figure"},
+        {"results.sqlite": contents},
+    )
+    try:
+        result = check.run(width=900)
+        if expected and result["scene"]["integrity"]["digest"] != expected:
+            raise ValueError(
+                "Replayed data differs from the source. A manual drawing adapter is required."
+            )
+    finally:
+        check.close()
+    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+        stage = Path(tmp) / "result"
+        stage.mkdir()
+        (stage / "results.sqlite").write_bytes(contents)
+        (stage / "figure.py").write_text(source, encoding="utf8")
+        if os.path.lexists(target):
+            raise FileExistsError(target)
+        stage.rename(target)
+    return target / "figure.py", target / "results.sqlite"
+
+
+def freeze(source, /, *args, out, **options):
+    """Run a trusted source once, or reuse an existing live Figure or editor."""
+    from .app import Editor, edit
+
+    if isinstance(source, Editor):
+        if not source.studio.active:
+            raise ValueError("Run the source in this editor first.")
+        expected = source.studio.active.result["scene"]["integrity"]["digest"]
+        raw = source.studio.capture(source.studio.active.token)
+    else:
+        with edit(source, *args, **options, block=False, open_browser=False) as session:
+            result = session.studio.run(width=900)
+            expected = result["scene"]["integrity"]["digest"]
+            raw = session.studio.capture(result["session"])
+    return write_pair(raw, out, expected)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Run trusted plotting code once and freeze the plotted results."
+    )
+    parser.add_argument("source", type=Path)
+    parser.add_argument("--entry", default="")
+    parser.add_argument("--data", action="append", type=Path, default=[])
+    parser.add_argument("--arguments", type=json.loads, default={})
+    parser.add_argument("--cwd", type=Path)
+    parser.add_argument("--timeout", type=float, default=120)
+    parser.add_argument("--out", type=Path, required=True, help="New output folder")
+    parser.add_argument(
+        "--open", action="store_true", help="Open the converted renderer in the web editor"
+    )
+    parser.add_argument("--no-browser", action="store_true", help="Print the private local address")
+    args = parser.parse_args(argv)
+    if args.source.suffix.lower() not in {".py", ".pyw"}:
+        parser.error(
+            "Choose a trusted Python source file. For a project, review and run it in the editor first."
+        )
+    try:
+        script, database = freeze(
+            args.source,
+            out=args.out,
+            entry=args.entry,
+            arguments=args.arguments,
+            files=args.data,
+            cwd=args.cwd,
+            timeout=args.timeout,
+        )
+    except (OSError, ValueError, RuntimeError, TypeError) as exc:
+        parser.error(str(exc))
+    print(f"Saved {script} and {database}. Review annotations, scales and styling.")
+    if args.open:
+        from .app import edit
+
+        edit(script, files=[database], block=True, print_url=True, open_browser=not args.no_browser)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pyfigedit"
+version = "0.4.0"
+description = "Local, reproducible figure editing for Matplotlib"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "matplotlib>=3.10,<3.12",
+  "numpy>=1.24",
+  "Pillow>=9.4",
+  "cloudpickle>=2.0",
+]
+
+[project.optional-dependencies]
+tables = ["pandas>=2.0"]
+dev = ["pytest>=7", "pandas>=2.0"]
+
+[project.urls]
+Repository = "https://github.com/ae-seol/pyfigedit"
+Documentation = "https://github.com/ae-seol/pyfigedit/blob/main/docs/guide.md"
+Releases = "https://github.com/ae-seol/pyfigedit/releases"
+
+[project.scripts]
+pyfigedit = "pyfigedit.__main__:main"
+pyfigedit-freeze = "pyfigedit.transport:main"
+pyfigedit-assemble = "pyfigedit.assembly:main"
+
+[tool.setuptools.packages.find]
+include = ["pyfigedit*"]
+
+[tool.setuptools.package-data]
+pyfigedit = ["DATA-NOTICES.md", "static/*", "static/vendor/*", "demos/*.py", "demos/*.csv", "fonts/*.ttf", "fonts/*.txt", "demos/*.sqlite", "demos/*.npz", "papers/catalog.json", "papers/*.zip"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

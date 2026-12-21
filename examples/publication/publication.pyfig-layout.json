@@ -1,0 +1,143 @@
+{
+  "schema": "pyfigedit-layout/1",
+  "edits": {
+    "gid:spectra": {
+      "xmin": 1.4,
+      "xmax": 1.72,
+      "yfit": "window",
+      "ymargin": 0.072
+    },
+    "new:label-a": {
+      "kind": "note",
+      "x": 0,
+      "y": 0,
+      "size": 10,
+      "weight": "bold",
+      "family": "DejaVu Sans",
+      "style": "normal",
+      "ha": "left",
+      "va": "center",
+      "color": "#151A24",
+      "zorder": 15,
+      "visible": true,
+      "alpha": 1,
+      "rotation": 0,
+      "dy": -0.075,
+      "text": "(a)",
+      "panel": "gid:spectra",
+      "dx": -0.07
+    },
+    "new:label-b": {
+      "kind": "note",
+      "x": 0,
+      "y": 0,
+      "size": 10,
+      "weight": "bold",
+      "family": "DejaVu Sans",
+      "style": "normal",
+      "ha": "left",
+      "va": "center",
+      "color": "#151A24",
+      "zorder": 15,
+      "visible": true,
+      "alpha": 1,
+      "rotation": 0,
+      "dy": -0.075,
+      "text": "(b)",
+      "panel": "gid:map",
+      "dx": -0.066
+    },
+    "new:energy-band": {
+      "kind": "vspan",
+      "panel": "gid:spectra",
+      "start": 1.481,
+      "end": 1.524,
+      "facecolor": "#3882C0",
+      "edgecolor": "none",
+      "linewidth": 0,
+      "linestyle": "-",
+      "alpha": 0.1,
+      "zorder": 0.7,
+      "visible": true
+    },
+    "new:energy-line": {
+      "kind": "vline",
+      "panel": "gid:spectra",
+      "value": 1.506,
+      "linewidth": 0.75,
+      "linestyle": ":",
+      "color": "#5A6982",
+      "alpha": 0.9,
+      "zorder": 1.45,
+      "visible": true
+    },
+    "new:detail": {
+      "kind": "inset",
+      "panel": "gid:spectra",
+      "x": 0.58,
+      "y": 0.103,
+      "w": 0.392,
+      "h": 0.366,
+      "xmin": 1.614,
+      "xmax": 1.692,
+      "ymin": 0.012,
+      "ymax": 0.24,
+      "ticks": true,
+      "size": 6.6,
+      "showBox": true,
+      "connectors": true,
+      "color": "#3E4F68",
+      "facecolor": "#FFFFFF",
+      "linewidth": 0.6,
+      "linestyle": "--",
+      "zorder": 11,
+      "visible": true
+    },
+    "new:length": {
+      "kind": "scalebar",
+      "panel": "gid:map",
+      "orientation": "x",
+      "length": 2,
+      "text": "{length} µm",
+      "x": 0.077,
+      "y": 0.846,
+      "dx": 0,
+      "dy": 0,
+      "size": 8,
+      "family": "DejaVu Sans",
+      "weight": "normal",
+      "linewidth": 2.2,
+      "color": "#FFFFFF",
+      "alpha": 1,
+      "zorder": 11,
+      "visible": true
+    }
+  },
+  "groups": [],
+  "names": {
+    "new:energy-band": "Peak window",
+    "new:energy-line": "Reference",
+    "new:detail": "Weak peak",
+    "new:length": "Scale bar"
+  },
+  "locked": [],
+  "preset": "",
+  "palette": "",
+  "customColors": [],
+  "anchors": {
+    "gid:spectra": [
+      "axes",
+      "Spectra",
+      "",
+      "eV",
+      "a.u."
+    ],
+    "gid:map": [
+      "axes",
+      "Spatial map",
+      "",
+      "µm",
+      "µm"
+    ]
+  }
+}

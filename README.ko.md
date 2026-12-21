@@ -1,0 +1,39 @@
+# <img src="pyfigedit/static/mark.svg" width="42" align="absmiddle" alt=""> PyFigEdit
+
+[![Version](https://img.shields.io/badge/version-v0.4.0-2563eb)](https://github.com/ae-seol/pyfigedit/releases/tag/v0.4.0)
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy_Me_a_Coffee-FFDD00?logo=buymeacoffee&logoColor=181818)](https://buymeacoffee.com/ae_seol)
+[English](README.md)
+
+브라우저에서 Matplotlib 그래프를 직접 편집합니다. 범례를 옮기고 축 범위를 맞춘 뒤 여러 그래프를 한 장에 배치해 보세요. 완성한 그림은 PDF로 저장하거나, 다시 그릴 수 있도록 Python 함수와 수치 데이터를 함께 내보낼 수 있습니다.
+
+**Codex에 다음 한 줄을 보내세요**
+
+~~~text
+https://github.com/ae-seol/pyfigedit 저장소를 받아서 python install.py --codex 명령으로 편집기와 로컬 플러그인, 스킬을 설치해 줘.
+~~~
+
+새 대화에서 “PyFigEdit에 들어 있는 `examples/page/figure-1.pyfig.zip`을 편집기로 열어 줘”라고 요청하세요. [Codex 없이 실행](#codex-없이-실행)할 수도 있습니다.
+
+![시간에 따른 신호와 에너지 지도를 폭 178 mm의 한 페이지에 배치한 PyFigEdit 화면](docs/images/pyfigedit-page.png)
+
+[편집용 프로젝트](examples/page/figure-1.pyfig.zip) · [PDF](examples/page/figure-1.pdf) · [Python 함수와 SQLite](examples/page/figure-1_results.zip)
+
+**Trace**와 **Map** 탭에서 코드를 확인하고 페이지로 돌아와 **Run linked figures**를 누르세요. 오른쪽 지도를 더블클릭하면 원본 탭이 열립니다. **Layers → Image 1**에서 **3D surface**를 선택하고 그림을 드래그하면 시점을 바꿀 수 있습니다.
+
+- **Save**는 편집 이력과 함께 프로젝트를 저장합니다. **Export → Function + DB**로 받은 `figure.py`와 `results.sqlite`가 있으면 분석을 다시 돌리지 않고 그림을 재현할 수 있습니다.
+- **Examples**에는 3D 예제 7개를 포함해 총 24개가 있습니다. **Code transfer**에서는 논문 저자의 코드 5건을 직접 실행하고 편집 전후의 그림과 생성된 코드를 비교할 수 있습니다.
+
+## Codex 없이 실행
+
+Python 3.10 이상과 브라우저가 필요합니다. Python 실행 명령이 `python3`이면 아래의 `python`을 바꿔 쓰세요.
+
+~~~sh
+git clone https://github.com/ae-seol/pyfigedit.git
+cd pyfigedit
+python install.py
+python launch.py examples/page/figure-1.pyfig.zip
+~~~
+
+편집기는 내 컴퓨터에서 실행됩니다. 접속 링크는 공유하지 말고 실행 전에 Python 코드를 확인하세요. Windows와 WSL 2의 Ubuntu 22.04에서 테스트했습니다. macOS는 호환성만 확인했고 실제 Mac과 Safari에서는 테스트하지 않았습니다.
+
+[사용 안내](docs/guide.ko.md) · [Codex 설정](docs/codex-skill.md) · [예제 내려받기](https://github.com/ae-seol/pyfigedit/releases/download/v0.4.0/PyFigEdit-examples-24.zip) · [출처와 라이선스](pyfigedit/DATA-NOTICES.md) · [검증 범위](docs/validation/README.md)

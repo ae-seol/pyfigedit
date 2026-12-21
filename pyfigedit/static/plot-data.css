@@ -1,0 +1,707 @@
+/* Import mapping belongs to its own dialog. It never replaces an open plot. */
+dialog.plot-dialog.wide {
+  width: min(935px, calc(100vw - 34px));
+  max-height: calc(100dvh - 28px);
+}
+.plot-dialog .dialog-head {
+  padding: 16px 20px 10px;
+}
+.plot-dialog .dialog-body {
+  max-height: calc(100dvh - 153px);
+  padding: 0 20px 13px;
+}
+.plot-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 13px;
+  padding: 9px 12px;
+  border: 1px solid #dfe6ef;
+  border-radius: 7px;
+  background: #f6f9fc;
+  color: #364e70;
+}
+.plot-file > .glyph {
+  color: var(--accent);
+  flex: none;
+}
+.plot-file > strong {
+  font-size: 12px;
+  max-width: 55%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.plot-file-size {
+  color: #68788f;
+  font-size: 11px;
+}
+.plot-source-options {
+  margin-left: auto;
+  min-width: 0;
+  max-width: 100%;
+}
+.plot-source-options .plot-label {
+  display: flex;
+  align-items: center;
+}
+.plot-source-options .check {
+  font-size: 12px;
+  margin: 0;
+}
+.plot-source-options .plot-field {
+  max-width: 225px;
+  height: 28px;
+}
+.plot-split {
+  display: grid;
+  grid-template-columns: minmax(225px, 0.8fr) minmax(330px, 1.35fr);
+  gap: 22px;
+  align-items: start;
+}
+.plot-settings {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 1px 2px;
+}
+.plot-label,
+.plot-series legend {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  font-size: 11.5px;
+  color: #475b77;
+  font-weight: 570;
+}
+.plot-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.plot-pair .plot-label:only-child {
+  grid-column: span 2;
+}
+.plot-dialog .plot-field {
+  min-width: 0;
+  width: 100%;
+  height: 32px;
+  padding: 5px 8px;
+  border: 1px solid #d3dcea;
+  background: white;
+  color: #162d4b;
+  border-radius: 6px;
+  font: 400 12px/1.4 var(--sans, system-ui);
+  text-overflow: ellipsis;
+}
+.plot-dialog .plot-field:focus {
+  outline: 2px solid #3477ff32;
+  border-color: #6793ee;
+}
+.plot-series {
+  min-width: 0;
+  border: 1px solid #dfe5ee;
+  padding: 5px 7px 7px;
+  border-radius: 7px;
+  margin: 0;
+}
+.plot-series legend {
+  padding: 0 5px;
+}
+.plot-checks {
+  display: grid;
+  gap: 1px;
+  max-height: 143px;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.plot-checks .check {
+  padding: 6px 7px;
+  margin: 0;
+  border-radius: 4px;
+  gap: 8px;
+  min-width: 0;
+  cursor: pointer;
+  font-size: 12px;
+}
+.plot-checks .check:has(:checked) {
+  background: #eef4ff;
+  color: #1b51b2;
+}
+.plot-checks .check:hover {
+  background: #e8f0fc;
+}
+.plot-checks input[type='checkbox'],
+.plot-source-options input[type='checkbox'] {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: #265bd1;
+}
+.plot-checks .check span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.plot-labels summary {
+  font-size: 12px;
+  cursor: pointer;
+  color: #2156bb;
+  font-weight: 570;
+  padding: 5px 0;
+}
+.plot-labels .plot-label {
+  margin-top: 7px;
+}
+.plot-inspect {
+  display: grid;
+  gap: 7px;
+  position: sticky;
+  top: 0;
+  min-width: 0;
+}
+.plot-view {
+  background: white;
+  border: 1px solid #dce3eb;
+  display: grid;
+  place-items: center;
+  height: clamp(174px, 35vh, 350px);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.plot-preview {
+  width: 100%;
+  height: 100%;
+  max-height: clamp(172px, 35vh - 2px, 348px);
+  object-fit: contain;
+  min-height: 0;
+}
+.plot-view.busy .plot-preview {
+  opacity: 0.55;
+}
+.plot-placeholder {
+  color: #65758b;
+  font-size: 13px;
+}
+.plot-caption {
+  font-size: 11px;
+  color: #526987;
+  text-align: center;
+  min-height: 15px;
+  font-variant-numeric: tabular-nums;
+}
+.plot-table-label {
+  font-size: 11px;
+  color: #62728b;
+  margin: 1px 0 5px;
+  font-weight: 600;
+}
+.plot-table {
+  min-width: 0;
+}
+.plot-scroll {
+  max-height: 146px;
+  overflow: auto;
+  scrollbar-width: thin;
+  border: 1px solid #dfe6ef;
+  border-radius: 7px;
+}
+.plot-scroll table {
+  border-collapse: collapse;
+  width: 100%;
+  font: 11.5px var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+.plot-scroll th,
+.plot-scroll td {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  max-width: 200px;
+  overflow: hidden;
+  padding: 5px 9px;
+  text-align: right;
+  border-bottom: 1px solid #edf1f6;
+  color: #435671;
+}
+.plot-scroll th {
+  position: sticky;
+  top: 0;
+  background: #eef3fa;
+  color: #293f63;
+  font-weight: 600;
+}
+.plot-scroll tr:last-child td {
+  border-bottom: none;
+}
+.plot-notes,
+.plot-notice,
+.plot-footer-note {
+  font-size: 11.5px;
+  line-height: 1.42;
+  color: #5b6d86;
+  overflow-wrap: anywhere;
+}
+.plot-notice:not(:empty) {
+  padding: 7px 10px;
+  margin-top: 8px;
+  background: #f5f8fc;
+  border-radius: 6px;
+}
+.plot-notice.error {
+  background: #fff2f1;
+  color: #a72e27;
+}
+.plot-footer-note {
+  flex: 1;
+  margin: 0 12px;
+  font-size: 11px;
+}
+.plot-dialog .dialog-actions {
+  padding: 12px 19px;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.plot-dialog .dialog-actions .btn {
+  flex: none;
+}
+@media (max-width: 730px) {
+  .plot-split {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 13px;
+  }
+  .plot-inspect {
+    position: static;
+  }
+  .plot-file > strong {
+    max-width: 80%;
+  }
+  .plot-file .plot-source-options {
+    margin: 2px 0 0 0;
+  }
+  .plot-settings {
+    gap: 8px;
+  }
+  .plot-dialog .dialog-actions {
+    justify-content: flex-end;
+    padding: 10px;
+    gap: 6px;
+  }
+  .plot-dialog .dialog-actions .btn {
+    font-size: 11.5px;
+    padding: 6px 8px;
+  }
+  .plot-footer-note {
+    display: none;
+  }
+  .plot-view {
+    height: 235px;
+  }
+  .plot-preview {
+    max-height: 232px;
+  }
+  .plot-dialog .dialog-body {
+    max-height: calc(100dvh - 180px);
+  }
+}
+
+#save-group {
+  display: flex;
+  flex: none;
+  align-items: center;
+}
+#save-group:has(#save-scope:not([hidden])) #save {
+  border-radius: 5px 0 0 5px;
+}
+#save-group #save-scope {
+  padding: 0 5px;
+  margin-left: -1px;
+  border-radius: 0 5px 5px 0;
+}
+#save-scope[aria-expanded='true'] {
+  background: #e9f0ff;
+}
+#file-list .file-row {
+  grid-template-columns: minmax(145px, 1fr) minmax(98px, 0.55fr) minmax(116px, 0.65fr) 111px;
+  min-width: 551px;
+  gap: 9px;
+}
+.file-actions {
+  justify-content: end;
+  align-items: center;
+}
+.file-actions .plot-input-row {
+  height: 25px;
+  font-size: 11px;
+  padding: 2px 7px;
+  color: #204fac;
+  background: #f4f8ff;
+  border-color: #dce6f6;
+}
+.file-actions .plot-input-row:hover {
+  background: #eaf2ff;
+}
+#data-recipe {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+  overflow-wrap: anywhere;
+}
+#data-recipe > strong,
+#data-recipe > h3,
+#data-recipe > .binding-row {
+  width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#data-recipe > button {
+  max-width: 100%;
+  white-space: normal;
+  height: auto;
+  min-height: 28px;
+}
+#data-recipe > .binding-row code {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+#data-recipe p {
+  flex-basis: 100%;
+}
+#studio.needs-review #viewport .pfe-vp-empty {
+  display: none;
+}
+#studio.needs-review:not(:has(#saved-view:not([hidden]))) #pending-review {
+  top: 50%;
+  bottom: auto;
+  flex-wrap: wrap;
+  min-width: 0;
+  width: min(360px, calc(100% - 36px));
+  padding: 18px 16px;
+  gap: 10px;
+  justify-content: center;
+}
+#pending-review > span {
+  max-width: 335px;
+  white-space: normal;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+#studio.needs-review:not(:has(#saved-view:not([hidden]))) #pending-review > span {
+  width: 100%;
+}
+@media (max-width: 900px) {
+  #file-summary {
+    display: none;
+  }
+  #save-group #save-scope {
+    padding: 0 3px;
+  }
+}
+
+.input-match {
+  display: grid;
+  gap: 5px;
+  padding: 8px 10px;
+  overflow-wrap: anywhere;
+  font-size: 11px;
+  line-height: 1.45;
+  border-radius: 6px;
+  background: #eef8f4;
+  color: #1b6956;
+  margin-bottom: 10px;
+}
+.input-match.unlinked {
+  background: #fff5dc;
+  color: #845000;
+}
+.input-match > p {
+  margin: 0 !important;
+  font-size: 11px;
+  line-height: 1.45;
+}
+.input-match .btn {
+  justify-self: start;
+  min-height: 25px;
+  height: auto;
+  font-size: 11px;
+  padding: 3px 8px;
+}
+.input-match-row {
+  display: flex;
+  gap: 6px;
+  align-items: start;
+  max-height: 55px;
+  overflow: auto;
+}
+.input-match-row .glyph {
+  flex: none;
+  margin-top: 2px;
+}
+#data-references,
+#source-references {
+  max-height: 175px;
+  overflow: auto;
+}
+.config-column > .check:has(#keep-edits) {
+  margin-block: 0 10px;
+}
+#code-version {
+  max-width: 159px;
+  width: auto;
+}
+#code-export {
+  flex: none;
+}
+#code-hint {
+  white-space: normal;
+  line-height: 1.45;
+}
+@media (max-width: 600px) {
+  #code-export {
+    padding-inline: 5px;
+  }
+  #code-version {
+    max-width: 112px;
+  }
+}
+
+.project-list {
+  display: grid;
+  gap: 5px;
+  max-height: 175px;
+  overflow: auto;
+  font-size: 12px;
+  margin-top: 10px;
+}
+.project-list > div {
+  background: #f3f6fa;
+  color: #334e72;
+  padding: 5px 9px;
+  border-radius: 4px;
+  overflow-wrap: anywhere;
+}
+.plot-scroll {
+  max-height: 173px;
+}
+.plot-scroll th,
+.plot-scroll td {
+  line-height: 15px;
+  padding: 4px 9px;
+}
+
+.plot-label-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 10px;
+  row-gap: 6px;
+}
+.plot-scroll-tip {
+  float: right;
+  color: #275ec0;
+  font-size: 11px;
+  background: transparent;
+  cursor: pointer;
+  padding: 0;
+}
+.plot-scroll-tip:hover {
+  text-decoration: underline;
+}
+.plot-labels[open] .plot-label {
+  margin-top: 0;
+}
+.plot-field::placeholder {
+  color: #8392a5;
+}
+@media (max-height: 760px) {
+  .plot-settings {
+    gap: 9px;
+  }
+  .plot-dialog .plot-field {
+    height: 30px;
+  }
+  .plot-settings .plot-checks {
+    max-height: 119px;
+  }
+  .plot-settings .plot-label {
+    gap: 4px;
+  }
+  .plot-labels summary {
+    padding-block: 3px;
+  }
+}
+
+#studio.needs-review #saved-view {
+  height: calc(100% - 99px);
+  top: 16px;
+}
+#studio.needs-review:has(#saved-view:not([hidden])) #pending-review {
+  max-width: calc(100% - 18px);
+  width: max-content;
+  min-width: 0;
+  bottom: 10px;
+  transform: translateX(-50%);
+  flex-wrap: wrap;
+  gap: 8px;
+}
+#studio.needs-review:has(#saved-view:not([hidden])) #pending-review > span {
+  max-width: 275px;
+}
+.output-name {
+  overflow-wrap: anywhere;
+  color: #305792;
+  font-size: 12px;
+  margin: 5px 0 11px;
+}
+.plot-dialog .dialog-body,
+.plot-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: #9eb1cc #eff3f9;
+}
+.plot-scroll:focus-visible {
+  outline: 2px solid #4b78c6;
+  outline-offset: 2px;
+}
+@media (min-width: 731px) and (max-height: 740px) {
+  .plot-dialog .dialog-body {
+    max-height: calc(100dvh - 137px);
+    padding-bottom: 4px;
+  }
+  .plot-dialog .plot-file {
+    margin-bottom: 9px;
+    padding: 6px 9px;
+  }
+  .plot-dialog .plot-split {
+    gap: 18px;
+  }
+  .plot-dialog .plot-view {
+    height: clamp(164px, calc(100vh - 459px), 222px);
+  }
+  .plot-dialog .plot-preview {
+    max-height: clamp(162px, calc(100vh - 461px), 220px);
+  }
+  .plot-dialog .plot-settings {
+    gap: 7px;
+  }
+  .plot-dialog .plot-checks {
+    max-height: 95px;
+  }
+  .plot-dialog .plot-checks .check {
+    padding: 4px 6px;
+  }
+  .plot-dialog .plot-labels[open] .plot-label {
+    gap: 3px;
+  }
+  .plot-dialog :is(.plot-field, .plot-source-options .plot-field) {
+    height: 28px;
+    padding: 3px 7px;
+  }
+  .plot-dialog .plot-scroll :is(td, th) {
+    padding: 3px 6px;
+  }
+}
+
+.output-switch.with-data {
+  grid-template-columns: 0.87fr 1.4fr 1.2fr;
+}
+.output-switch.with-data > button {
+  padding-inline: 4px;
+  white-space: nowrap;
+  min-width: 0;
+}
+@media (max-width: 450px) {
+  .output-switch.with-data .glyph {
+    display: none;
+  }
+  .output-switch.with-data > button {
+    font-size: 11px;
+    white-space: normal;
+  }
+}
+
+/* Keep the source and the attached file names visible while reviewing. */
+#studio.needs-review .dock.open:not(.expanded):has([data-pane='source']:not([hidden])) {
+  --height: clamp(285px, 54vh, 600px);
+}
+#studio.needs-review .source-pane .config-column {
+  padding: 9px 14px;
+  scrollbar-width: thin;
+}
+#studio.needs-review .source-pane .config-column .field {
+  margin-bottom: 7px;
+}
+#studio.needs-review .source-pane .config-column .field input {
+  height: 29px;
+}
+#studio.needs-review .source-pane .config-column .field textarea {
+  height: 39px;
+}
+#review-files {
+  max-width: 100%;
+  height: auto;
+  padding: 3px 4px;
+  font-size: 11px;
+  color: #126851;
+}
+#fit-labels {
+  width: calc(100% - 24px);
+  margin: 11px 12px 0;
+  padding: 6px 8px;
+  color: #814504;
+  background: #fff7e6;
+  border-color: #edcc91;
+  font-size: 12px;
+}
+#fit-labels:hover {
+  background: #ffefd3;
+}
+@media (max-height: 620px) {
+  #studio.needs-review .dock.open:not(.expanded):has([data-pane='source']:not([hidden])) {
+    --height: 46vh;
+  }
+  #studio.needs-review:not(:has(#saved-view:not([hidden]))) #pending-review {
+    padding: 8px;
+    gap: 5px;
+    width: min(470px, calc(100% - 14px));
+    max-height: 100%;
+    overflow: auto;
+  }
+}
+
+/* Keep Run in one toolbar position as the source drawer opens and closes. */
+#studio:has(#saved-view[hidden]) .dock.open:not(.expanded) #run-dock {
+  display: none;
+}
+#studio.needs-review #run {
+  background: var(--accent);
+  color: white;
+  border-color: var(--accent);
+}
+#studio.needs-review #run .glyph {
+  color: inherit;
+}
+#review-run.shortcut-hint {
+  background: #f1f5fc;
+  color: #275092;
+  border: 1px solid #d5dfed;
+  font-size: 11.5px;
+  box-shadow: none;
+}
+@media (max-height: 760px) {
+  .pfe-layer-row {
+    height: 27px;
+    min-height: 27px;
+  }
+  .pfe-layer-label {
+    line-height: 25px;
+  }
+  .pi-inspector [data-property='text'] textarea.pi-input {
+    min-height: 38px;
+    height: 42px;
+  }
+}
+#review-run {
+  white-space: nowrap;
+}

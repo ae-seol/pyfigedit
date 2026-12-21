@@ -1,0 +1,109 @@
+{
+  "schema": "pyfigedit-layout/1",
+  "edits": {
+    "gid:response_2": {
+      "cfit": "symmetric"
+    },
+    "new:label-a": {
+      "kind": "note",
+      "panel": "gid:panel_1",
+      "text": "(a)",
+      "x": 0,
+      "y": 0,
+      "dx": -0.073,
+      "dy": -0.055,
+      "size": 10,
+      "weight": "bold",
+      "color": "#151A24",
+      "family": "DejaVu Sans",
+      "style": "normal",
+      "ha": "left",
+      "va": "center",
+      "alpha": 1,
+      "rotation": 0,
+      "zorder": 15,
+      "visible": true
+    },
+    "new:time-a": {
+      "kind": "vline",
+      "panel": "gid:panel_1",
+      "value": 0,
+      "color": "#465366",
+      "alpha": 0.7,
+      "linewidth": 0.65,
+      "linestyle": "--",
+      "zorder": 3,
+      "visible": true
+    },
+    "new:label-b": {
+      "kind": "note",
+      "panel": "gid:panel_2",
+      "text": "(b)",
+      "x": 0,
+      "y": 0,
+      "dx": -0.047,
+      "dy": -0.055,
+      "size": 10,
+      "weight": "bold",
+      "color": "#151A24",
+      "family": "DejaVu Sans",
+      "style": "normal",
+      "ha": "left",
+      "va": "center",
+      "alpha": 1,
+      "rotation": 0,
+      "zorder": 15,
+      "visible": true
+    },
+    "new:time-b": {
+      "kind": "vline",
+      "panel": "gid:panel_2",
+      "value": 0,
+      "color": "#465366",
+      "alpha": 0.7,
+      "linewidth": 0.65,
+      "linestyle": "--",
+      "zorder": 3,
+      "visible": true
+    }
+  },
+  "groups": [],
+  "names": {
+    "gid:response_1": "Signal A",
+    "gid:response_2": "Signal B"
+  },
+  "locked": [],
+  "preset": "",
+  "palette": "",
+  "customColors": [],
+  "anchors": {
+    "gid:panel_1": [
+      "axes",
+      "Condition A",
+      "",
+      "ps",
+      "eV"
+    ],
+    "gid:response_1": [
+      "image",
+      "Image 1",
+      "Condition A",
+      "parent",
+      "gid:panel_1"
+    ],
+    "gid:panel_2": [
+      "axes",
+      "Condition B",
+      "",
+      "ps",
+      ""
+    ],
+    "gid:response_2": [
+      "image",
+      "Image 1",
+      "Condition B",
+      "parent",
+      "gid:panel_2"
+    ]
+  }
+}
