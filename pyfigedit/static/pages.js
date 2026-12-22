@@ -5,9 +5,28 @@ export function createTabs(callbacks) {
   let signature = '';
   const bar = $('file-tabs');
   const namePanel = $('rename-tab');
-  let currentTabs = [],
-    currentKey,
-    start = 0;
+  let currentTabs = [], currentKey;
+  const track = el('div', 'tab-track');
+  function scrollTabs(direction, motion = 'auto') {
+    const tab = track.firstElementChild;
+    if (!tab) return;
+    const step = tab.getBoundingClientRect().width + 3;
+    track.scrollTo({ left: (Math.round(track.scrollLeft / step) + direction) * step, behavior: motion });
+  }
+  const left = button('Scroll tabs left', 'icon-btn tab-step', () => scrollTabs(-1,'smooth'), 'chevron-left', 13);
+  const right = button('Scroll tabs right', 'icon-btn tab-step', () => scrollTabs(1,'smooth'), 'chevron-right', 13);
+  function scrollState() {
+    left.disabled = track.scrollLeft <= 1;
+    right.disabled = track.scrollLeft + track.clientWidth >= track.scrollWidth - 1;
+  }
+  track.addEventListener('scroll', scrollState);
+  bar.addEventListener('wheel', event => {
+    if (event.ctrlKey || track.scrollWidth <= track.clientWidth) return;
+    const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+    event.preventDefault();
+    if (event.deltaMode === 0 && Math.abs(delta) < 32) track.scrollLeft += delta;
+    else scrollTabs(Math.sign(delta) * Math.max(1, Math.round(Math.abs(delta) / 110)));
+  }, {passive:false});
   const overflow = button(
     'All tabs',
     'icon-btn more-tabs',
@@ -28,18 +47,22 @@ export function createTabs(callbacks) {
     if (!currentTabs.length || !bar.clientWidth) return;
     const width = bar.clientWidth;
     const count = currentTabs.length;
-    const active = Math.max(
-      0,
-      currentTabs.findIndex((t) => t.id === currentKey)
-    );
-    const min = width < 300 ? 90 : currentTabs.some((t) => t.name?.length > 10) ? 133 : 112;
+    const min = currentTabs.some(t => (t.name?.length || 0) > 12) ? 172 : 144;
     overflow.hidden = count === 1 || width >= min * count;
-    const capacity = Math.max(1, Math.floor((width - (overflow.hidden ? 0 : 32)) / min));
-    start = Math.max(0, Math.min(active, Math.max(active - capacity + 1, start), count - capacity));
-    for (const [i, item] of bar.querySelectorAll('.file-tab').entries())
-      item.hidden = i < start || i >= start + capacity;
+    left.hidden = right.hidden = overflow.hidden || width < 240;
+    // Use whole slots. The chevrons and All tabs menu always have their own space.
+    const slots = Math.max(1, Math.min(count, Math.floor((track.clientWidth + 3) / min)));
+    track.style.setProperty('--tab-slots', String(slots));
+    track.classList.toggle('overflowing', slots < count);
     bar.classList.toggle('compact-tabs', width < 148 && !overflow.hidden);
     overflow.title = 'All tabs · ' + count;
+    const selected = track.querySelector('[data-current=true]');
+    if (selected) {
+      const item = selected.getBoundingClientRect(), region = track.getBoundingClientRect();
+      if (item.right > region.right + 0.5) track.scrollLeft += item.right - region.right;
+      else if (item.left < region.left - 0.5) track.scrollLeft += item.left - region.left;
+    }
+    scrollState();
   }
   new ResizeObserver(fitTabs).observe(bar);
   function rename() {
@@ -53,14 +76,14 @@ export function createTabs(callbacks) {
     bar.hidden = false;
   });
   return function paint(tabs, active) {
-    const sig = JSON.stringify([active, tabs.map((t) => [t.id, t.name, t.dirty, t.ready])]);
+    const sig = JSON.stringify([active, tabs.map((t) => [t.id, t.name, t.dirty, t.ready, t.windowCount, t.windowNames])]);
     if (sig === signature) return;
     signature = sig;
     const keepFocus = bar.contains(document.activeElement);
     currentTabs = tabs;
     currentKey = active;
     bar.style.setProperty('--tab-count', String(tabs.length));
-    bar.replaceChildren();
+    track.replaceChildren();
     tabs.forEach((tab, i) => {
       const label = tab.name || 'Untitled';
       const item = el('div', 'file-tab');
@@ -69,13 +92,17 @@ export function createTabs(callbacks) {
         label,
         'tab-label',
         () => callbacks.select(tab.id),
-        tab.sheet ? 'panels-top-left' : 'chart-no-axes-combined',
+        tab.windowCount ? 'grid-2x2' : tab.sheet ? 'panels-top-left' : 'chart-no-axes-combined',
         15
       );
       select.setAttribute('role', 'tab');
       select.dataset.id = tab.id;
       select.setAttribute('aria-selected', String(active === tab.id));
       select.title = label + (tab.dirty ? ' · Unsaved changes' : '');
+      if (tab.windowCount) {
+        select.title += ' · ' + tab.windowCount + ' windows\n' + tab.windowNames.join('\n');
+        item.classList.add('window-tab');
+      }
       select.tabIndex = active === tab.id ? 0 : -1;
       select.ondblclick = () => {
         if (active === tab.id) rename();
@@ -108,15 +135,25 @@ export function createTabs(callbacks) {
             !tab.ready || tab.sheet,
           ],
           null,
-          ['x', 'Close tab', () => callbacks.close(tab.id)],
+          tab.windowCount
+            ? ['maximize-2','Ungroup windows',()=>callbacks.single(tab.id)]
+            : ['x', 'Close tab', () => callbacks.close(tab.id)],
+          ['x', 'Close all tabs…', callbacks.closeAll],
         ]);
       };
       item.append(select);
+      if (tab.windowCount) {
+        const badge=el('sup','tab-window-count',String(tab.windowCount));
+        badge.title=select.title;
+        item.append(badge);
+      }
       if (tab.dirty) item.append(el('i', 'tab-changed'));
-      item.append(button('Close ' + label, 'icon-btn tab-close', () => callbacks.close(tab.id), 'x', 13));
-      bar.append(item);
+      item.append(tab.windowCount
+        ? button('Ungroup windows', 'icon-btn tab-close', () => callbacks.single(tab.id), 'maximize-2',13)
+        : button('Close ' + label, 'icon-btn tab-close', () => callbacks.close(tab.id), 'x', 13));
+      track.append(item);
     });
-    bar.append(overflow);
+    if (!bar.contains(track)) bar.replaceChildren(left, track, right, overflow);
     fitTabs();
     if (keepFocus) bar.querySelector('[aria-selected="true"]')?.focus({ preventScroll: true });
   };
@@ -235,6 +272,7 @@ export function fillPanelTray(host, tabs, options) {
   const sources = tabs.filter((t) => !t.sheet);
   if (!sources.length) host.append(el('p', 'note', 'Open a figure or project to place it here.'));
   for (const tab of sources) {
+    const available = tab.ready || tab.lazyPanel;
     const row = el('button', 'panel-source');
     row.type = 'button';
     const thumb = el('span', 'source-thumb');
@@ -246,12 +284,12 @@ export function fillPanelTray(host, tabs, options) {
     } else thumb.append(icon('chart-no-axes-combined', 20));
     const text = el('span', 'source-title', tab.name);
     text.append(
-      el('small', '', !tab.ready ? 'Review source' : options.placed.has(tab.id) ? 'On page' : 'Place figure')
+      el('small', '', !available ? 'Review source' : options.placed.has(tab.id) ? 'On page' : 'Place figure')
     );
-    row.append(thumb, text, icon(tab.ready ? 'plus' : 'chevron-right', 16));
-    row.title = (tab.ready ? 'Place ' : 'Review ') + tab.name;
-    row.onclick = () => (tab.ready ? options.place(tab.id) : options.review(tab.id));
-    row.draggable = !!tab.ready;
+    row.append(thumb, text, icon(available ? 'plus' : 'chevron-right', 16));
+    row.title = (available ? 'Place ' : 'Review ') + tab.name;
+    row.onclick = () => (available ? options.place(tab.id) : options.review(tab.id));
+    row.draggable = !!available;
     row.ondragstart = (e) => e.dataTransfer.setData('application/x-pyfigedit-panel', tab.id);
     host.append(row);
   }

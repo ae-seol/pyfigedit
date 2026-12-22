@@ -155,10 +155,17 @@ def make_figure(database='results.sqlite', gain=1.0):
                     return (not len(face) or _same_color(proxy.get_facecolor(), face[0])) and (not len(edge) or _same_color(proxy.get_edgecolor(), edge[0]))
             return False
 
+        def _legends(owner):
+            """Keep the primary legend at index zero for existing project IDs."""
+            if isinstance(owner, Figure):
+                return [lg for lg in owner.legends if _native(lg)]
+            main = owner.get_legend()
+            return ([main] if main is not None and _native(main) else []) + [child for child in owner.artists if isinstance(child, Legend) and child is not main and _native(child)]
+
         def _legend_sources(fig):
             pairs = []
             for owner in [fig] + _axes(fig):
-                legends = owner.legends if owner is fig else [owner.get_legend()] if owner.get_legend() else []
+                legends = _legends(owner)
                 handles, labels = ([], []) if owner is fig else owner.get_legend_handles_labels()
                 if owner is fig:
                     for ax in _axes(fig):
@@ -261,7 +268,7 @@ def make_figure(database='results.sqlite', gain=1.0):
                 return owner._left_title
             if child == 'righttitle':
                 return owner._right_title
-            groups = {'line': lambda: [x for x in owner.lines if _native(x)], 'scatter': lambda: [x for x in owner.collections if isinstance(x, PathCollection) and _native(x)], 'image': lambda: [x for x in owner.images if _native(x)], 'mesh': lambda: [x for x in owner.collections if isinstance(x, QuadMesh) and _native(x)], 'bar': lambda: [x for x in owner.containers if isinstance(x, BarContainer) and _native(x)], 'patch': lambda: [x for x in owner.patches if not any((x in b.patches for b in owner.containers if isinstance(b, BarContainer))) and _native(x)], 'collection': lambda: [x for x in owner.collections if not isinstance(x, (PathCollection, QuadMesh)) and _native(x)], 'text': lambda: [x for x in owner.texts if _native(x)], 'legend': lambda: list(owner.legends) if isinstance(owner, Figure) else [owner.get_legend()] if owner.get_legend() is not None else []}
+            groups = {'line': lambda: [x for x in owner.lines if _native(x)], 'scatter': lambda: [x for x in owner.collections if isinstance(x, PathCollection) and _native(x)], 'image': lambda: [x for x in owner.images if _native(x)], 'mesh': lambda: [x for x in owner.collections if isinstance(x, QuadMesh) and _native(x)], 'bar': lambda: [x for x in owner.containers if isinstance(x, BarContainer) and _native(x)], 'patch': lambda: [x for x in owner.patches if not any((x in b.patches for b in owner.containers if isinstance(b, BarContainer))) and _native(x)], 'collection': lambda: [x for x in owner.collections if not isinstance(x, (PathCollection, QuadMesh)) and _native(x)], 'text': lambda: [x for x in owner.texts if _native(x)], 'legend': lambda: _legends(owner)}
             for prefix, get_items in groups.items():
                 if child.startswith(prefix) and child[len(prefix):].isdigit():
                     return get_items()[int(child[len(prefix):])]
@@ -374,7 +381,8 @@ def make_figure(database='results.sqlite', gain=1.0):
                 if 'panel' in p:
                     target = _panel(fig, p['panel'])
                     transform = target.transAxes
-                obj = target.text(x, 1 - y, str(p.get('text', 'Text')), transform=transform, ha=p.get('ha', 'left'), va=p.get('va', 'top'), **style)
+                draw_text = target.text2D if getattr(target, 'name', None) == '3d' else target.text
+                obj = draw_text(x, 1 - y, str(p.get('text', 'Text')), transform=transform, ha=p.get('ha', 'left'), va=p.get('va', 'top'), **style)
                 if 'panel' in p:
                     obj.set_in_layout(False)
                 _edit_text(fig, obj, p)
@@ -826,6 +834,10 @@ def make_figure(database='results.sqlite', gain=1.0):
                         value = value[0] if len(value) else 'none'
                     getattr(dest, 'set_' + prop)(value)
             elif isinstance(dest, PathCollection) and isinstance(source, PathCollection):
+                if 'marker' in p:
+                    dest.set_paths(source.get_paths())
+                if 'linewidth' in p:
+                    dest.set_linewidth(source.get_linewidths()[:1])
                 if any((key in p for key in ('color', 'cmap', 'vmin', 'vmax'))):
                     source.update_scalarmappable()
                     colors = source.get_facecolors()

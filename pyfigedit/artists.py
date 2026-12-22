@@ -16,7 +16,7 @@ from urllib.parse import quote, unquote
 
 import numpy as np
 from matplotlib import colors as mcolors
-from matplotlib.collections import Collection, PathCollection, QuadMesh
+from matplotlib.collections import Collection, LineCollection, PathCollection, QuadMesh
 from matplotlib.contour import ContourSet
 from matplotlib.container import BarContainer, ErrorbarContainer
 from matplotlib.text import Annotation, Text
@@ -27,7 +27,7 @@ from matplotlib.ticker import (
     NullLocator,
     StrMethodFormatter,
 )
-from matplotlib.transforms import Bbox
+from matplotlib.transforms import Bbox, IdentityTransform
 
 from . import artist_runtime as rt
 from . import color_scale, insets, range_math, spatial_clip
@@ -256,6 +256,13 @@ _CAMERA = {
 _SPATIAL_LIMITS = {"zmin", "zmax", "zfit", "zmargin", "zscale"}
 _COORDINATE_LIMITS = {dim + key for dim in "xyz" for key in ("min", "max", "fit")}
 _PROPS["axes"].update(_CAMERA | _SPATIAL_LIMITS | {"grid3D", "box3D"})
+_PROPS["axes"].update({"xlinthresh", "ylinthresh", "zlinthresh"})
+_PROPS["new"].update(_PROPS["legend"] | {"legendSource", "entryIndex"})
+_PROPS["new"].update({"arrowStyle", "headSize", "curvature"})
+_PROPS["patch"].update({"vectorLength", "headRatio", "pivot", "normalize"})
+_PROPS["scatter"].update({"marker", "linewidth"})
+_PROPS["patch"].add("errorStyle")
+_PROPS["patch"].update({"surfaceMode", "meshColor", "meshWidth", "meshStyle", "depthSort", "levelDensity"})
 _PROPS["patch"].add("cmap")
 _COLOR_SCALE_PROPS = {"vmin", "vmax", "normMode", "vcenter", "linthresh", "cfit", "cgroup"}
 for _scalar_kind in ("scatter", "image", "colorbar", "patch"):
@@ -265,6 +272,7 @@ for _series_kind in _RASTER_KINDS:
     _PROPS[_series_kind].add("rasterized")
 
 _BOOL = {
+    "normalize",
     "box3D",
     "grid3D",
     "surface",
@@ -285,6 +293,11 @@ _BOOL = {
     "autoText",
 }
 _STR = {
+    "surfaceMode", "meshColor", "meshStyle", "depthSort", "levelDensity",
+    "errorStyle",
+    "arrowStyle",
+    "pivot",
+    "legendSource",
     "projection",
     "zLabel",
     "kind",
@@ -364,7 +377,7 @@ def _records(fig):
             "fig",
             text.get_text() or f"Text {index + 1}",
         )
-    for index, legend in enumerate(fig.legends):
+    for index, legend in enumerate(rt._legends(fig)):
         yield f"fig:legend{index}", "legend", legend, "fig", "Figure legend"
     axes = rt._axes(fig)
     axis_ids = {id(ax): f"ax{index}" for index, ax in enumerate(axes)}
@@ -447,8 +460,9 @@ def _records(fig):
                 aid,
                 text.get_text() or f"Text {index + 1}",
             )
-        if ax.get_legend() is not None:
-            yield f"{aid}:legend0", "legend", ax.get_legend(), aid, "Legend"
+        for index, legend in enumerate(rt._legends(ax)):
+            name = "Legend" if not index else f"Legend {index + 1}"
+            yield f"{aid}:legend{index}", "legend", legend, aid, name
     for index, ax in enumerate(x for x in fig.axes if hasattr(x, "_colorbar")):
         yield f"cb{index}", "colorbar", ax._colorbar, "fig", f"Colorbar {index + 1}"
         axis = rt._colorbar_axis(ax._colorbar)
@@ -656,6 +670,21 @@ def _extent(fig, obj, renderer, points=None, tick_boxes=None):
                     np.max(points[:, 0]) + marker.x1 * scale + edge,
                     np.max(points[:, 1]) + marker.y1 * scale + edge,
                 )
+            if (
+                type(obj) is LineCollection
+                and obj.get_transform() is obj.axes.transData
+                and obj.axes.transData.is_affine
+                and not len(obj.get_transforms())
+                and obj._offsets is None
+                and isinstance(obj.get_offset_transform(), IdentityTransform)
+            ):
+                from .segments import segment_array
+
+                segments = segment_array(obj)
+                if segments is not None and np.isfinite(segments).all():
+                    box = Bbox.null()
+                    box.update_from_data_xy(segments.reshape(-1, 2))
+                    return box.transformed(obj.axes.transData)
             box = obj.get_datalim(obj.axes.transData)
             return box.transformed(obj.axes.transData)
         if isinstance(obj, Annotation):
@@ -728,6 +757,22 @@ def _tick_props(obj):
     else:
         result["labels"] = "\n".join(text.get_text() for text in obj.get_ticklabels())
     return result
+
+
+def _scatter_marker(obj):
+    from matplotlib.markers import MarkerStyle
+
+    paths = obj.get_paths()
+    if len(paths) != 1:
+        return "Custom"
+    path = paths[0]
+    for name in ("o", "s", "^", "v", "<", ">", "D", "d", "+", "x", "*", ".", "p", "h", "|", "_"):
+        marker = MarkerStyle(name)
+        glyph = marker.get_path().transformed(marker.get_transform())
+        if (glyph.vertices.shape == path.vertices.shape and np.array_equal(glyph.codes, path.codes)
+                and np.allclose(glyph.vertices, path.vertices, atol=1e-10, rtol=0)):
+            return name
+    return "Custom"
 
 
 def _patch_props(obj):
@@ -910,6 +955,8 @@ def _props(fig, kind, obj):
         if kind == "scatter":
             p.update(
                 label=obj.get_label(),
+                marker=_scatter_marker(obj),
+                linewidth=_scalar(obj.get_linewidths()),
                 size=_scalar(obj.get_sizes()),
                 edgecolor=_array_color(obj.get_edgecolors()),
             )
@@ -928,6 +975,26 @@ def _props(fig, kind, obj):
         return p
     if kind == "patch":
         p = _patch_props(obj)
+        if type(obj).__name__ == "Poly3DCollection":
+            order = getattr(getattr(obj, "_zsortfunc", None), "__name__", "average")
+            p.update(
+                surfaceMode="source",
+                meshColor=p["edgecolor"] if p["edgecolor"] not in (None, "none") else "#354d65",
+                meshWidth=p["linewidth"] or 0.5,
+                meshStyle=p["linestyle"] if p["linestyle"] in ("-", "--", "-.", ":") else "-",
+                depthSort={"amin": "min", "amax": "max"}.get(order, order),
+            )
+            p.update(getattr(obj, "_pfe_surface_style", {}))
+        if hasattr(obj, "_pfe_level_grid"):
+            p["levelDensity"] = getattr(obj, "_pfe_level_density", "1")
+        if hasattr(obj, "_pfe_vectors"):
+            spec = obj._pfe_vectors[2]
+            p.update(
+                vectorLength=spec["length"],
+                headRatio=spec["arrow_length_ratio"],
+                pivot=spec["pivot"],
+                normalize=spec["normalize"],
+            )
         if isinstance(obj, Collection) and obj.get_array() is not None:
             p.pop("facecolor", None)
             p.pop("edgecolor", None)
@@ -1012,6 +1079,9 @@ def _props(fig, kind, obj):
         elif kind in ("vspan", "hspan"):
             p.update({k: v for k, v in _patch_props(obj).items() if k not in ("label", "hatch")})
         elif kind == "pointlabel":
+            p.setdefault("arrowStyle", "->")
+            p.setdefault("headSize", 12)
+            p.setdefault("curvature", 0)
             p.update(
                 _text_props(obj), zorder=float(obj.get_zorder()), arrow=obj.arrow_patch is not None
             )
@@ -1058,6 +1128,10 @@ def _props(fig, kind, obj):
         return {k: v for k, v in obj._pfe_new_props.items() if k != "kind"}
     if kind in ("note", "arrow", "segment", "rect", "ellipse"):
         p = dict(obj._pfe_new_props)
+        if kind == "arrow":
+            p.setdefault("arrowStyle", "->")
+            p.setdefault("headSize", 12)
+            p.setdefault("curvature", 0)
         p.pop("kind", None)
         if kind == "note":
             text = _text_props(obj)
@@ -1267,14 +1341,15 @@ def _output_hints(kind, obj, node):
     node["vectorElements"] = int(count)
 
 
-def describe(fig):
+def describe(fig, *, records=None, only=None):
     """Return JSON-ready scene nodes after a full-figure Agg draw."""
     if not hasattr(fig.canvas, "get_renderer"):
         from matplotlib.backends.backend_agg import FigureCanvasAgg
 
         FigureCanvasAgg(fig)
     renderer = fig.canvas.get_renderer()
-    records = _index_records(fig)
+    if records is None:
+        records = _index_records(fig)
     object_ids = {id(obj): key for key, _, obj, _, _ in records}
     errors = _error_parts(fig)
     color_cache = {}
@@ -1291,6 +1366,10 @@ def describe(fig):
                 shared.append(canonical)
     nodes = []
     for key, kind, obj, parent, name in records:
+        # Keep cross-panel references and shared normalizations above, even
+        # when only the hit geometry of one moved panel needs refreshing.
+        if only is not None and key not in only:
+            continue
         target = obj.ax if kind == "colorbar" else obj
         scatter_points = _scatter_points(obj) if kind == "scatter" else None
         tick_boxes = [] if kind == "ticks" else None
@@ -1311,12 +1390,33 @@ def describe(fig):
             "resize": False,
         }
         _output_hints(kind, obj, node)
+        if kind == "legend" and key.startswith("new:") and obj.texts:
+            node["name"] = obj.texts[0].get_text()
+        if kind == "legend" and not key.startswith("new:") and obj.get_visible():
+            rows = [row for col in obj._legend_handle_box.get_children() for row in col.get_children()]
+            if len(rows) == len(obj.texts) and len(rows) > 1:
+                owner = obj.axes if obj.axes is not None else fig
+                transform = owner.transAxes if owner is not fig else fig.transFigure
+                parts = []
+                for index, (row, label) in enumerate(zip(rows, obj.texts)):
+                    rect = row.get_window_extent(renderer).transformed(transform.inverted())
+                    parts.append({"entryIndex": index, "panelName": label.get_text(),
+                                  "x": float(rect.x0), "y": float(1 - rect.y1)})
+                node["legendParts"] = parts
+                title = obj.get_title()
+                if title.get_visible() and title.get_text():
+                    tx, ty, _, _ = _box(fig, title.get_window_extent(renderer))
+                    node["legendTitle"] = {"x": tx, "y": ty, "text": title.get_text(),
+                                           "color": _color(title.get_color()), "size": title.get_fontsize(),
+                                           "family": ", ".join(title.get_fontfamily()), "weight": title.get_weight()}
         if kind in ("line", "bar", "patch", "scatter") and str(props.get("label", "")).startswith(
             "_"
         ):
             props["label"] = ""
         if id(obj) in errors:
             node["name"], node["typeName"], node["errorSeries"], props["label"] = errors[id(obj)]
+            if node["typeName"] in ("Error bars", "Measurements"):
+                props["errorStyle"] = getattr(obj, "_pfe_error_style", "source")
         elif kind == "line" and obj.axes.name == "rectilinear":
             for dim in ("x", "y"):
                 if obj.get_transform() is not getattr(obj.axes, "get_" + dim + "axis_transform")():
@@ -1333,6 +1433,8 @@ def describe(fig):
         elif kind == "patch" and getattr(getattr(obj, "axes", None), "name", None) == "3d":
             if isinstance(obj, ContourSet):
                 node["typeName"] = "3D contours"
+            elif type(obj).__name__ == "Line3DCollection":
+                node["typeName"] = "3D vector field" if hasattr(obj, "_pfe_vectors") else "3D segments"
             elif type(obj).__name__ == "Poly3DCollection":
                 node["typeName"] = "3D surface"
                 if str(name).startswith("Fill "):
@@ -1522,6 +1624,8 @@ def _validate(p, kind):
             raise ValueError(f"{key} must be between zero and two")
         if key == "length" and value <= 0 and kind == "new":
             raise ValueError("Scale bar length must be positive")
+        if key in ("xlinthresh", "ylinthresh", "zlinthresh") and value <= 0:
+            raise ValueError("Use a positive SymLog threshold.")
         if key == "zscale" and value not in ("linear", "log", "symlog"):
             raise ValueError("Use linear, log or symlog for the Z scale.")
         if key == "orientation" and value not in ("x", "y"):
@@ -1540,6 +1644,26 @@ def _validate(p, kind):
             raise ValueError("Marker spacing must be a positive whole number.")
         if key == "zAspect" and not 0.05 <= value <= 5:
             raise ValueError("Z aspect must be between 0.05 and 5.")
+        if key == "pivot" and value not in ("tail", "middle", "tip"):
+            raise ValueError("Choose tail, middle or tip.")
+        if key == "errorStyle" and value not in ("bars", "caps", "dots", "triangles", "band", "hidden"):
+            raise ValueError("Choose an uncertainty style.")
+        if key == "surfaceMode" and value not in ("source","solid","mesh","both"):
+            raise ValueError("Choose a surface display mode.")
+        if key == "depthSort" and value not in ("average","min","max"):
+            raise ValueError("Choose a depth sorting method.")
+        if key == "levelDensity" and value not in ("1","2","4"):
+            raise ValueError("Choose one, two or four contour intervals.")
+        if key == "meshWidth" and not 0 <= value <= 200:
+            raise ValueError("Choose a mesh width between zero and 200 points.")
+        if key == "arrowStyle" and value not in ("->", "<-", "<->", "-|>", "<|-", "<|-|>", "-"):
+            raise ValueError("Choose an arrowhead style.")
+        if key == "headRatio" and not 0 <= value <= 1:
+            raise ValueError("Choose an arrowhead ratio from 0 to 1.")
+        if key in ("vectorLength", "headSize") and not 0 < value <= 1e6:
+            raise ValueError("Choose a positive arrow length or size.")
+        if key == "curvature" and abs(value) > 2:
+            raise ValueError("Choose a curvature from -2 to 2.")
         if key in {"text", "labels", "title", "label", "zLabel"}:
             value = math_label(value)
         if key in {"family", "titlefamily", "tickfamily"} and not any(
@@ -1948,7 +2072,7 @@ def _selector(key):
             helpers | {"_native"},
         )
     if child == "legend":
-        return (f"{owner}.legends[{index}]" if root == "fig" else f"{owner}.get_legend()"), helpers
+        return f"_legends({owner})[{index}]", helpers | {"_legends"}
     return f"_resolve(fig, {key!r})", {"_resolve"}
 
 

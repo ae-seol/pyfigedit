@@ -20,11 +20,11 @@ from mpl_toolkits.mplot3d.art3d import (
     Poly3DCollection,
 )
 
+from .spatial_clip import _box_positions as _positions
 from .spatial_clip import (
-    _box_positions as _positions,
     _clip_contour_path,
-    _clip_line_path,
     _clip_faces_box,
+    _clip_line_path,
 )
 
 # Divide the budget among visible artists. Large regular surfaces get a
@@ -33,6 +33,134 @@ MAX_VERTICES = 112_000
 MAX_POINTS = 32_000
 MAX_ARTISTS = 128
 CAMERA_KEYS = {"elevation", "azimuth", "roll", "projection", "zAspect"}
+
+
+def pick(fig, panel, point, scale):
+    """Hit-test the full projected artists from the last committed Agg frame."""
+    from matplotlib.backend_bases import MouseEvent
+    from matplotlib.collections import PathCollection
+
+    from .artists import _index_records
+
+    if (
+        not isinstance(panel, str)
+        or not all(
+            isinstance(pair, list)
+            and len(pair) == 2
+            and all(type(v) in (float, int) and math.isfinite(v) for v in pair)
+            for pair in (point, scale)
+        )
+        or not (0 < min(scale) <= max(scale) <= 1e6)
+    ):
+        raise ValueError("Choose a point on the current 3D axes.")
+    ratio = np.array(scale) / fig.bbox.size
+    pixel = np.array([point[0], 1 - point[1]]) * fig.bbox.size
+
+    def distance(xy, dots=False):
+        xy = (np.asarray(xy) - pixel) * ratio
+        if not xy.size:
+            return math.inf
+        if dots or len(xy) == 1:
+            delta = xy.reshape(-1, 2)
+        else:
+            if xy.ndim == 3:
+                a, b = xy[:, 0], xy[:, 1]
+            else:
+                a, b = xy[:-1], xy[1:]
+            d = b - a
+            norm = np.einsum("ij,ij->i", d, d)
+            t = np.clip(-np.einsum("ij,ij->i", a, d) / np.maximum(norm, 1e-30), 0, 1)
+            delta = a + t[:, None] * d
+        return np.min(np.hypot(*delta.T), where=np.isfinite(delta).all(axis=1), initial=np.inf)
+
+    found = []
+    records = _index_records(fig)
+    target = next((o for k, t, o, _, _ in records if k == panel and t in ("axes", "inset")), None)
+    if target is None:
+        return {"ids": []}
+    if target.name != "3d":
+        # Inset artists are private copies. Resolve a clicked marker back to
+        # its editable source, even if several nested zooms have been used.
+        source = target
+        while hasattr(source, "_pfe_inset_parent"):
+            source = source._pfe_inset_parent
+        original = [
+            c
+            for c in source.collections
+            if isinstance(c, PathCollection) and not hasattr(c, "_pfe_overlay_owner")
+        ]
+        copies = [
+            c
+            for c in target.collections
+            if isinstance(c, PathCollection)
+            and (target is source and c in original or getattr(c, "_pfe_inset_data", False))
+        ]
+        keys = {id(o): k for k, t, o, _, _ in records if t == "scatter"}
+        for src, obj in zip(original, copies):
+            if id(src) not in keys or not obj.get_visible() or np.all(obj.get_alpha() == 0):
+                continue
+            points = obj.get_offset_transform().transform(obj.get_offsets())
+            xy = np.ma.asarray(points, dtype=float).filled(np.nan)
+            if obj.get_clip_on():
+                x0, y0, x1, y1 = target.bbox.extents
+                xy = xy[(xy[:, 0] >= x0) & (xy[:, 0] <= x1) & (xy[:, 1] >= y0) & (xy[:, 1] <= y1)]
+            dist = distance(xy, True)
+            radius = 5 + 0.5 * np.sqrt(np.max(obj.get_sizes(), initial=0)) * fig.dpi / 72 * ratio[0]
+            if dist <= radius:
+                found.append((float(dist), -float(obj.get_zorder()), keys[id(src)]))
+        return {"ids": [row[-1] for row in sorted(found)]}
+    for key, kind, obj, parent, _ in records:
+        if parent != panel or kind not in ("line", "scatter", "patch"):
+            continue
+        if (
+            getattr(obj.axes, "name", "") != "3d"
+            or not obj.get_visible()
+            or np.all(obj.get_alpha() == 0)
+        ):
+            continue
+        if obj.get_clip_on() and not obj.axes.bbox.contains(*pixel):
+            continue
+        transform = obj.get_transform()
+        radius = 6.0
+        priority = 0
+        if isinstance(obj, Line3D):
+            xy = transform.transform(obj.get_path().vertices)
+            dist = distance(xy, obj.get_linestyle() in ("", "None", "none", " "))
+            radius += 0.5 * obj.get_linewidth() * fig.dpi / 72 * ratio[0]
+        elif isinstance(obj, Path3DCollection):
+            xy = obj.get_offset_transform().transform(obj.get_offsets())
+            dist = distance(xy, True)
+            radius += 0.5 * np.sqrt(np.max(obj.get_sizes(), initial=0)) * fig.dpi / 72 * ratio[0]
+        elif isinstance(obj, Line3DCollection):
+            parts = [p.vertices for p in obj.get_paths() if len(p.vertices)]
+            if parts and all(len(v) == 2 for v in parts):
+                xy = transform.transform(np.asarray(parts).reshape(-1, 2))
+                dist = distance(xy.reshape(-1, 2, 2))
+            else:
+                dist = min((distance(transform.transform(p)) for p in parts), default=math.inf)
+        elif isinstance(obj, ContourSet) and not obj.filled:
+            distances = []
+            for contour in [obj, getattr(obj, "_pfe_extra_contours", None)]:
+                if contour is None:
+                    continue
+                for path in contour.get_paths():
+                    xy = transform.transform(path.vertices)
+                    runs = (
+                        np.split(xy, np.flatnonzero(path.codes == Path.MOVETO)[1:])
+                        if path.codes is not None
+                        else [xy]
+                    )
+                    distances.extend(distance(run) for run in runs if len(run))
+            dist = min(distances, default=math.inf)
+        elif isinstance(obj, (Poly3DCollection, ContourSet)):
+            if not obj.contains(MouseEvent("button_press_event", fig.canvas, *pixel))[0]:
+                continue
+            priority, dist = 1, 0
+        else:
+            continue
+        if dist <= radius:
+            found.append((priority, float(dist), -float(obj.get_zorder()), key))
+    return {"ids": [row[-1] for row in sorted(found)]}
 
 
 def mesh_edits(edits):
@@ -83,13 +211,14 @@ def _axis_info(view, fig):
     }
 
 
-def _backdrop(view, fig):
+def _backdrop(view, fig, screen=None):
     """Render the stationary elements once, leaving the target XYZ data out.
 
     This uses a private Agg buffer. It never hides or draws into the cached
     canvas, so screenshots, undo and linked previews keep their accepted image.
     """
     import io
+
     from matplotlib.backends.backend_agg import RendererAgg
     from PIL import Image
 
@@ -108,7 +237,10 @@ def _backdrop(view, fig):
     for item in sorted(fig.get_children(), key=lambda o: o.get_zorder()):
         if item is view or item is fig.patch or not item.get_visible():
             continue
-        item.draw(renderer)
+        if screen is None:
+            item.draw(renderer)
+        else:
+            screen.draw_static(item, renderer)
     for item in (view.title, view._left_title, view._right_title, view.get_legend(), *view.texts):
         if item is not None and item.get_visible() and not hasattr(item, "get_position_3d"):
             item.draw(renderer)
@@ -248,7 +380,16 @@ def _sample_artist(obj, ax, budget):
             return
         faces, indices = data
         colors = _colors(obj._facecolor3d, obj.get_alpha())
-        if not len(colors):
+        mode = getattr(obj, "_pfe_surface_style", {}).get("surfaceMode")
+        if mode in ("mesh","both"):
+            edges = _colors(obj.get_edgecolors(), obj.get_alpha())
+            if len(edges):
+                sample = faces[::max(1,math.ceil(len(faces)*4/budget))]
+                strip = _positions(sample[:, [0,1,2,0]], ax).reshape(-1,3)
+                flags = np.zeros(len(strip),dtype=bool)
+                flags[::4] = True
+                yield _packet("path",strip,edges[0],starts=_encode(flags,"u1"),width=float(obj.get_linewidths()[0]))
+        if mode == "mesh" or not len(colors):
             return
         xyz = _positions(faces, ax).reshape(-1, 3, 3)
         if getattr(obj, "_axlim_clip", False) and (np.abs(xyz) > 0.5).any():
@@ -334,13 +475,13 @@ def _sample_artist(obj, ax, budget):
             )
 
 
-def orbit_data(fig, ax):
+def orbit_data(fig, ax, screen=None):
     view = getattr(ax, "_pfe_surface_axes", ax)
     if view.name != "3d" or not view.get_visible():
         raise ValueError("Select a visible 3D view.")
     meta = _axis_info(view, fig)
     try:
-        meta.update(_backdrop(view, fig))
+        meta.update(_backdrop(view, fig, screen))
     except (ValueError, RuntimeError, TypeError, AttributeError):
         # Custom artists can require the original renderer. Keep the interactive
         # geometry and use the figure face color for this transient view.

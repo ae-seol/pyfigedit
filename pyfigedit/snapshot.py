@@ -68,9 +68,50 @@ def _restore_transform(node, state):
     node.__setstate__(state)
 
 
-def figure_snapshot(data, calibrated=False):
+class _PackedSegments:
+    """Replace thousands of identical Path constructors with one array in transit."""
+
+    def __init__(self, block, template, lazy):
+        self.args = block, template
+        self.lazy = lazy
+
+    def __reduce__(self):
+        from .segments import SegmentPaths, expand_segments
+
+        return (SegmentPaths if self.lazy else expand_segments), self.args
+
+
+def _reduce_lines(obj, lazy):
+    from .segments import SegmentPaths, segment_array
+
+    spec = obj.__reduce_ex__(HIGHEST_PROTOCOL)
+    block = segment_array(obj)
+    if block is None or len(spec) != 5 or not isinstance(spec[2], dict):
+        return spec
+    paths = obj.get_paths()
+    if isinstance(paths, SegmentPaths) and paths.block is not None:
+        state = {**spec[2], "_paths": _PackedSegments(block, paths.template, lazy)}
+        return (*spec[:2], state, *spec[3:])
+    template = paths[0]
+    if template.readonly or any(
+        p.readonly
+        or not p.vertices.flags.writeable
+        or p.should_simplify != template.should_simplify
+        or p.simplify_threshold != template.simplify_threshold
+        or p._interpolation_steps != template._interpolation_steps
+        or len(vars(p)) != 6
+        for p in paths
+    ):
+        return spec
+    state = {**spec[2], "_paths": _PackedSegments(block, template, lazy)}
+    return (*spec[:2], state, *spec[3:])
+
+
+def figure_snapshot(data, calibrated=False, *, lazy_segments=False, detached=False):
     """Use a private dispatch table, never process-wide copyreg hooks."""
     from matplotlib.category import UnitData
+    from matplotlib.collections import LineCollection
+    from matplotlib.figure import Figure
     from matplotlib.transforms import TransformNode
 
     base = Pickler
@@ -85,6 +126,14 @@ def figure_snapshot(data, calibrated=False):
         dispatch_table = {**table, UnitData: _reduce_unit_data}
 
         def reducer_override(self, obj):
+            if detached and type(obj) is Figure:
+                # Never register a temporary in-process conversion with pyplot.
+                spec = obj.__reduce_ex__(HIGHEST_PROTOCOL)
+                state = dict(spec[2])
+                state.pop("_restore_to_pylab", None)
+                return (*spec[:2], state, *spec[3:])
+            if type(obj) is LineCollection:
+                return _reduce_lines(obj, lazy_segments)
             if (
                 isinstance(obj, TransformNode)
                 and type(obj).__setstate__ is TransformNode.__setstate__

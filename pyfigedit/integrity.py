@@ -135,15 +135,21 @@ def coordinates(fig):
     from matplotlib.patches import Ellipse, PathPatch, Polygon, Rectangle, StepPatch
 
     from .artists import _index_records
+    from .segments import SegmentPaths, hash_segments, segment_array
 
     values = {}
     for key, kind, obj, _, _ in _index_records(fig):
         if key.startswith("new:"):
             continue
-        xyz = None
+        xyz = segments = None
         if getattr(getattr(obj, "axes", None), "name", None) == "3d":
             faces = getattr(obj, "_faces", None)
-            if isinstance(faces, np.ndarray) and not np.any(
+            if hasattr(obj, "_pfe_vectors"):
+                # Arrowheads and normalized lengths are display settings. Bind
+                # the location, direction, magnitude and optional scalar data.
+                origins, vectors, _ = obj._pfe_vectors
+                xyz = (origins, vectors, obj.get_array())
+            elif isinstance(faces, np.ndarray) and not np.any(
                 getattr(obj, "_invalid_vertices", False)
             ):
                 # Hash the full (faces, corners, xyz) shape and buffer once.
@@ -178,22 +184,51 @@ def coordinates(fig):
         elif isinstance(obj, PathCollection):
             arrays = [obj.get_offsets(), obj.get_array()]
         elif isinstance(obj, (LineCollection, PolyCollection)):
-            arrays = [obj.get_array(), *(path.vertices for path in obj.get_paths())]
+            paths = obj.get_paths()
+            if (
+                isinstance(paths, SegmentPaths)
+                and paths.block is not None
+                and obj.get_array() is None
+            ):
+                values[key] = paths.fingerprint
+                continue
+            segments = segment_array(obj)
+            arrays = [obj.get_array()]
+            if segments is None:
+                arrays.extend(path.vertices for path in obj.get_paths())
         else:
             continue
         digest = hashlib.sha256()
         for array in arrays:
             if array is None:
                 continue
-            a = np.ascontiguousarray(np.ma.getdata(array))
+            plain = type(array) is np.ndarray
+            a = np.ascontiguousarray(array if plain else np.ma.getdata(array))
             if a.dtype.hasobject:
                 raise ValueError(f"Cannot verify object-dtype coordinates on {key}.")
             digest.update(repr((a.dtype.str, a.shape)).encode("ascii"))
-            digest.update(a.tobytes())
-            if np.ma.is_masked(array):
+            digest.update(a.view(np.uint8))
+            if not plain and np.ma.is_masked(array):
                 digest.update(np.ma.getmaskarray(array).tobytes())
+        if segments is not None:
+            hash_segments(digest, segments)
         values[key] = digest.hexdigest()
     return values
+
+
+def native_views(fig):
+    """Record actual 3D cameras separately from the display-independent data digest."""
+    return [
+        {
+            "panel": str(ax.get_gid() or ""),
+            "angles": [float(ax.azim), float(ax.elev), float(ax.roll)],
+            "projection": "ortho" if np.isinf(ax._focal_length) else "persp",
+            "focal": None if np.isinf(ax._focal_length) else float(ax._focal_length),
+            "vertical": int(getattr(ax, "_vertical_axis", 2)),
+        }
+        for ax in fig.axes
+        if ax.name == "3d" and not hasattr(ax, "_pfe_overlay_owner")
+    ]
 
 
 def verify_coordinates(fig, baseline):

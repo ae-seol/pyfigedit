@@ -22,6 +22,18 @@ MAX_BOOK = MAX_BYTES + MAX_TEXT + 1024**2
 TAB_ID = re.compile(r"[a-z0-9_-]{1,64}")
 
 
+class BookRecords(dict):
+    """Per-tab archives plus optional declarative split relationships."""
+
+    def __init__(self):
+        super().__init__()
+        self.splits = {}
+
+
+def _source_signature(doc):
+    return hashlib.sha256(doc["source"].encode("utf8")).hexdigest()
+
+
 def references(edits):
     return list(dict.fromkeys(p["sourceTab"] for p in edits.values() if p.get("kind") == "panel"))
 
@@ -66,7 +78,7 @@ def unpack_book(raw):
         }
         if set(entries) - allowed:
             raise ValueError("Unexpected file in project.")
-        result = {}
+        result = BookRecords()
         total = 0
         for key in tabs:
             part = z.read(f"tabs/{key}.zip")
@@ -89,6 +101,44 @@ def unpack_book(raw):
                 for ref in references(edits):
                     if not doc.get("sheet") or ref not in result or result[ref][0].get("sheet"):
                         raise ValueError("Invalid panel source.")
+        layouts = book.get("axisSplits", {})
+        if not isinstance(layouts, dict) or len(layouts) > MAX_TABS:
+            raise ValueError("Invalid split layouts.")
+        claimed = set()
+        for page, split in layouts.items():
+            if (
+                not isinstance(split, dict)
+                or page not in result
+                or not result[page][0].get("sheet")
+            ):
+                raise ValueError("Invalid split page.")
+            origin, sources = split.get("origin"), split.get("sources")
+            if (
+                not isinstance(origin, str)
+                or not isinstance(sources, list)
+                or not sources
+                or not all(
+                    isinstance(k, str) and k in result and not result[k][0].get("sheet")
+                    for k in [origin, *sources]
+                )
+                or len({origin, *sources}) != len(sources) + 1
+                or claimed.intersection([origin, *sources])
+                or not isinstance(split.get("pieces"), list)
+                or len(sources) != len(split["pieces"])
+                or not all(
+                    isinstance(row, dict)
+                    and all(
+                        isinstance(row.get(k), dict)
+                        for k in ("aliases", "layout", "boxes", "labels")
+                    )
+                    and isinstance(row.get("bounds"), list)
+                    and len(row["bounds"]) == 4
+                    for row in split["pieces"]
+                )
+            ):
+                raise ValueError("Invalid split sources.")
+            claimed.update([origin, *sources])
+            result.splits[page] = split
         return book["active"], result
 
 
@@ -160,6 +210,8 @@ class Documents:
         self.root = root
         self.primary = root
         self.tabs = {}
+        self.splits = {}
+        self.folded = {}
         self.saved_views = {}
         self._thumbs = {}
         self._pair_views = {}
@@ -208,14 +260,23 @@ class Documents:
 
     def info(self):
         with self.lock:
+            by_page = {
+                page: {"splitOrigin": plan["origin"], "splitSources": plan["sources"]}
+                for page, plan in self.splits.items()
+                if page in self.tabs
+            }
+            restored = {self.splits[key]["origin"]: key for key in self.folded}
             return [
                 {
                     "id": k,
                     "name": s.info["name"],
                     "ready": bool(s.active),
+                    "lazyPanel": bool(s.split_check and s.auto),
                     "sheet": bool(s.info.get("sheet")),
                     "transfer": getattr(s, "transfer_example", False),
                     "thumb": self.thumbnail(k, s),
+                    **by_page.get(k, {}),
+                    **({"redoSplit": restored[k]} if k in restored else {}),
                 }
                 for k, s in self.tabs.items()
             ]
@@ -251,7 +312,199 @@ class Documents:
             self._register(key, studio)
             return self.state(key)
 
-    def _import(self, active, records, root=None):
+    def split_axes(self, studio, session, plan):
+        """Register generated pairs only after every selected axis has been captured."""
+        groups = plan.get("groups") if isinstance(plan, dict) else None
+        if not isinstance(groups, list) or not groups:
+            raise ValueError("Choose at least one axes group.")
+        if len(self.tabs) + len(groups) + 1 > MAX_TABS:
+            raise ValueError(
+                f"Choose up to {max(0, MAX_TABS - len(self.tabs) - 1)} groups or close some tabs."
+            )
+
+        def keys(value):
+            return isinstance(value, list) and all(isinstance(k, str) for k in value)
+
+        if (
+            not keys(plan.get("pageTexts", []))
+            or not keys(plan.get("detached", []))
+            or not all(
+                isinstance(g, dict)
+                and keys(g.get("ids"))
+                and keys(g.get("layers", []))
+                and (g["ids"] or g.get("layers"))
+                and keys(g.get("texts", []))
+                and keys(g.get("scales", []))
+                and isinstance(g.get("name", ""), str)
+                for g in groups
+            )
+        ):
+            raise ValueError("Invalid axes grouping.")
+        ids = [k for group in groups for k in group["ids"]]
+        if len(set(ids)) != len(ids):
+            raise ValueError("Each axis can belong to one output.")
+        layers = [key for g in groups for key in g.get("layers", [])]
+        if len(layers) != len(set(layers)):
+            raise ValueError("Each object can belong to one tab.")
+        plan = {
+            "routeBars": plan.get("routeBars") is True,
+            "detached": plan.get("detached", []),
+            "linked": plan.get("linked") is True,
+            "groups": [
+                {
+                    "ids": g["ids"],
+                    "name": g.get("name", ""),
+                    "texts": g.get("texts", []),
+                    "scales": g.get("scales", []),
+                    "layers": g.get("layers", []),
+                }
+                for g in groups
+            ],
+            "pageTexts": plan.get("pageTexts", []),
+        }
+        with studio._lock:
+            active = studio._check(session)
+            if active.document.get("sheet"):
+                raise ValueError("Select a source figure first.")
+            if not layers and sum(
+                n["kind"] == "axes" and n["parent"] == "fig" for n in active.result["scene"]["nodes"]
+            ) < 2:
+                raise ValueError("Split requires two or more main axes.")
+            if any(
+                k in self.tabs and studio.tab_id in [s["origin"], *s["sources"]]
+                for k, s in self.splits.items()
+            ):
+                raise ValueError("This figure is already split. Merge it first.")
+            raw = active.worker.call(
+                "split_axes",
+                plan=plan,
+                doc={k: active.document[k] for k in ("groups", "names", "locked", "edits")},
+            )
+        records = {}
+        checks = {}
+        with ZipFile(io.BytesIO(raw)) as z:
+            data = json.loads(z.read("info.json"))
+            for i, row in enumerate(data["groups"]):
+                key = f"axis_{i}"
+                doc, files, meta = result_input(z.read(f"{i}.zip"))
+                doc.update(row["layout"], name=row["name"])
+                image = None
+                if f"{i}.png" in z.namelist():
+                    image = "data:image/png;base64," + base64.b64encode(z.read(f"{i}.png")).decode(
+                        "ascii"
+                    )
+                records[key] = doc, files, meta, image
+                checks[key] = {"digest": row["digest"], "native3D": row["native3D"]}
+                if plan["linked"]:
+                    x, y, w, h = row["bounds"]
+                    size = data["page"]["fig"]
+                    data["page"][f"new:split-panel-{i}"] = {
+                        "kind": "panel",
+                        "sourceTab": key,
+                        "panelName": row["name"],
+                        "ratio": w * size["width"] / (h * size["height"]),
+                        "x": x,
+                        "y": y,
+                        "w": w,
+                        "h": h,
+                        "visible": True,
+                        "zorder": (1 if plan["groups"][i]["ids"] else 2) + i * 0.01,
+                    }
+        records["page"] = (
+            project({"sheet": True, "name": "Axes layout", "edits": data["page"]}),
+            {},
+            {},
+            None,
+        )
+        with self.lock:
+            before = set(self.tabs)
+            page = self._import("page", records, split_checks=checks)
+            # A new split replaces this figure's redo branch, including any
+            # disposable workers and previews retained for instant restore.
+            retired = []
+            for key in list(self.folded):
+                if self.splits[key]["origin"] == studio.tab_id:
+                    self.splits.pop(key)
+                    for tab, old in self.folded.pop(key).items():
+                        retired.append(tab)
+                        self.saved_views.pop(tab, None)
+                        self._thumbs.pop(tab, None)
+                        old.close()
+            sources = [key for key in self.tabs if key not in before and key != page]
+            self.splits[page] = {
+                "origin": studio.tab_id,
+                "sources": sources,
+                "pieces": data["groups"],
+                "linked": plan["linked"],
+                "pageEdits": data["page"],
+                "labels": data["labels"],
+                "sourceHashes": [
+                    _source_signature(self.tabs[k].info) for k in [studio.tab_id, *sources]
+                ],
+                "labelOffsets": {
+                    k: [p.get("dx", 0), p.get("dy", 0)]
+                    for k, p in active.document["edits"].items()
+                    if "dx" in p or "dy" in p
+                },
+            }
+            state = self.state(page)
+            state["retiredTabs"] = retired
+            state["sourceTabs"] = sources
+            return state
+
+    def split_action(self, page, action):
+        """Close or restore only the views created by one split. Never run tab code here."""
+        from .split_axes import merge_layout
+
+        with self.lock:
+            if not isinstance(page, str) or page not in self.splits:
+                raise ValueError("The split is no longer available.")
+            plan = self.splits[page]
+            origin, sources = plan["origin"], plan["sources"]
+            items = [*sources, page]
+            if action == "redo":
+                if page not in self.folded or origin not in self.tabs:
+                    raise ValueError("There is no split to restore.")
+                if len(self.tabs) + len(items) > MAX_TABS:
+                    raise ValueError("Close some tabs before restoring this layout.")
+                self.tabs.update(self.folded.pop(page))
+            else:
+                if not all(key in self.tabs for key in [origin, *items]):
+                    raise ValueError("A split tab has been closed.")
+                for key, studio in self.tabs.items():
+                    if key not in items and set(references(studio.info["edits"])).intersection(
+                        items
+                    ):
+                        raise ValueError(
+                            "Another page still uses these tabs. Remove those links first."
+                        )
+                if any(
+                    other["origin"] in items and k in self.tabs
+                    for k, other in self.splits.items()
+                    if k != page
+                ):
+                    raise ValueError("Rejoin the nested split first.")
+                if action == "merge":
+                    if plan.get("sourceHashes") != [
+                        _source_signature(self.tabs[k].info) for k in [origin, *sources]
+                    ]:
+                        raise ValueError(
+                            "Source code has changed. Keep the tabs and use Function + DB to combine that code."
+                        )
+                    fields = merge_layout(
+                        self.tabs[origin].info,
+                        self.tabs[page].info,
+                        {k: self.tabs[k].info for k in sources},
+                        plan,
+                    )
+                    checked = project({**self.tabs[origin].info, **fields})
+                    return {"layout": {k: checked[k] for k in fields}, "origin": origin}
+                if action != "fold":
+                    raise ValueError("Choose a split operation.")
+                self.folded[page] = {k: self.tabs.pop(k) for k in items}
+            return {"tab": origin, "page": page, "sourceTabs": sources, "tabs": self.info()}
+
+    def _import(self, active, records, root=None, *, split_checks=None):
         with self.lock:
             if len(self.tabs) + len(records) - int(root is not None) > MAX_TABS:
                 raise ValueError("This project needs more tabs than are available.")
@@ -277,12 +530,22 @@ class Documents:
                         file_metadata=meta,
                         auto=bool(doc.get("sheet")),
                     )
+                    if split_checks and key in split_checks:
+                        child = created[mapping[key]]
+                        child.split_check = split_checks[key]
+                        child.auto = True
             except Exception:
                 for studio in created.values():
                     studio.close()
                 raise
             for key, studio in created.items():
                 self._register(key, studio)
+            for old, plan in getattr(records, "splits", {}).items():
+                self.splits[mapping[old]] = {
+                    **plan,
+                    "origin": mapping[plan["origin"]],
+                    "sources": [mapping[k] for k in plan["sources"]],
+                }
             for key, (_, _, _, view) in records.items():
                 if view:
                     self.saved_views[mapping[key]] = view
@@ -336,6 +599,27 @@ class Documents:
         key = self._import(*book)
         return self.state(key)
 
+    def close_all(self, expected):
+        """Check the requested tab set before replacing it with an empty workspace."""
+        with self.lock:
+            if expected != list(self.tabs):
+                raise ValueError("The open tabs changed. Review them before closing.")
+            blank = Studio({"name": "Untitled"}, timeout=self.root.timeout, auto=False)
+            old = list(self.tabs.values())
+            old.extend(t for batch in self.folded.values() for t in batch.values())
+            self.tabs.clear()
+            self.splits.clear()
+            self.folded.clear()
+            self.saved_views.clear()
+            self._thumbs.clear()
+            self._pair_views.clear()
+            self.primary = self.root = blank
+            key = _tab_id()
+            self._register(key, blank)
+        for studio in old:
+            studio.close()
+        return self.state(key)
+
     def remove(self, key):
         with self.lock:
             if len(self.tabs) == 1:
@@ -347,6 +631,13 @@ class Documents:
                         "Remove this panel from its page before closing the source tab."
                     )
             del self.tabs[key]
+            for page, plan in list(self.splits.items()):
+                if key in [page, plan["origin"], *plan["sources"]]:
+                    self.splits.pop(page)
+                    for hidden in self.folded.pop(page, {}).values():
+                        hidden.close()
+                        self.saved_views.pop(hidden.tab_id, None)
+                        self._thumbs.pop(hidden.tab_id, None)
             if target is self.primary and (
                 getattr(target, "starter", False) or getattr(target, "plot_file", None)
             ):
@@ -419,6 +710,36 @@ class Documents:
                         f"Open {studio.info['name']} and click Run before exporting the page."
                     )
                 yield key, studio, studio.active
+
+    def detail_tiles(self, active, box, width, ids=None):
+        """Re-render only the visible parts of live, undersampled source panels."""
+        tiles = {}
+        x, y, w, h = box
+        for key, p in active.document["edits"].items():
+            if p.get("kind") != "panel" or not p.get("visible", True):
+                continue
+            if ids is not None and key not in ids and "fig" not in ids:
+                continue
+            source = self.get(p["sourceTab"])
+            child = source.active
+            if not child:
+                continue
+            target = int(min(24000, width * p["w"]))
+            if target <= child.result["scene"]["width"]:
+                continue
+            left = max(0, (x - p["x"]) / p["w"])
+            top = max(0, (y - p["y"]) / p["h"])
+            right = min(1, (x + w - p["x"]) / p["w"])
+            bottom = min(1, (y + h - p["y"]) / p["h"])
+            if min(right - left, bottom - top) * target < 3:
+                continue
+            area = [left, top, right - left, bottom - top]
+            raw = child.worker.call("detail", box=area, width=target)
+            tiles[key] = {
+                "box": area,
+                "image": "data:image/png;base64," + base64.b64encode(raw).decode("ascii"),
+            }
+        return tiles
 
     def print_page(self, active, options):
         # A private child-to-child transfer preserves native artists for PDF and SVG.
@@ -512,6 +833,17 @@ class Documents:
         total = 0
         with ZipFile(data, "w", compression=ZIP_STORED) as z:
             meta = {"schema": BOOK, "active": active, "tabs": list(drafts)}
+            splits = {
+                page: p
+                for page, p in self.splits.items()
+                if all(k in drafts for k in [page, p["origin"], *p["sources"]])
+            }
+            if splits:
+                meta["axisSplits"] = splits
+                if len(json.dumps(meta).encode("utf8")) > MAX_TEXT:
+                    raise ValueError(
+                        "This layout is too large. Save the page and its linked tabs separately."
+                    )
             z.writestr("workbook.json", json.dumps(meta).encode("utf8"))
             for key, doc in drafts.items():
                 studio = self.get(key)
@@ -535,6 +867,9 @@ class Documents:
     def close(self):
         with self.lock:
             tabs = list(self.tabs.values())
+            tabs.extend(item for batch in self.folded.values() for item in batch.values())
+            self.folded.clear()
+            self.splits.clear()
             self.tabs.clear()
             self._pair_views.clear()
         for studio in tabs:

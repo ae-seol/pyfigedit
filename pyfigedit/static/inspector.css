@@ -264,7 +264,7 @@
 }
 .pi-inspector .pi-row {
   display: grid;
-  grid-template-columns: 77px minmax(0, 1fr) 14px;
+  grid-template-columns: clamp(104px, 38%, 128px) minmax(0, 1fr) 16px;
   align-items: center;
   column-gap: 6px;
   min-height: 28px;
@@ -272,6 +272,9 @@
 }
 .pi-inspector .pi-label {
   font-size: 11px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
   color: #687487;
   min-width: 0;
   line-height: 1.35;
@@ -281,6 +284,9 @@
   color: var(--accent, #285ed2);
 }
 .pi-inspector .pi-scrubbable {
+  display:flex;
+  align-items:center;
+  gap:3px;
   cursor: ew-resize;
   padding: 5px 0;
   touch-action: none;
@@ -288,15 +294,17 @@
 .pi-inspector .pi-scrubbable:hover {
   color: var(--accent, #285ed2);
 }
-.pi-inspector .pi-scrubbable:hover::after {
-  content: ' ↔';
+.pi-inspector .pi-scrubbable::after {
+  content: '↔';
+  flex:none;
   font-size: 10px;
-  opacity: 0.75;
+  opacity: 0.45;
 }
+.pi-inspector .pi-scrubbable:hover::after { opacity: 1; }
 .pi-inspector .pi-row.is-locked .pi-scrubbable {
   cursor: default;
 }
-.pi-inspector .pi-row.is-locked .pi-scrubbable:hover::after {
+.pi-inspector .pi-row.is-locked .pi-scrubbable::after {
   content: none;
 }
 .pi-inspector .pi-row.is-locked .pi-label {
@@ -401,6 +409,25 @@
 .pi-inspector .pi-automatic .pi-unit {
   display: none;
 }
+.pi-inspector .pi-font-size {
+  display: grid;
+  grid-template-columns: minmax(35px,1fr) 23px 23px;
+  align-items: center;
+  gap: 2px;
+}
+.pi-inspector .pi-font-size .pi-unit { right: 55px; }
+.pi-inspector .pi-font-size .pi-font-step {
+  opacity:0.55;
+  height: 25px;
+  padding: 0;
+  background: #f5f7fa;
+  border: 1px solid #d9e1eb;
+  border-radius: 4px;
+  font-size: 16px;
+  color: #34465d;
+}
+.pi-inspector .pi-font-size .pi-font-step:hover { background: #e4efff; color: #194ba6; }
+.pi-inspector .pi-scale-cost { margin:5px 2px; color:#637693; font-size:11px; line-height:1.4; }
 .pi-inspector .pi-property-reset {
   width: 16px;
   height: 22px;
@@ -796,6 +823,7 @@
 }
 .pi-inspector .pi-footer-hint {
   display: flex;
+  white-space: nowrap;
   align-items: center;
   justify-content: center;
   gap: 5px;
@@ -806,6 +834,14 @@
 .pi-inspector .pi-hint-drag {
   font-size: 14px;
 }
+.pi-inspector .pi-precision { margin:5px 0 10px; border:1px solid #dfe6f1; border-radius:7px; }
+.pi-precision summary { cursor:pointer; color:#25539b; padding:7px 9px; font-weight:600; font-size:11.5px; }
+.precision-body { display:grid; padding:3px 9px 9px; gap:5px; }
+.precision-body label { display:grid; grid-template-columns:94px minmax(0,1fr); gap:4px; align-items:center; color:#54637a; font-size:11.5px; white-space:nowrap; }
+.precision-body label[hidden] { display:none; }
+.pi-inspector .precision-body .pi-select { width:100%; min-width:0; padding:4px; appearance:auto; }
+.pi-inspector .precision-body input.pi-input { padding-right:7px; }
+.pi-inspector .precision-body button { width:100%; color:#2057a8; }
 .pi-inspector .pi-section-toggle {
   justify-content: flex-start;
   font-size: 12px;
@@ -849,6 +885,7 @@
     transition: none !important;
   }
 }
+.pi-inspector .pi-font-size:is(:hover, :focus-within) .pi-font-step { opacity:1; }
 
 /* Use the same anchored list in a side panel and in a detached editor. */
 .pi-inspector .pi-choice {
@@ -967,6 +1004,7 @@
 .pi-inspector .pi-choice .pi-sample-line {
   width: 37px;
 }
+.pi-inspector .pi-hatch-field { min-width:0; display:grid; gap:4px; }
 .pi-inspector .pi-choice-item .pi-sample-line {
   width: 100%;
   height: 20px;

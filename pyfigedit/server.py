@@ -207,6 +207,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def _serve_static(self, path):
         resource = "index.html" if path == "/" else path.removeprefix("/static/")
+        if resource in ("STIXGeneral.ttf","STIXGeneralBol.ttf","STIXGeneralItalic.ttf"):
+            # The renderer and browser share the copy installed by Matplotlib.
+            from matplotlib import get_data_path
+
+            font = Path(get_data_path()) / "fonts" / "ttf" / resource
+            if font.is_file():
+                return self._send(font.read_bytes(), "font/ttf")
         if path != "/" and not path.startswith("/static/"):
             return self._json({"error": "Not found"}, 404)
         parts = unquote(resource).split("/")
@@ -336,8 +343,14 @@ class Handler(BaseHTTPRequestHandler):
         width = int(obj.get("width", 1500))
         if path == "/api/tabs/new":
             return self._json(documents.create(obj.get("kind", "blank"), obj.get("example")))
+        if path == "/api/tabs/split":
+            return self._json(documents.split_axes(studio, session, obj.get("plan")))
+        if path == "/api/tabs/split-action":
+            return self._json(documents.split_action(obj["page"],obj["action"]))
         if path == "/api/tabs/close":
             return self._json({"tabs": documents.remove(obj["id"])})
+        if path == "/api/tabs/close-all":
+            return self._json(documents.close_all(obj["tabs"]))
         if path == "/api/defaults":
             from .preferences import defaults
 
@@ -356,6 +369,7 @@ class Handler(BaseHTTPRequestHandler):
                 obj.get("preview", False),
                 obj.get("meta"),
                 obj.get("includeRanges", False),
+                base=obj.get("base"),
             )
         elif path == "/api/range":
             result = studio.range_request(session, obj["operation"])
@@ -380,8 +394,14 @@ class Handler(BaseHTTPRequestHandler):
             )
         elif path == "/api/orbit":
             result = studio.orbit(session, obj["panel"], obj["version"])
+        elif path == "/api/pick3d":
+            result = studio.pick3d(session, obj["panel"], obj["point"], obj["scale"])
         elif path == "/api/layers":
             result = studio.layers(session, obj["ids"])
+        elif path == "/api/selection-png":
+            return self._send(studio.selection_png(session, obj["ids"]), "image/png")
+        elif path == "/api/detail":
+            return self._send(studio.detail(session, obj["box"], width), "image/png")
         elif path == "/api/code":
             result = studio.generate(session)
         elif path == "/api/layout/save":
@@ -412,7 +432,8 @@ class Handler(BaseHTTPRequestHandler):
 
             with studio._lock:
                 current = studio._check(session)
-                expected = current.result["scene"]["integrity"]["digest"]
+                from .transport import transfer_contract
+                expected = transfer_contract(current.result["scene"])
                 view = current.result["scene"]["image"]
             data_only = obj.get("database") is True
             if data_only and current.document.get("sheet"):

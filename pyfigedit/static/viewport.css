@@ -37,6 +37,14 @@
   user-select: none;
   -webkit-user-drag: none;
 }
+.pfe-vp-detail {
+  position: absolute;
+  background: white;
+  pointer-events: none;
+  user-select: none;
+  max-width: none;
+  max-height: none;
+}
 .pfe-vp-overlay {
   position: absolute;
   inset: 0;
@@ -172,6 +180,7 @@
 .pfe-viewport[data-cursor='pan'] {
   cursor: grab;
 }
+.pfe-viewport[data-cursor='camera'] { cursor: grab; }
 .pfe-viewport[data-cursor='panning'] {
   cursor: grabbing;
 }
@@ -301,6 +310,10 @@
   .pfe-vp-paper {
     will-change: auto;
   }
+}
+.pfe-viewport[data-cursor='panning'] .pfe-vp-overlay * {
+  pointer-events: none !important;
+  cursor: grabbing !important;
 }
 
 .pfe-marquee-candidate {

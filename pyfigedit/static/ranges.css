@@ -364,6 +364,9 @@
     padding-top: 10px;
   }
 }
+.range-dialog .range-scrub { cursor:ew-resize; user-select:none; touch-action:none; }
+.range-dialog .range-grip { opacity:0.52; margin-left:auto; }
+.range-dialog .range-scrub:hover, .range-dialog .range-scrub:hover .range-grip { opacity:1; color:#2156ad; }
 
 .color-block {
   display: grid;
@@ -476,6 +479,11 @@ dialog.range-dialog:has(.range-blocks) {
 .range-blocks .range-block {
   margin-top: 6px;
   padding: 8px 10px;
+}
+.range-dialog .range-heading select.range-axis-scale {
+  flex: 1 0 88px;
+  max-width: 103px;
+  margin-left: 0;
 }
 .range-block[data-axis='x'] strong {
   background: #fce6e5;

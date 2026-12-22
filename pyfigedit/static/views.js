@@ -14,13 +14,111 @@ export function createViews(events) {
     outside = $('window-drop');
   const panes = new Set(),
     windows = new Map();
+  // Layouts reference existing tabs. Switching layouts never copies a plot
+  // or starts another Python session.
+  const layouts = new Set();
+  let lastClosed;
   let current,
     lastMain,
+    splitPage,
     dragging = '';
   const local = (key) => [...panes].find((p) => p.key === key);
   const remote = (p) => !!p.win;
   const shown = (key) => local(key) || windows.get(key);
-  const alternative = (key) => events.tabs().find((t) => t.id !== key && !shown(t.id))?.id;
+  const alternative = (key) => events.tabs().find((t) => t.id !== key && !shown(t.id) && !stored(t.id))?.id;
+  const stored = key => [...layouts].find(layout => layout.keys.includes(key));
+  const visibleKeys = () => [...new Set([...panes].map(p=>p.key).concat(splitPage?.sources || []))];
+  function describe() {
+    if (panes.size < 2) return null;
+    function read(node) {
+      const p = [...panes].find(item=>item.section===node);
+      if (p) return {key:p.key};
+      return {
+        vertical:node.classList.contains('stacked'),
+        ratio:parseFloat(node.style.getPropertyValue('--share')) || 50,
+        first:read(node.firstElementChild), second:read(node.lastElementChild)
+      };
+    }
+    return {
+      tree:read(tree.firstElementChild), keys:visibleKeys(), focus:current?.key || lastMain.key,
+      count:panes.size, page:splitPage?.page, sources:splitPage?.sources,
+      left:splitPage?.left.key, right:splitPage?.right.key,
+    };
+  }
+  function clearTree() {
+    root.append(overlays);
+    for (const p of panes) p.vp.destroy();
+    panes.clear();
+    splitPage=null;
+    lastMain=null;
+    tree.replaceChildren();
+  }
+  function restoreLayout(layout) {
+    layouts.delete(layout);
+    clearTree();
+    function build(node) {
+      if (node.key) return makePane(node.key).section;
+      return pair(build(node.first),build(node.second),node.vertical,node.ratio);
+    }
+    tree.append(build(layout.tree));
+    if (layout.page && local(layout.left) && local(layout.right))
+      sourceBar(layout.page,layout.sources,local(layout.left),local(layout.right));
+    lastMain=local(layout.focus) || panes.values().next().value;
+  }
+  function visit(key) {
+    const destination=stored(key);
+    if (!destination && (panes.size<2 || visibleKeys().includes(key))) return;
+    const leaving=describe();
+    if (leaving) layouts.add(leaving);
+    if (destination) restoreLayout(destination);
+    else {
+      clearTree();
+      lastMain=makePane(key);
+      tree.append(lastMain.section);
+    }
+  }
+  function tabGroups(tabs, active) {
+    const lookup=new Map(tabs.map(t=>[t.id,t]));
+    const seen=new Set(), packed=[];
+    const groups=[describe(),...layouts].filter(Boolean);
+    for (const tab of tabs) {
+      if (seen.has(tab.id)) continue;
+      const layout=groups.find(g=>g.keys.includes(tab.id) || lookup.get(g.page)?.splitOrigin===tab.id);
+      if (!layout) {
+        packed.push(tab);
+        continue;
+      }
+      const members=layout.keys.filter(id=>lookup.has(id));
+      const original=lookup.get(layout.page)?.splitOrigin;
+      if (original && lookup.has(original) && !members.includes(original)) members.push(original);
+      for (const id of members) seen.add(id);
+      const focus=lookup.get(members.includes(active)?active:layout.focus) || tab;
+      const count=layout.count+members.filter(id=>windows.has(id)).length;
+      packed.push({...focus, name:lookup.get(layout.page)?.name || focus.name, windowCount:count,
+        windowNames:members.map(id=>lookup.get(id).name), dirty:members.some(id=>lookup.get(id).dirty)});
+    }
+    return packed;
+  }
+  function restoreClosed() {
+    const layout=lastClosed;
+    if (!layout) return;
+    events.select(layout.focus,()=>{
+      lastClosed=null;
+      restoreLayout(layout);
+      return local(layout.focus) || lastMain;
+    });
+  }
+  function singlePane(key) {
+    if (panes.size>1) lastClosed=describe();
+    const keep=local(key) || lastMain;
+    for (const p of [...panes]) if (p!==keep) removePane(p);
+    return keep;
+  }
+  function discardLayout(key) {
+    const saved=stored(key);
+    if (saved) layouts.delete(saved);
+    if (lastClosed?.keys.includes(key)) lastClosed=null;
+  }
   const forActive = (p, handlers) =>
     Object.fromEntries(
       Object.entries(handlers).map(([name, fn]) => [
@@ -61,6 +159,11 @@ export function createViews(events) {
     const p = { section, header, body, canvas, saved, key, win };
     const label = button('', 'view-label', () => focusPane(p), 'chart-no-axes-combined', 14);
     p.label = label;
+    label.oncontextmenu = e => {
+      e.preventDefault();
+      e.stopPropagation();
+      menu(e,items(p.key));
+    };
     header.append(label);
     function focusPane(pane) {
       if (pane !== current && !events.busy()) events.select(pane.key, () => pane);
@@ -98,12 +201,15 @@ export function createViews(events) {
   }
 
   function activate(key, preferred) {
-    const p = preferred || local(key) || lastMain;
     if (current) {
       current.canvas.removeAttribute('id');
       current.section.dataset.active = 'false';
-      if (current !== p) current.vp.setState({ tool: 'select', selection: [], drill: null });
+      if (current !== preferred && current.key !== key)
+        current.vp.setState({ tool: 'select', selection: [], drill: null });
     }
+    if (!preferred || preferred.win) visit(key);
+    const paired = splitPage && panes.has(splitPage.left) && panes.has(splitPage.right);
+    const p = preferred || local(key) || (paired ? (key === splitPage.page ? splitPage.right : splitPage.left) : lastMain);
     if (!remote(p)) lastMain = p;
     p.key = key;
     current = p;
@@ -118,6 +224,37 @@ export function createViews(events) {
 
   function paint(tabs, busy) {
     const byId = new Map(tabs.map((row) => [row.id, row]));
+    if (splitPage && panes.has(splitPage.left) && panes.has(splitPage.right)) {
+      const { left, bar, sources } = splitPage;
+      const keys = sources.filter(id => byId.has(id));
+      const signature = JSON.stringify(keys.map(id => [id, byId.get(id).name]));
+      if (signature !== splitPage.signature) {
+        splitPage.signature = signature;
+        bar.replaceChildren();
+        for (const id of keys) {
+          const name = byId.get(id).name;
+          const tab = button(name, 'source-tab', () => events.select(id, () => left));
+          tab.dataset.viewAction = '';
+          tab.dataset.source = id;
+          tab.title = name;
+          bar.append(tab);
+        }
+      }
+      for (const tab of bar.children) {
+        const active = tab.dataset.source === left.key;
+        if (active && tab.getAttribute('aria-pressed') !== 'true')
+          tab.scrollIntoView({block: 'nearest', inline: 'nearest'});
+        setPressed(tab, active);
+      }
+      const sheet = events.parked(splitPage.page)?.doc;
+      const pending = new Set(Object.values(sheet?.edits || {})
+        .filter(p => p.kind === 'panel' && !byId.get(p.sourceTab)?.ready)
+        .map(p => p.sourceTab));
+      splitPage.run.hidden = !pending.size || current === splitPage.right;
+      splitPage.run.disabled = busy;
+      splitPage.run.textContent = 'Run linked figures (' + pending.size + ')';
+      splitPage.run.setAttribute('aria-label', splitPage.run.textContent);
+    }
     root.classList.toggle('is-split', panes.size > 1);
     $('view-menu').disabled = busy;
     for (const p of [...panes, ...windows.values()]) {
@@ -165,7 +302,7 @@ export function createViews(events) {
     }
   }
 
-  function pair(first, second, vertical) {
+  function pair(first, second, vertical, initial=50) {
     const box = el('div', 'view-split' + (vertical ? ' stacked' : ''));
     const grip = el('div', 'view-divider');
     grip.setAttribute('role', 'separator');
@@ -178,7 +315,7 @@ export function createViews(events) {
       box.style.setProperty('--share', ratio + '%');
       grip.setAttribute('aria-valuenow', Math.round(ratio));
     }
-    resize(50);
+    resize(initial);
     grip.onpointerdown = (e) => {
       e.preventDefault();
       grip.setPointerCapture(e.pointerId);
@@ -209,6 +346,35 @@ export function createViews(events) {
     p.vp.destroy();
     panes.delete(p);
     if (lastMain === p) lastMain = panes.values().next().value;
+    if (splitPage && (p === splitPage.left || p === splitPage.right)) {
+      splitPage.bar.remove();
+      splitPage.run.remove();
+      splitPage = null;
+    }
+  }
+
+  function axesPair(page, sources) {
+    for (const key of [page,...sources]) discardLayout(key);
+    clearTree();
+    const left = makePane(sources[0]), right = makePane(page);
+    sourceBar(page, sources, left, right);
+    tree.replaceChildren(pair(left.section, right.section, false));
+    return left;
+  }
+  function sourceBar(page, sources, left, right) {
+    const bar = el('div', 'source-tabs');
+    bar.setAttribute('aria-label', 'Split figures');
+    bar.addEventListener('wheel', event => {
+      if (event.ctrlKey || bar.scrollWidth <= bar.clientWidth) return;
+      event.preventDefault();
+      bar.scrollLeft += event.deltaX || event.deltaY;
+    }, { passive: false });
+    left.header.prepend(bar);
+    const run = button('Run linked figures', 'btn primary split-run', () => events.runPage(page));
+    run.dataset.viewAction = '';
+    run.title = 'Run the remaining linked figures after reviewing their Python';
+    right.label.after(run);
+    splitPage = { page, sources, left, right, bar, run };
   }
 
   function split(key, edge, target = lastMain) {
@@ -220,6 +386,7 @@ export function createViews(events) {
       target = [...panes].find((p) => p !== existing);
     }
     events.select(key, () => {
+      discardLayout(key);
       if (existing === target) target.key = fallback;
       else if (existing) removePane(existing);
       const next = makePane(key);
@@ -238,14 +405,14 @@ export function createViews(events) {
   }
 
   function single(key) {
-    events.select(key, () => {
-      const keep = local(key) || lastMain;
-      for (const p of panes) if (p !== keep) removePane(p);
-      return keep;
-    });
+    if (stored(key)) {
+      discardLayout(key);
+      events.repaint();
+    } else events.select(key, () => singlePane(key));
   }
   function closeView(p) {
     if (panes.size < 2 || events.busy()) return;
+    lastClosed=describe();
     if (p !== current) {
       removePane(p);
       events.repaint();
@@ -262,9 +429,9 @@ export function createViews(events) {
     const key = current.key;
     events.select(key, () => {
       // Keep the current overlay controls alive when rebuilding the tree.
-      root.append(overlays);
-      for (const p of panes) p.vp.destroy();
-      panes.clear();
+      layouts.clear();
+      lastClosed=null;
+      clearTree();
       const build = (rows, vertical) => {
         if (rows.length === 1) return makePane(rows[0].id).section;
         const mid = Math.ceil(rows.length / 2);
@@ -289,6 +456,7 @@ export function createViews(events) {
       null,
       ['grid-2x2', 'Tile all tabs', tile, null, events.tabs().length < 2],
       ['maximize-2', 'Single view', () => single(current.key), null, panes.size < 2],
+      ...(lastClosed ? [['panels-top-left','Restore window layout',restoreClosed]] : []),
     ]);
 
   function setupWindow(p) {
@@ -319,6 +487,7 @@ export function createViews(events) {
       id,
       localButton(label, glyph, () => events.tool(id)),
     ]);
+    for (const [id, node] of p.tools) node.dataset.tool = id;
     p.undo = localButton('Undo', 'undo-2', () => events.history(true));
     p.redo = localButton('Redo', 'redo-2', () => events.history(false));
     localButton('Zoom out', 'minus', () => p.vp.zoomBy(0.8));
@@ -393,9 +562,6 @@ export function createViews(events) {
     }
     events.select(key, () => {
       const p = makePane(key, win);
-      const previous = local(key);
-      if (previous && panes.size > 1) removePane(previous);
-      else if (previous && alternative(key)) previous.key = alternative(key);
       return p;
     });
   }
@@ -498,6 +664,21 @@ export function createViews(events) {
   activate(first.key, first);
   return {
     activate,
+    axesPair,
+    tabGroups,
+    single,
+    canRestore:key => !!lastClosed?.keys.includes(key),
+    restoreClosed,
+    discardLayout,
+    reset() {
+      closeWindows();
+      layouts.clear();
+      lastClosed=null;
+      clearTree();
+      const p=makePane('main');
+      tree.append(p.section);
+      activate(p.key,p);
+    },
     paint,
     items,
     drag,
@@ -514,6 +695,9 @@ export function createViews(events) {
     },
     syncCamera(...args) {
       current.camera?.sync(...args);
+      const spatial = [...args[0].values()].some(n => n.props?.native3D || n.props?.surface);
+      $('tool-buttons').querySelector('[data-tool="camera"]').hidden = !spatial;
+      if (current.win) current.section.querySelector('[data-tool="camera"]').hidden = !spatial;
     },
     updateCamera(pose) {
       current.camera?.update(pose);
@@ -533,6 +717,7 @@ export function createViews(events) {
       for (const [id, node] of current.tools) setPressed(node, id === tool);
     },
     forget(key) {
+      discardLayout(key);
       const p = local(key);
       if (p && panes.size > 1) removePane(p);
       if (p && panes.has(p)) p.key = current.key;

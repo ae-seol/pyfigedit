@@ -22,16 +22,36 @@ Follow [AGENTS.md](AGENTS.md) for both first installs and updates. Review the la
 
 </details>
 
-In a new chat, ask Codex to open the included `examples/page/figure-1.pyfig.zip` in PyFigEdit. You can also [run it without Codex](#run-it-without-codex).
+## How to use
+
+Attach your figure in a new Codex chat and ask
+
+> Transfer figure.png and open PyFigEdit.
+
+A PNG opens as one image layer. Attach the plotting code and data too if you want to edit individual curves, legends, or 3D cameras.
+
+<details>
+<summary>Which transfers have been tested?</summary>
+
+- PNG artwork as an image layer, with layout and export controls.
+- Python and Matplotlib figures with linked data, insets, multiple legends and editable subplots.
+- 3D paths and nonuniform vector fields built from XYZ coordinates, vector components and camera settings.
+- Saved projects and multi-tab pages, including edits and reopening on Windows and Ubuntu under WSL.
+
+For a drawing that already contains a 2D projection, include the numeric results from before projection. See the [conversion guide](skills/pyfigedit/references/authoring.md).
+
+</details>
+
+Try the included `examples/page/figure-1.pyfig.zip` or [run it without Codex](#run-it-without-codex).
 
 ![A time trace and an energy–time map from two editable tabs on a 178 mm page](docs/images/pyfigedit-page.png)
 
 [Editable project](examples/page/figure-1.pyfig.zip) · [PDF](examples/page/figure-1.pdf) · [Python + SQLite](examples/page/figure-1_results.zip)
 
-Review the **Trace** and **Map** tabs, then click **Run linked figures** on the page. Double-click the heatmap to open its source. Select **Image 1** in Layers, switch to **3D surface**, and drag to rotate the view.
+Review the **Trace** and **Map** tabs, then click **Run linked figures** on the page. Double-click the heatmap to open its source. Select **Image 1** in Layers, switch to **3D surface**, then turn on **Camera** to rotate the view.
 
 - **Save** keeps an editable project with its history. **Export → Function + DB** gives you `figure.py` and `results.sqlite` so you can redraw the figure without rerunning the analysis.
-- **Examples** includes 24 plots, seven of them in 3D. In **Code transfer**, compare five published examples with edited versions and inspect the generated code.
+- **File → Examples** includes 24 plots, seven of them in 3D. In **Code transfer**, compare five published examples with edited versions and inspect the generated code.
 
 ## Run it without Codex
 

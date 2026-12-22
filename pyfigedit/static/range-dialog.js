@@ -27,8 +27,10 @@ export async function rangeDialog({ nodes, doc, ids, locked, preview, cancelPrev
   function displayValue(value, axis) {
     if (!Number.isFinite(value)) return '';
     const full = showEndpoint(value, axis);
-    if (axis.unit === 'date' || !Number.isFinite(value) || full.length <= 14) return full;
-    return String(Number(value.toPrecision(9)));
+    if (axis.unit === 'date' || !Number.isFinite(value)) return full;
+    if (value && (Math.abs(value) < 1e-4 || Math.abs(value) >= 1e7))
+      return value.toExponential(4).replace(/\.?0+e/,'e');
+    return String(Number(value.toFixed(4)));
   }
   let timeout,
     serial = 0;
@@ -100,8 +102,7 @@ export async function rangeDialog({ nodes, doc, ids, locked, preview, cancelPrev
       let rules = {},
         showAxes = null,
         current = null,
-        fields = {},
-        queuedSubmit = false;
+        fields = {};
       const targets = () =>
         scope.value === 'one' ? [source.value] : scope.value === 'selected' ? group : compatible;
 
@@ -233,7 +234,21 @@ export async function rangeDialog({ nodes, doc, ids, locked, preview, cancelPrev
             rule.margin = padInput.value;
             propose();
           };
-          line.append(badge, name, method);
+          const editable = !axis.unit && ids.every(id => {
+            const n = nodes.get(id);
+            return n.kind === 'axes' && n.props[d+'scale'] && !axisInfo(n,d).unit;
+          });
+          const scales = [['linear','Linear'], ['log','Log'], ['symlog','SymLog']];
+          if (!spatial) scales.push(['logit','Logit'], ['asinh','Asinh']);
+          const scale = optionSelect(dim + ' axis scale', scales, rule.scale || axis.scale);
+          scale.className = 'range-axis-scale';
+          scale.title = name.title;
+          scale.onchange = () => {
+            rule.scale = scale.value;
+            delete rule.threshold;
+            rebuild();
+          };
+          line.append(badge, editable ? scale : name, method);
           const numbers = el('div', 'range-values');
           const entries = [];
           fields[d] = entries;
@@ -253,6 +268,9 @@ export async function rangeDialog({ nodes, doc, ids, locked, preview, cancelPrev
             const wrap = el('label');
             const row = el('span', 'range-end');
             row.append(el('code', '', label), el('span', '', side));
+            row.classList.add('range-scrub');
+            row.title = 'Drag left or right to adjust. Hold Shift for fine steps.';
+            row.append(el('span','range-grip','↔'));
             const input = el('input');
             input.setAttribute('aria-label', label);
             input.value = rule.mode === 'manual' ? String(rule[suffix]) : displayValue(axis[suffix], axis);
@@ -294,6 +312,35 @@ export async function rangeDialog({ nodes, doc, ids, locked, preview, cancelPrev
               updateFields();
               propose();
             };
+            let scrub = null;
+            row.onpointerdown = event => {
+              if (input.disabled || event.button !== 0 || axis.unit === 'category') return;
+              const value = Number(rule[suffix]);
+              if (!Number.isFinite(value)) return;
+              event.preventDefault();
+              row.setPointerCapture(event.pointerId);
+              scrub = {x:event.clientX, value, span:Math.abs(Number(rule.max)-Number(rule.min)) ||
+                Math.abs(axis.max-axis.min), initial:{...rule}, id:event.pointerId};
+            };
+            row.onpointermove = event => {
+              if(!scrub || scrub.id!==event.pointerId) return;
+              const amount = (event.clientX-scrub.x) / (event.shiftKey ? 2500 : 250);
+              const scale = rule.scale || axis.scale;
+              const v = scale === 'log' ? scrub.value * Math.exp(amount * 2) :
+                scale === 'logit' ? 1/(1+(1/scrub.value-1)*Math.exp(-2*amount)) :
+                scrub.value + amount*scrub.span;
+              if (!Number.isFinite(v)) return;
+              rule[suffix]=String(Number(v.toPrecision(14)));
+              method.value=rule.mode='manual';
+              input.value=displayValue(v,axis);
+              input.title=rule[suffix];
+              updateFields();
+              propose();
+            };
+            row.onpointerup = () => {scrub=null;};
+            row.onpointercancel = () => {
+              if (scrub) { rules[d]=scrub.initial; scrub=null; rebuild(); }
+            };
             wrap.append(row, input);
             entries.push(input);
             numbers.append(wrap);
@@ -314,6 +361,15 @@ export async function rangeDialog({ nodes, doc, ids, locked, preview, cancelPrev
           );
           numbers.insertBefore(swap, numbers.lastChild);
           box.append(line, numbers, pad);
+          if (editable && (rule.scale || axis.scale) === 'symlog') {
+            const threshold = el('label', 'range-pad', 'Linear threshold ±');
+            const input = el('input');
+            input.setAttribute('aria-label', dim + ' SymLog threshold');
+            input.value = String(rule.threshold ?? axis.linthresh ?? 2);
+            input.oninput = () => { rule.threshold = input.value; propose(); };
+            threshold.append(input);
+            box.append(threshold);
+          }
           if (active)
             box.append(
               el(
@@ -331,6 +387,8 @@ export async function rangeDialog({ nodes, doc, ids, locked, preview, cancelPrev
           updateFields();
           blocks.append(box);
         }
+        if (Object.values(rules).some(rule => rule.scale || rule.threshold != null))
+          messages.push('Changing scales redraws the axes and can take longer on large figures. Log shows positive values only.');
         if (shared.size) messages.push('Linked panels update together.');
         if (ids.length > 1 || !ids.includes(source.value))
           messages.push('Check compatible units. Matching the reference preserves each axis direction.');
@@ -351,7 +409,6 @@ export async function rangeDialog({ nodes, doc, ids, locked, preview, cancelPrev
       function propose() {
         clearTimeout(timeout);
         const token = ++serial;
-        queuedSubmit = false;
         ok.disabled = true;
         current = null;
         status.className = 'range-status';
@@ -379,6 +436,9 @@ export async function rangeDialog({ nodes, doc, ids, locked, preview, cancelPrev
             return;
           }
           current = patch;
+          // A valid manual interval can be committed while a costly preview
+          // is outstanding. The final render validates the patch again.
+          ok.disabled = false;
           status.textContent = 'Preparing preview…';
           timeout = setTimeout(() => {
             if (serial !== token) return;
@@ -406,7 +466,6 @@ export async function rangeDialog({ nodes, doc, ids, locked, preview, cancelPrev
                 status.className = 'range-status ready';
                 status.textContent = 'Preview active';
                 ok.disabled = false;
-                if (queuedSubmit) submit();
               }
             });
           }, 160);
@@ -428,8 +487,7 @@ export async function rangeDialog({ nodes, doc, ids, locked, preview, cancelPrev
       body.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' && e.target.tagName === 'INPUT' && !e.isComposing) {
           e.preventDefault();
-          if (ok.disabled && current) queuedSubmit = true;
-          else submit();
+          submit();
         }
       });
       reset();

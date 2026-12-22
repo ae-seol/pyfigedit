@@ -246,7 +246,7 @@ export function transferGallery(gallery, done, compareFirst = false) {
     const cap = el('figcaption');
     const original = stage === 'original';
     const caption = original ? 'Original figure' : 'Edited figure';
-    cap.append(el('strong', '', caption), el('span', '', original ? 'Author script' : 'PyFigEdit'));
+    cap.append(el('strong', '', caption), el('span', '', original ? 'Original file' : 'PyFigEdit'));
     const b = el('button', 'tc-image');
     b.title = 'Enlarge ' + caption;
     b.setAttribute('aria-label', b.title);
@@ -477,35 +477,16 @@ export function transferGallery(gallery, done, compareFirst = false) {
   }
   function tryView(row, host) {
     const steps = el('ol', 'tc-try');
-    for (const [title, desc] of [
-      [
-        'Start with the authors’ files',
-        'Run original opens the author’s script and inputs. Run edited adds a style you can undo in one step. Both keep the original code.',
-      ],
-      [
-        'Make a change',
-        row.id === 'resonance'
-          ? 'Select DNP to change its line. The original dots are a separate scatter layer. Select both to style them together.'
-          : row.id === 'seaice'
-            ? 'Select Basal growth in Axes 1. Keep Match fill across 7 panels on to recolor the whole series and its legend.'
-            : row.task,
-      ],
-      [
-        'Replay or bring your own files',
-        'Run generated uses figure.py and results.sqlite. To try your own plot, use Open to select a Python script or notebook with its data.',
-      ],
-      [
-        'Take your work with you',
-        'Save keeps the source, inputs and history. Export → Figure saves artwork. Export → Function + DB saves the current drawing as Python with its data.',
-      ],
-    ]) {
-      const li = el('li');
-      li.append(el('strong', '', title), el('p', '', desc));
-      steps.append(li);
-    }
+    const start = el('li'), edit = el('li');
+    start.append(
+      el('strong', '', 'Attach the original files in Codex'),
+      el('p', '', '“Here’s the code I used to draw this figure. Install PyFigEdit, convert the figure and open it.”')
+    );
+    edit.append(el('strong', '', 'Make a change'));
+    steps.append(start, edit);
     const grid = el('div', 'tc-hands');
     grid.append(steps, openImage(row, 'edited'));
-    host.append(grid, el('p', 'tc-note', row.compatibility));
+    host.append(grid);
   }
   function render(legal = false) {
     disposeEditor();
@@ -514,7 +495,7 @@ export function transferGallery(gallery, done, compareFirst = false) {
     const heading = el('div', 'tc-title');
     const words = el('div');
     words.append(
-      el('small', 'tc-eyebrow', 'Author script · ' + row.field),
+      el('small', 'tc-eyebrow', 'Original file · ' + row.field),
       el('h3', '', row.title),
       el('div', 'tc-byline', row.journal + ' · ' + row.year + ' · ' + row.panel)
     );
@@ -607,11 +588,7 @@ export function transferGallery(gallery, done, compareFirst = false) {
       );
     } else {
       tryView(row, stage);
-      actions.append(
-        start,
-        styled,
-        action('Run generated', () => run(row, 'generated'), 'secondary', 'code-xml')
-      );
+      actions.append(start, styled);
     }
     const footer = el('div', 'tc-footer');
     status.append(

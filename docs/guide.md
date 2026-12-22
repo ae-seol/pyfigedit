@@ -37,7 +37,33 @@ From the PyFigEdit folder, open the saved project shown above.
 python launch.py examples/page/figure-1.pyfig.zip
 ~~~
 
-Review the Trace and Map source tabs, then choose **Run linked figures** on the page. Double-click the map, select **Image 1** in Layers, then choose **3D surface**. Drag the surface to change the view. Switch back to **2D** or use **History** to revisit an earlier edit.
+Review the Trace and Map source tabs, then choose **Run linked figures** on the page. Double-click the map, select **Image 1** in Layers, then choose **3D surface**. Turn on **Camera** and drag the surface to rotate it. Switch back to **2D** or use **History** to revisit an earlier edit.
+
+Hold the middle mouse button to activate **Pan (H)** even over objects, handles and 3D axes. Release to return to the previous tool. Scroll to zoom, then pause to redraw the visible area at higher resolution. Bitmap detail is limited by the original pixels.
+
+### Edit a large figure in parts
+
+1. Choose **Split by axes**. Start with **Tabs (0)** and drag from the preview margin around axes, titles, colorbars or legends. Use **+** to select individual objects or give each remaining axes its own tab. For individual series or legends on a single axes, choose **Open as windowed view** in Layers.
+2. Include a floating title in a selection or drag it onto a panel or tab. Unassigned text stays on the page. Click × next to a label to return it to the page. **Reset groups** clears the group assignments.
+3. **Create page and tabs** keeps the original, opens source tabs on the left and shows a linked page in the original layout on the right. Scroll the tab strip with the wheel. Each new source runs on first use. For a blank page turn off **Keep page layout**. On an existing page **Split by axes** opens the linked sources beside the page.
+4. Select a legend and choose **Ungroup legend entries** or press **Ctrl+Shift+G**. Move or edit each key and its label together. **Entry font** controls label typefaces. Enter one family per line for individual labels.
+5. **Ctrl+C** copies the selection as a transparent PNG, preserving relative positions. Text fields keep their usual copy behavior.
+
+A split layout appears in one tab with a window count. Open another figure, then select the grouped tab to restore its views and divider positions. Choose **Layers → Open as windowed view** to reopen a closed view.
+
+Choose **Merge → Merge edits into one figure** to apply the source edits and positions to the original objects. **Undo split** takes you back to the original. **Redo split** restores the tabs during this session. To keep the split layout and history on disk, **Save all** before rejoining. Use **Export → Function + DB** for changed source functions, extra panels or repeated placements.
+
+Select a movable object and open **Properties → Precise position**. Use the figure origin or the corner or center of another object. Set a one-time offset in mm, pt or percent. Positive X moves right and positive Y moves down. **File → Close all tabs…** lets you save first or discard changes.
+
+Click to pick a 3D path, point series or vector collection. Click again to cycle through overlapping objects. Drag to move a panel. Turn on **Camera** to rotate a 3D plot. Click **Camera** again or press Esc to move panels. Vector fields with known XYZ and UVW data support length, head ratio, anchor and normalization controls.
+
+Choose Linear, Log or SymLog per dimension in **Axis limits**. Numeric 2D axes also support Logit and Asinh. Log shows positive values only. Use the linear threshold of SymLog around zero. Nonlinear 3D controls require a Matplotlib version that supports them. Large figures may take longer to redraw after a scale change.
+
+### Check a 3D conversion
+
+Projection warnings flag possible 2D artwork. Detection is heuristic. Give each required panel a unique gid and use `pyfigedit.freeze(fig, out="converted", require_3d=["walk", "field"])` to stop a conversion that loses one of those 3D panels. With `require_3d=True`, at least one native 3D axes must exist.
+
+For deeper conversion, obtain XYZ tracks or positions and UVW vectors before projection, plus the cameras. Use `pyfigedit.from_spatial_data(paths=..., fields=..., cameras=...)` or a supported static Plotly 3D Figure. Check Plotly framing and styling after conversion. A flat drawing alone cannot determine the original depth.
 
 ![Viewing the saved energy–time map as a surface](images/pyfigedit-surface.png)
 
@@ -126,7 +152,7 @@ editor = pfe.edit(make_figure, data, block=False)
 
 Use `editor.get_code("paste")` after a successful run or `editor.apply_to(make_figure(other_data))` to apply the saved layout to a fresh Figure. For `viewer = pfe.edit(fig, block=False)`, `viewer.get_figure()` returns an edited copy. A live Figure alone does not contain the original analysis code.
 
-For an existing PNG, JPEG or TIFF, use **Open**. Each image is a single layer. **3D surface** shows scalar values or pixel brightness as heights. Drag to orbit. The camera controls use Matplotlib and add no runtime dependency.
+For an existing PNG, JPEG or TIFF, use **Open**. Each image is a single layer. **3D surface** shows scalar values or pixel brightness as heights. Drag to move a panel. Turn on **Camera** to rotate a 3D plot. Click **Camera** again or press Esc to move panels. The camera controls use Matplotlib and add no runtime dependency.
 
 ## What is checked
 

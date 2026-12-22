@@ -333,6 +333,7 @@ def layout_targets(doc):
     """The stable identities used by styles, locks, names and nested groups."""
     refs = set(doc["edits"]) | set(doc["locked"]) | set(doc["names"])
     refs.update(p["panel"] for p in doc["edits"].values() if isinstance(p.get("panel"), str))
+    refs.update(p["legendSource"] for p in doc["edits"].values() if isinstance(p.get("legendSource"), str))
     for group in doc["groups"]:
         refs.update(group["children"])
     return sorted(k for k in refs if not k.startswith(("new:", "group:")))

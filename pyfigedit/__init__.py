@@ -41,6 +41,27 @@ def save_results(path, panels):
     return save(path, panels)
 
 
+def from_spatial_data(**options):
+    """Build editable 3D axes from pre-projection trajectories and vector fields."""
+    from .native3d import from_spatial_data as build
+
+    return build(**options)
+
+
+def from_plotly_3d(figure):
+    """Convert static Plotly 3D trace data to editable Matplotlib objects."""
+    from .native3d import from_plotly_3d as convert
+
+    return convert(figure)
+
+
+def vector_field(ax, origins, vectors, **options):
+    """Create a native quiver with portable origins and vector components."""
+    from .native3d import vector_field as draw
+
+    return draw(ax, origins, vectors, **options)
+
+
 def edit(source=None, /, *args, **options):
     """Start a local editor for a plotting callable, Figure, .py path or source text.
 
@@ -50,6 +71,8 @@ def edit(source=None, /, *args, **options):
     """
     from .app import edit as launch
 
+    if hasattr(source, "to_plotly_json") or (isinstance(source, dict) and "data" in source):
+        source = from_plotly_3d(source)
     return launch(source, *args, **options)
 
 

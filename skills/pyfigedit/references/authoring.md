@@ -28,6 +28,10 @@ The SQLite file contains `panels(panel, title, xlabel, ylabel)` and `results(pan
 
 ## Manual adapter
 
+For layered renderers, inspect the caller and its immediate data inputs before capture. If the drawing function only reads an SVG, camera-projected polygons or a bitmap, flag this before presenting a result as editable 3D. A deeper pass follows the source into the pre-projection arrays. Do not trigger training or analysis to recreate missing inputs.
+
+Use `pyfigedit.from_spatial_data(paths={"track": xyz}, fields={"field": (points, vectors)}, cameras=cameras)` for time × particle × XYZ paths and N × 3 field arrays. A field can also be a list of records with `p` and `f`. Supply camera angles in degrees, with a projection of `ortho` or `persp`. Use `pyfigedit.vector_field` in a manual renderer to keep both origins and vector components in the portable database. For static Plotly scatter3d, cone, surface or indexed mesh3d data, use `pyfigedit.from_plotly_3d` and verify styling and framing. Freeze with `require_3d=["track", "field"]` when those panels must be rotatable.
+
 When an artist or renderer is unsupported, extract the final arrays at the boundary from a separate adapter. In Plotly, map traces to subplots by xaxis and yaxis and export the final trace values. For a non-Python pipeline use its own trusted export of the final result tables. Rebuild only drawing calls in Matplotlib. A raster image alone is insufficient for exact reconstruction. Explain any visual-only parts.
 
 ```python

@@ -18,10 +18,11 @@ def _source(value, reviewed):
     from matplotlib.figure import Figure
 
     if isinstance(value, Figure):
-        from .integrity import coordinates, verify_coordinates
+        from .integrity import coordinates, native_views, verify_coordinates
         from .transport import capture
 
-        expected = verify_coordinates(value, coordinates(value))["digest"]
+        expected = {"digest": verify_coordinates(value, coordinates(value))["digest"],
+                    "views": native_views(value)}
         pair = capture(value)
         with ZipFile(io.BytesIO(pair)) as z:
             source = z.read("figure.py").decode("utf8")
@@ -105,7 +106,10 @@ def assemble(sources, *, out, width=180.0, columns=2, labels=True, caption="", r
             studio.info["name"] = str(label)
             result = studio.run(width=1400)
             scene = result["scene"]
-            if result.get("stale") or expected and scene["integrity"]["digest"] != expected:
+            if expected:
+                from .transport import check_transfer, transfer_contract
+                check_transfer(expected, transfer_contract(scene))
+            if result.get("stale"):
                 raise ValueError(f"Check the data and previous edits in {label}.")
             props = scene["nodes"][0]["props"]
             items.append((key, str(label), props["width"] / props["height"]))

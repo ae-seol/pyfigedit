@@ -13,14 +13,40 @@ python launch.py examples/page/figure-1.pyfig.zip
 
 1. **Trace**와 **Map** 탭에서 Python 코드를 확인하고 **Figure 1**으로 돌아와 **Run linked figures**를 누르세요. 두 패널은 각각 별도 탭의 데이터를 사용합니다.
 2. 왼쪽 패널을 더블클릭하고 **Model** 곡선을 선택하세요. **Line style**에서 점선을 고른 뒤 **Figure 1**으로 돌아와 바뀐 선을 확인하세요.
-3. 오른쪽 지도를 더블클릭하고 **Layers → Image 1**에서 **3D surface**를 선택하세요. 그림을 드래그해 시점을 바꿔 보세요. 원래 지도로 돌아가려면 **2D**를 선택하세요.
+3. 오른쪽 지도를 더블클릭하고 **Layers → Image 1**에서 **3D surface**를 선택하세요. **Camera**를 켜고 그림을 드래그해 시점을 바꿔 보세요. 원래 지도로 돌아가려면 **2D**를 선택하세요.
 4. **Save** 옆 화살표에서 **Save all tabs**로 저장한 뒤 다시 열어 보세요. 완성본은 **Export**에서 PDF로 내보내 [예제 PDF](../examples/page/figure-1.pdf)와 비교할 수 있습니다.
+
+마우스 휠 버튼을 누르고 있는 동안에는 선, 핸들, 3D 축 위에서도 **Pan (H)**이 우선합니다. 버튼을 놓으면 이전 도구로 돌아갑니다. 휠을 굴려 확대하고 잠깐 멈추면 보이는 영역을 고해상도로 다시 그립니다. 비트맵 자체의 해상도에는 원본 픽셀 수의 한계가 있습니다.
+
+## 큰 그림을 나눠 편집하기
+
+1. 그림을 실행하고 상단 **Split by axes**를 누르세요. 처음에는 **Tabs (0)**입니다. 미리보기 주변 여백에서 드래그해 함께 둘 축, 제목, 색상 막대와 범례를 감싸세요. **+**에서 개별 객체를 선택하거나 남은 축을 한 탭씩 만들 수 있습니다. 한 축 안에서 선이나 범례를 따로 두려면 Layers의 **Open as windowed view**를 사용하세요.
+2. 그림 위의 제목과 글자도 축과 함께 감싸거나 원하는 축이나 탭 위로 끌어 놓으세요. 따로 두면 전체 페이지에 표시됩니다. 글자 옆 ×를 누르면 페이지로 돌아갑니다. **Reset groups**로 묶음을 초기화할 수 있습니다.
+3. **Create page and tabs**를 누르면 왼쪽에서 소스 탭을 편집하고 오른쪽에서 원래 배치대로 조립한 페이지를 확인할 수 있습니다. 탭 목록은 마우스 휠로 옮깁니다. 각 탭은 열 때 실행됩니다. 빈 페이지로 시작하려면 **Keep page layout**을 해제하세요. 기존 페이지에서는 **Split by axes**로 연결된 소스를 나란히 엽니다.
+4. 범례를 선택하고 **Ungroup legend entries** 또는 **Ctrl+Shift+G**를 누르면 기호와 문구가 항목별로 묶여 독립적으로 이동합니다. **Entry font**는 범례 항목의 글꼴입니다. 여러 항목의 글꼴은 한 줄에 하나씩 지정할 수 있습니다.
+5. **Ctrl+C**는 선택한 객체를 배치 그대로 투명 PNG로 복사합니다. 글자를 입력하는 중에는 텍스트 복사가 우선합니다.
+
+분할 화면은 열린 창 수가 표시된 상단 탭 하나에 묶입니다. 새 그림을 열었다가 묶음 탭으로 돌아오면 배치와 분할 비율이 복원됩니다. 닫은 창은 **Layers → Open as windowed view**로 다시 여세요.
+
+**Merge → Merge edits into one figure**는 분해한 탭의 편집과 배치를 원본 객체에 반영합니다. **Undo split**은 원본으로 돌아갑니다. 같은 세션에서 **Redo split**으로 분해 탭을 다시 열 수 있습니다. 이력과 분해 구성을 파일에 보관하려면 합치기 전에 **Save all**로 저장하세요. 원본과 다른 Python 함수, 추가한 패널, 같은 소스를 여러 번 배치한 레이아웃은 **Export → Function + DB**로 통합합니다.
+
+이동 가능한 객체를 선택하고 **Properties → Precise position**을 여세요. 기준을 그림으로 두거나 다른 객체의 모서리 또는 중심으로 바꾸고 mm, pt, % 단위로 지정합니다. X는 오른쪽, Y는 아래쪽이 양수입니다. 지정한 간격은 한 번 적용됩니다. **File → Close all tabs…**에서는 전체 저장 또는 저장 없이 닫기를 선택할 수 있습니다.
+
+3D 패널에서 클릭으로 경로·점·화살표 묶음을 고르고 드래그로 패널을 옮깁니다. **Camera**를 켜면 드래그로 회전합니다. 다시 누르거나 Esc를 누르면 이동으로 돌아갑니다. 같은 위치를 다시 클릭하면 겹친 객체가 차례로 선택됩니다. 위치와 벡터 성분을 보존한 벡터장은 화살표 길이, 머리 비율, 기준점, 균일 길이를 조절할 수 있습니다.
+
+**Axis limits**에서 축마다 Linear, Log, SymLog를 선택하세요. 2D 숫자 축은 Logit과 Asinh도 지원합니다. Log에는 양수만 나타납니다. 0을 지나는 자료라면 SymLog의 선형 구간을 설정하세요. 3D 비선형 축은 지원하는 Matplotlib 버전에서만 표시됩니다. 스케일을 바꾸면 축을 다시 그리므로 대형 그림은 시간이 더 걸릴 수 있습니다.
+
+### 3D 변환 확인
+
+변환할 때 2D 투영의 흔적을 발견하면 해당 축과 확인 방법을 안내합니다. 자동 감지는 일부 도형을 놓치거나 일반 2D 그림을 의심할 수 있습니다. 3D여야 하는 축에 고유한 `gid`를 지정하고 `pyfigedit.freeze(fig, out="converted", require_3d=["walk", "field"])`를 사용하면 해당 3D 축이 빠진 경우 저장을 중단합니다. `require_3d=True`는 3D 축이 하나 이상인지 확인합니다.
+
+깊은 변환에는 투영 직전의 XYZ 경로 또는 위치와 UVW 벡터, 카메라가 필요합니다. `pyfigedit.from_spatial_data(paths=..., fields=..., cameras=...)`나 지원하는 정적 Plotly 3D Figure를 사용하세요. Plotly의 카메라 구도와 스타일은 다시 확인하세요. 평면 그림만으로 원래 깊이를 확정할 수 없습니다.
 
 ![같은 에너지 지도를 3D로 전환한 화면](images/pyfigedit-surface.png)
 
 ## 다른 예제 둘러보기
 
-상단 **Examples**에서 바로 열거나, [예제 묶음](https://github.com/ae-seol/pyfigedit/releases/download/v0.4.1/PyFigEdit-examples-24.zip)의 바깥쪽 ZIP만 풀고 개별 `.pyfig.zip`을 여세요.
+**File → Examples**에서 바로 열거나, [예제 묶음](https://github.com/ae-seol/pyfigedit/releases/download/v0.4.1/PyFigEdit-examples-24.zip)의 바깥쪽 ZIP만 풀고 개별 `.pyfig.zip`을 여세요.
 
 | 예제 | 해 볼 일 |
 | --- | --- |

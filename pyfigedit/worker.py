@@ -39,6 +39,9 @@ class Tail(io.TextIOBase):
 
 class Runner:
     engine = None
+    frame = 0
+    split_view = False
+    projection_notice = ""
 
     def start(self, doc, folder, files, cwd, initial, width=1500, module_dir="", **kw):
         import ast
@@ -112,8 +115,9 @@ class Runner:
             )
         else:
             from .author_runtime import paper_environment
+            from .native3d import capture_vectors
 
-            with paper_environment(paper, self.folder) as variables:
+            with paper_environment(paper, self.folder) as variables, capture_vectors():
                 result = build(
                     doc["source"],
                     doc["entry"],
@@ -135,7 +139,36 @@ class Runner:
             from .plot_selection import template_mapping
 
             self.plot_mapping = template_mapping(self.doc, self.folder)
+        # A one-shot transfer needs a numerical check, but no editable copy,
+        # PNG or hit geometry. Preserve the dedicated table export for plots
+        # that depend on its selection metadata and the regular edit engine.
+        transfer = kw.get("transfer")
+        from .native3d import projection_notice
+
+        notice = projection_notice(result.fig, doc["source"]) if transfer != "replay" else ""
+        self.projection_notice = notice
+        # A combined page also binds every placement to its child digest.
+        # Keep the full engine's page validation for those exported functions.
+        if not getattr(result.fig, "_pyfigedit_panels", None) and (
+            transfer == "replay" or (transfer == "capture" and not self.plot_mapping)
+        ):
+            from matplotlib.backends.backend_agg import FigureCanvasAgg
+
+            from .integrity import coordinates, native_views, verify_coordinates
+            from .transport import capture
+
+            fig = result.fig
+            FigureCanvasAgg(fig)
+            baseline = coordinates(fig)
+            if transfer == "capture":
+                self._pair = capture(fig, measure_only=True)
+            else:
+                FigureEngine._set_resolution(fig, width)
+                fig.canvas.draw()
+            return {"scene": {"integrity": verify_coordinates(fig, baseline),
+                              "nativeViews": native_views(fig), "projectionNotice": notice}}
         self.engine = FigureEngine(result.fig)
+        self.split_view = bool(getattr(result.fig, "_pfe_split_view", False))
         if kw.get("panels"):
             self.engine.set_panels(kw["panels"])
         anchors = self.engine.anchors
@@ -148,7 +181,13 @@ class Runner:
         for key in stale:
             edits.pop(key, None)
         rendered = self.engine.render(edits, width=width)
+        if self.split_view or len(rendered["scene"]["nodes"]) >= 100:
+            self.frame += 1
+            rendered["scene"] = {**rendered["scene"], "frame": self.frame}
         issues = result.warnings
+        if notice:
+            issues.append(notice)
+            rendered["scene"]["projectionNotice"] = notice
         if stale:
             issues.extend(unit_changes(previous, anchors, stale))
             issues.append(
@@ -184,6 +223,8 @@ class Runner:
             return self.reader.finish(params["preview"])
         if action == "start" and self.engine is None:
             return self.start(**params)
+        if action == "capture" and hasattr(self, "_pair"):
+            return self._pair
         if not self.engine:
             raise RuntimeError("Figure is not ready.")
         if action == "fonts":
@@ -191,13 +232,44 @@ class Runner:
 
             return {"fonts": register_fonts()}
         if action == "render":
-            return self.engine.render(**params)
+            base = params.pop("base", None)
+            old = self.engine._cache
+            result = self.engine.render(**params)
+            if self.projection_notice and not params.get("preview"):
+                result["scene"]["projectionNotice"] = self.projection_notice
+            if params.get("preview"):
+                if old and self.frame and base == self.frame:
+                    _image_delta(result, old[2]["image"])
+                return result
+            if not self.split_view and len(result["scene"]["nodes"]) < 100:
+                return result
+            self.frame += 1
+            scene = result["scene"] = {**result["scene"], "frame": self.frame}
+            if old and base == self.frame - 1 and len(old[2]["nodes"]) == len(scene["nodes"]):
+                previous = old[2]
+                updates = [b for a, b in zip(previous["nodes"], scene["nodes"]) if a is not b]
+                if len(updates) < len(scene["nodes"]):
+                    del scene["nodes"], scene["bindings"]
+                    result["updates"] = [_pack_geometry(node) for node in updates]
+                    _image_delta(result, previous["image"])
+            return result
         if action == "range":
             return self.engine.range_request(params["operation"])
         if action == "orbit":
             return self.engine.orbit(params["panel"], params["version"])
+        if action == "pick3d":
+            from .orbit import pick
+
+            return pick(self.engine._frame, **params)
         if action == "layers":
             return self.engine.layers(params["ids"])
+        if action == "selection_png":
+            return self.engine.selection_png(**params)
+        if action == "split_axes":
+            from .split_axes import split
+            return split(self.engine, params["doc"], params["plan"])
+        if action == "detail":
+            return self.engine.detail(**params)
         if action == "measure":
             return self.engine.measure(params["edits"])
         if action == "panels":
@@ -240,6 +312,7 @@ class Runner:
                 params["edits"],
                 preserve_ids=params.get("preserve_ids", False),
                 points=params.get("points", False),
+                measure_only=True,
             )
         if action == "code":
             code = self.engine.code(self.doc, self.entry, params["edits"])
@@ -251,6 +324,36 @@ class Runner:
                     code["function"] = direct
             return code
         raise ValueError("Unknown render operation.")
+
+
+def _pack_geometry(node):
+    """Keep large hit paths lossless without serializing two JSON floats per point."""
+    import base64
+    import numpy as np
+
+    field = "points" if "points" in node else "paths"
+    paths = [node["points"]] if field == "points" else node.get("paths", [])
+    sizes = [len(p) for p in paths]
+    if sum(sizes) < 512 or len(sizes) > 128:
+        return node
+    data = np.concatenate(paths).astype("<f8", copy=False)
+    packed = node.copy()
+    del packed[field]
+    packed["geometry64"] = [field, sizes, base64.b64encode(data.tobytes()).decode("ascii")]
+    return packed
+
+
+def _image_delta(result, previous):
+    """Omit unchanged PNG strips above a local edit on a matching base frame."""
+    image = result["scene"]["image"]
+    prefix = 0
+    while prefix + 4096 <= min(len(previous), len(image)) and (
+        previous[prefix : prefix + 4096] == image[prefix : prefix + 4096]
+    ):
+        prefix += 4096
+    if prefix:
+        result["prefix"] = prefix
+        result["scene"]["image"] = image[prefix:]
 
 
 def _encode(value):
@@ -295,6 +398,7 @@ def main():
     for line in wire_in:
         console = Tail()
         binary = b""
+        collect = False
         try:
             cmd = json.loads(line)
             with (
@@ -304,6 +408,9 @@ def main():
             ):
                 warnings.simplefilter("default")
                 answer = runner.dispatch(cmd["action"], cmd["params"])
+                collect = (
+                    cmd["action"] == "start" and runner.engine and runner.engine._screen is not None
+                )
             if isinstance(answer, bytes):
                 binary, answer = answer, {}
             issues = answer.get("warnings", [])
@@ -340,6 +447,12 @@ def main():
             if binary:
                 wire_out.write(binary)
             wire_out.flush()
+            # The initial Figure and its construction cycles can be large.
+            # Release them while the browser decodes the first frame.
+            if collect:
+                import gc
+
+                gc.collect()
         except (BrokenPipeError, OSError):
             return
 

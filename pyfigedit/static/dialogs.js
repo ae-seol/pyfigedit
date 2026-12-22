@@ -1,6 +1,308 @@
 import { transferGallery } from './transfer-cases.js';
 import { icon } from './icons.js';
-import { $, el, button, modal, checkbox, field, setPressed, stem } from './ui.js';
+import { $, el, button, modal, checkbox, field, setPressed, stem, copyText } from './ui.js';
+
+export function splitAxesDialog(scene, doc, ids, expand, capacity, objectMode=false) {
+  return modal(objectMode ? 'Split objects' : 'Split by axes', (body, actions, done) => {
+    body.classList.add('axes-split');
+    const axes = scene.nodes.filter(n => ids.includes(n.id));
+    const texts = scene.nodes.filter(n => n.parent === 'fig' && ['note','text'].includes(n.kind) &&
+      n.props.visible !== false && n.props.text && n.box);
+    const byId = new Map(scene.nodes.map(n=>[n.id,n]));
+    const titles = scene.nodes.filter(n=>ids.includes(n.parent) && n.kind==='title' &&
+      n.props.visible !== false && n.props.text && n.box);
+    const bars = scene.nodes.filter(n=>n.kind==='colorbar' && n.box && n.props.visible !== false);
+    const home = new Map(titles.map(n=>[n.id,n.parent]));
+    for(const bar of bars) {
+      const owner = byId.get(bar.colorSource || bar.linkedId)?.parent;
+      const [x,y,w,h] = bar.box;
+      const dist = ([u,v,a,b]) => Math.hypot(u+a/2-x-w/2,v+b/2-y-h/2);
+      home.set(bar.id,owner || [...axes].sort((a,b)=>dist(a.box)-dist(b.box))[0]?.id);
+    }
+    const extras = [...texts,...titles,...bars];
+    const series = scene.nodes.filter(n => ids.includes(n.parent) && !n.id.startsWith('new:') &&
+      ['line','scatter','bar','patch','image','legend','text','annotation'].includes(n.kind) &&
+      (!n.errorSeries || n.typeName === 'Measurements' || !scene.nodes.some(o=>o.errorSeries===n.errorSeries && o.typeName==='Measurements')));
+    const objects = [...axes, ...extras, ...series.filter(n=>n.kind==='legend' && n.box)];
+    const names = new Map([...objects,...series].map(n => [n.id, doc.names[n.id] || n.props.text ||
+      scene.nodes.find(c => c.parent === n.id && c.kind === 'title' && c.props.text)?.props.text || n.name || n.id]));
+    const selected = new Set(), excluded = new Set(), onPage = new Set();
+    const group = (keys, layers=[]) => ({
+      ids: keys, layers, texts: [], name: (keys.length ? keys : layers).map(k => names.get(k)).join(' + ').slice(0,100)
+    });
+    const groupOf = id => groups.find(g => g.ids.includes(id) || g.texts.includes(id) || g.layers.includes(id));
+    const locked = id => !!groupOf(id);
+    let groups = [], choosing = objectMode, drag = null;
+    const keep = checkbox('Keep page layout', true);
+    keep.input.onchange = paint;
+    const left = el('div','split-preview'), preview = el('div','split-image');
+    const stage = el('div', 'split-stage');
+    const img = el('img'), band = el('div','split-marquee');
+    img.draggable = false;
+    img.alt = 'Current figure';
+    img.src = scene.image;
+    preview.style.aspectRatio = scene.width + '/' + scene.height;
+    preview.style.maxWidth = (54 * scene.width / scene.height) + 'vh';
+    band.hidden = true;
+    const hint = el('div','split-hint');
+    stage.append(preview);
+    left.append(stage, hint);
+    const right = el('div','split-settings'), list = el('div','split-groups');
+    const tools = el('div','split-tools'), count = el('strong');
+    const reset = button('Reset groups','btn quiet',() => {
+      choosing = false;
+      groups = [];
+      selected.clear();
+      excluded.clear();
+      onPage.clear();
+      paint();
+    },'rotate-ccw',13);
+    const add = button('Add group','icon-btn',() => { choosing=true; paint(); },'plus',16);
+    const options = el('div','split-tools split-options');
+    const submit = button('Create page and tabs','btn primary',() => {
+      const owner = n => groupOf(n.id) || groupOf(home.get(n.id));
+      const detached = titles.filter(n => excluded.has(n.id) || onPage.has(n.id) ||
+        (groupOf(n.id) && groupOf(n.id)!==groupOf(n.parent))).map(n => n.id);
+      done({
+        linked:keep.input.checked, detached, routeBars:true,
+        groups:groups.map(g => ({
+          name:g.name.trim() || names.get(g.ids[0] || g.layers[0]), ids:g.ids, layers:g.layers,
+          texts:g.texts.filter(k=>!home.has(k) || detached.includes(k)),
+          scales:bars.filter(n=>!excluded.has(n.id) && owner(n)===g).map(n=>n.id),
+        })),
+        pageTexts:[...texts,...titles].filter(n => !excluded.has(n.id) && !groupOf(n.id) &&
+          (onPage.has(n.id) || (!home.has(n.id) && keep.input.checked))).map(n=>n.id),
+      });
+    });
+    tools.append(count,reset,add);
+    right.append(tools,list,options);
+    body.append(left,right);
+    actions.append(keep.holder,button('Cancel','btn secondary',()=>done(null)),submit);
+    function assign(id,target) {
+      const old = groupOf(id);
+      if (old) old.texts = old.texts.filter(k => k !== id);
+      excluded.delete(id);
+      onPage.delete(id);
+      if (target) target.texts.push(id);
+      else if (byId.get(id)?.kind !== 'colorbar') onPage.add(id);
+    }
+    function addRemaining() {
+      for (const id of ids) if (!locked(id) && !excluded.has(id)) groups.push(group([id]));
+      for (const g of doc.groups || []) {
+        const keys = expand([g.id]);
+        const owner = groups.find(item => item.ids.some(k=>keys.includes(k)));
+        if (owner) for (const n of texts) if (keys.includes(n.id) && !groupOf(n.id)) assign(n.id,owner);
+      }
+      finishSelection();
+    }
+    function finishSelection() {
+      choosing=false;
+      selected.clear();
+      paint();
+    }
+    function combine() {
+      const keys = ids.filter(id=>selected.has(id) && !locked(id));
+      const layers = series.filter(n=>selected.has(n.id) && !locked(n.id)).map(n=>n.id);
+      if (!keys.length && !layers.length) return;
+      const next = group(keys,layers);
+      groups.push(next);
+      for (const n of extras) if (selected.has(n.id)) assign(n.id,next);
+      for (const k of keys) excluded.delete(k);
+      finishSelection();
+    }
+    function ungroup(g) {
+      groups = groups.filter(old => old!==g);
+      finishSelection();
+    }
+    function omit() {
+      for (const k of selected) {
+        if (!ids.includes(k)) assign(k,null);
+        excluded.add(k);
+      }
+      groups=groups.filter(g=>!g.ids.some(k=>selected.has(k)));
+      finishSelection();
+    }
+    function toggle(id) {
+      if (locked(id)) return;
+      if (selected.has(id)) selected.delete(id);
+      else selected.add(id);
+      sync();
+    }
+    function sync() {
+      const hasAxis = ids.some(k => selected.has(k)) || series.some(n=>selected.has(n.id));
+      for (const hit of preview.querySelectorAll('button')) setPressed(hit,selected.has(hit.dataset.id));
+      for (const input of list.querySelectorAll('input[type=checkbox]')) input.checked=selected.has(input.value);
+      options.replaceChildren();
+      if (choosing || selected.size) {
+        const create = button('Create group','btn secondary',combine);
+        create.disabled=!hasAxis;
+        options.append(create);
+        if (selected.size) options.append(button('Exclude','btn quiet',omit));
+        options.append(button('Back','btn quiet',finishSelection));
+      }
+      hint.textContent = groups.length > capacity ? 'Choose up to ' + capacity + ' groups.' : 'Drag to group';
+      submit.disabled = choosing || !!selected.size || !groups.length || groups.length > capacity ||
+        (objectMode && !groups.some(g=>g.layers.length));
+    }
+    function paint() {
+      const old = list.scrollTop;
+      count.textContent = choosing ? 'Select objects' : 'Tabs ('+groups.length+')';
+      add.hidden = choosing;
+      reset.hidden=!groups.length && !selected.size;
+      add.disabled = ids.every(locked) && series.every(n=>locked(n.id));
+      preview.replaceChildren(img,band);
+      list.replaceChildren();
+      if (choosing && ids.some(id=>!locked(id)) && ids.length>1)
+        list.append(button('One tab per remaining axes','btn quiet split-remaining',addRemaining,'grid-2x2'));
+      for (const n of objects) {
+        const isText = !ids.includes(n.id);
+        const g = groupOf(n.id);
+        const accessory=home.has(n.id) || n.kind==='legend';
+        const hit=button(names.get(n.id),accessory?'split-accessory':isText?'split-label':'split-hit',
+          e=>{ if(!e.detail) toggle(n.id); });
+        hit.dataset.id=n.id;
+        if(accessory) {
+          hit.dataset.kind=n.kind;
+          hit.title=n.kind==='colorbar' ? 'Drag to a tab. A moved colorbar keeps an independent copy of its scale.' : 'Drag this title to another panel or tab.';
+        }
+        hit.classList.toggle('is-used',locked(n.id));
+        hit.classList.toggle('is-excluded',excluded.has(n.id));
+        hit.disabled=(!isText || n.kind==='legend') && locked(n.id);
+        const [x,y,w,h]=n.box;
+        Object.assign(hit.style,{left:x*100+'%',top:(y+h/2)*100+'%',width:w*100+'%',height:h*100+'%'});
+        hit.replaceChildren();
+        if (g) {
+          hit.dataset.dest=groups.indexOf(g);
+          hit.append(el('b','',String(groups.indexOf(g)+1)));
+        }
+        preview.append(hit);
+        if(choosing && n.kind!=='legend') {
+          const {holder,input}=checkbox(names.get(n.id));
+          holder.classList.add('split-option');
+          input.value=n.id;
+          input.disabled=locked(n.id);
+          input.onchange=()=>toggle(n.id);
+          holder.prepend(icon(n.kind==='colorbar'?'palette':isText?'type':'chart-no-axes-combined',13));
+          list.append(holder);
+        }
+      }
+      if(choosing) for (const ax of axes) {
+        const children=series.filter(n=>n.parent===ax.id);
+        if(!children.length) continue;
+        const detail=el('details','split-object-list');
+        detail.open=axes.length===1;
+        detail.append(el('summary','',names.get(ax.id)+' · '+children.length+' objects'));
+        for (const n of children) {
+          const {holder,input}=checkbox(names.get(n.id));
+          holder.classList.add('split-option','split-layer');
+          input.value=n.id;
+          input.disabled=locked(n.id);
+          input.onchange=()=>toggle(n.id);
+          holder.title=names.get(ax.id)+' · '+names.get(n.id);
+          detail.append(holder);
+        }
+        list.append(detail);
+      }
+      if(!choosing) for(const [i,g] of groups.entries()) {
+        const row=el('div','split-row');
+        row.dataset.dest=i;
+        const name=el('input');
+        name.value=g.name;
+        name.maxLength=100;
+        name.setAttribute('aria-label','Tab '+(i+1)+' name');
+        name.oninput=()=>{g.name=name.value;};
+        const badge=button('Select tab '+(i+1),'split-badge',()=>toggle(g.ids[0]));
+        badge.textContent=String(i+1);
+        badge.disabled=true;
+        row.append(badge,name);
+        row.append(button('Ungroup '+(i+1),'icon-btn',()=>ungroup(g),'ungroup',14));
+        if(g.texts.length || g.layers.length) {
+          const labels=el('div','split-assigned');
+          for(const id of [...g.texts,...g.layers]) {
+            const release=button(names.get(id),'split-tag',()=>{
+              if (g.layers.includes(id)) {
+                g.layers=g.layers.filter(k=>k!==id);
+                if (!g.ids.length && !g.layers.length) return ungroup(g);
+              } else assign(id,null);
+              paint();
+            });
+            release.title=byId.get(id)?.kind==='colorbar'?'Return colorbar to source':'Move '+names.get(id)+' to the page';
+            release.append(icon('x',11));
+            labels.append(release);
+          }
+          row.append(labels);
+        }
+        list.append(row);
+      }
+      list.scrollTop = choosing ? 0 : old;
+      sync();
+    }
+    const coords = e => {
+      const b = preview.getBoundingClientRect();
+      return [(e.clientX-b.left)/b.width,(e.clientY-b.top)/b.height];
+    };
+    function dropAt(event) {
+      const dest=document.elementFromPoint(event.clientX,event.clientY)?.closest('[data-dest]');
+      return dest && body.contains(dest) ? groups[Number(dest.dataset.dest)] : null;
+    }
+    function clearDrag() {
+      band.hidden=true;
+      band.textContent='';
+      band.classList.remove('is-tag');
+      for(const item of body.querySelectorAll('.is-drop')) item.classList.remove('is-drop');
+      drag=null;
+    }
+    stage.addEventListener('pointerdown',e=>{
+      if(e.button!==0 || drag) return;
+      const target = e.target.closest('button');
+      drag={pointer:e.pointerId, start:coords(e), id:target?.dataset.id,
+            text:target?.matches('.split-label,.split-accessory:not([data-kind=legend])'), previous:new Set(selected)};
+      stage.setPointerCapture(e.pointerId);
+      e.preventDefault();
+    });
+    stage.addEventListener('pointermove',e=>{
+      if(!drag || drag.pointer!==e.pointerId) return;
+      const [a,b]=drag.start,[x,y]=coords(e),w=Math.abs(x-a),h=Math.abs(y-b);
+      if(!drag.moved && Math.hypot(w*preview.clientWidth,h*preview.clientHeight)<4) return;
+      drag.moved=true;
+      band.hidden=false;
+      if(drag.text) {
+        const target=dropAt(e);
+        band.textContent=names.get(drag.id);
+        band.classList.add('is-tag');
+        Object.assign(band.style,{left:x*100+'%',top:y*100+'%',width:'auto',height:'auto'});
+        for(const hit of body.querySelectorAll('[data-dest]'))
+          hit.classList.toggle('is-drop',!!target && groups[Number(hit.dataset.dest)]===target);
+        return;
+      }
+      const l=Math.min(x,a),t=Math.min(y,b);
+      Object.assign(band.style,{left:l*100+'%',top:t*100+'%',width:w*100+'%',height:h*100+'%'});
+      selected.clear();
+      if(choosing || e.shiftKey) for(const id of drag.previous) selected.add(id);
+      for (const n of objects) {
+        const [u,v,p,q]=n.box;
+        if (!locked(n.id) && u+p/2>=l && u+p/2<=l+w && v+q/2>=t && v+q/2<=t+h)
+          selected.add(n.id);
+      }
+      sync();
+    });
+    stage.addEventListener('pointerup',e=>{
+      if(!drag || drag.pointer!==e.pointerId) return;
+      const { moved,text,id }=drag;
+      const target = dropAt(e);
+      clearDrag();
+      if(!moved) {
+        if(id && !locked(id)) toggle(id);
+      } else if(text) {
+        assign(id,target);
+        selected.delete(id);
+        paint();
+      } else if(!choosing && (ids.some(k=>selected.has(k)) || series.some(n=>selected.has(n.id)))) combine();
+    });
+    stage.addEventListener('pointercancel',clearDrag);
+    paint();
+  },{wide:true});
+}
 
 function referenceLink(label, url) {
   const link = el('a', '', label);
@@ -375,13 +677,14 @@ export function helpDialog(config) {
     'Help',
     (body, actions, done) => {
       body.classList.add('docs-guide');
-      body.append(
-        el(
-          'p',
-          'note',
-          'PyFigEdit ' + config.version + ' · Python ' + config.python + ' · Matplotlib ' + config.matplotlib
-        )
-      );
+      const request = 'Here are my plotting code and data. Install PyFigEdit, convert the figure and open it for editing.';
+      const card = el('div', 'agent-request');
+      const copy = button('Copy prompt','btn secondary',async () => {
+        if (await copyText(request)) copy.querySelector('span').textContent='Copied';
+      },'copy');
+      card.append(el('p','',request),copy);
+      body.append(el('h3','','Tell your agent'), card,
+        el('p','note','For complex plots, we recommend asking your agent to handle the conversion.'));
       const topic = (label, description, example) => {
         const panel = el('details');
         panel.append(el('summary', '', label), el('p', '', description));
@@ -390,10 +693,10 @@ export function helpDialog(config) {
         return panel;
       };
       const old = topic(
-        'Open an existing figure',
+        'Or open an existing figure yourself',
         'Choose a Python script (.py) or notebook (.ipynb) together with its data, or reopen a project (.pyfig.zip). Open keeps your work in its own tab. Only the untouched starter is replaced. Review the source before clicking Run.'
       );
-      old.open = true;
+      old.classList.add('manual-guide');
       old.append(
         el(
           'p',
@@ -447,7 +750,7 @@ export function helpDialog(config) {
       );
       topic(
         'Surface and camera',
-        'Select a 3D panel and drag the camera sphere. Use the outside ring to roll, arrow keys to nudge and Esc to cancel. Clear Drag on plot to rotate to use only the camera controls. While dragging, the browser draws a reduced preview. Release to draw the full Matplotlib figure. For an image, surface height represents brightness.'
+        'Drag a 3D plot to move its panel. Turn on Camera to rotate it, then press Esc or click Camera again to move it. The sphere and its outer roll ring are always available. Hold the middle mouse button to pan the canvas.'
       );
       const shortcuts = topic('Shortcuts', '');
       const table = el('div', 'shortcut-list');
@@ -456,13 +759,15 @@ export function helpDialog(config) {
         ['Source · Run', 'Ctrl K / Enter'],
         ['Select · Pan · Text', 'V · H · T'],
         ['Group · Ungroup', 'Ctrl G / Ctrl Shift G'],
+        ['Copy selection as PNG', 'Ctrl C'],
         ['Align', 'Ctrl Shift A'],
         ['Undo · Redo', 'Ctrl Z / Ctrl Shift Z'],
         ['X · Y · Box zoom · Pan', 'X · Y · Z · P'],
         ['Limits · Fit data · Color scale', 'D · F · C'],
         ['Inset · Grayscale', 'I · B'],
         ['Snap · Fit view', 'S · 0'],
-        ['Pan · Zoom', 'Space-drag · Wheel'],
+        ['Pan canvas', 'Middle-drag / Space-drag'],
+        ['Zoom canvas', 'Wheel'],
       ])
         table.append(el('span', '', text), el('kbd', '', key));
       shortcuts.append(table);
@@ -470,7 +775,9 @@ export function helpDialog(config) {
       licenses.href = '/static/vendor/NOTICE.txt';
       licenses.target = '_blank';
       licenses.rel = 'noopener noreferrer';
-      body.append(...(config.build ? [el('p', 'note', 'Build ' + config.build)] : []), licenses);
+      old.append(el('p','note','PyFigEdit ' + config.version + ' · Python ' + config.python +
+        ' · Matplotlib ' + config.matplotlib + (config.build ? ' · '+config.build : '')));
+      actions.append(licenses);
       actions.append(button('Close', 'btn primary', () => done(null)));
     },
     { wide: true }

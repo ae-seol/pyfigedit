@@ -596,6 +596,18 @@ export function mergeEdits(previous, patch, scene) {
         const fit = dim + 'fit',
           margin = dim + 'margin';
         const bounds = [dim + 'min', dim + 'max'];
+        if (Object.hasOwn(props, dim + 'scale')) {
+          const scale = props[dim + 'scale'];
+          for (const owner of group) {
+            if (owner !== id) set(owner, dim + 'scale', null);
+            if (scale !== 'symlog' || owner !== id) set(owner, dim + 'linthresh', null);
+            for (const name of bounds) {
+              const old = next[owner]?.[name];
+              if ((scale === 'log' && old <= 0) || (scale === 'logit' && (old <= 0 || old >= 1)))
+                set(owner, name, null);
+            }
+          }
+        }
         if (props[fit] != null) {
           for (const owner of group) for (const name of bounds) set(owner, name, null);
           if (!Object.hasOwn(props, margin)) {
@@ -718,7 +730,15 @@ export function groupSelection(doc, selection, name, id = uid('group:')) {
     if (g.id === sharedParent) children.push(id);
     return { ...g, children };
   });
-  groups.push({ id, name: name || 'Group ' + (doc.groups.length + 1), children: roots });
+  // Splitting and rebuilding several groups leaves the count unchanged.
+  // Pick the first unused label without renaming existing or custom groups.
+  if (!name) {
+    const used = new Set(doc.groups.flatMap((g) => [g.name, doc.names?.[g.id]]));
+    let number = 1;
+    while (used.has('Group ' + number)) number++;
+    name = 'Group ' + number;
+  }
+  groups.push({ id, name, children: roots });
   return { doc: pruneGroups({ ...doc, groups }), selection: [id] };
 }
 

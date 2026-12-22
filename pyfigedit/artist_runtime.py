@@ -124,6 +124,17 @@ def _resolve(fig, key):
     return _child(owner, parts[-1])
 
 
+def _legends(owner):
+    """Keep the primary legend at index zero for existing project IDs."""
+    if isinstance(owner, Figure):
+        return [lg for lg in owner.legends if _native(lg)]
+    main = owner.get_legend()
+    return ([main] if main is not None and _native(main) else []) + [
+        child for child in owner.artists
+        if isinstance(child, Legend) and child is not main and _native(child)
+    ]
+
+
 def _child(owner, child):
     if child in ("barlabel", "barticks"):
         axis = _colorbar_axis(owner)
@@ -164,11 +175,7 @@ def _child(owner, child):
             if not isinstance(x, (PathCollection, QuadMesh)) and _native(x)
         ],
         "text": lambda: [x for x in owner.texts if _native(x)],
-        "legend": lambda: (
-            list(owner.legends)
-            if isinstance(owner, Figure)
-            else ([owner.get_legend()] if owner.get_legend() is not None else [])
-        ),
+        "legend": lambda: _legends(owner),
     }
     for prefix, get_items in groups.items():
         if child.startswith(prefix) and child[len(prefix) :].isdigit():
@@ -417,7 +424,8 @@ def _set_camera(fig, ax, p):
     reveal_box = native and p.get("box3D") and not view._axis3don
     if "box3D" in p:
         view.set_axis_on() if p["box3D"] else view.set_axis_off()
-    view.view_init(elev=elevation, azim=azimuth, roll=roll)
+    vertical = "xyz"[getattr(view, "_vertical_axis", 2)]
+    view.view_init(elev=elevation, azim=azimuth, roll=roll, vertical_axis=vertical)
     if "projection" in p or not native:
         view.set_proj_type(camera)
     if native and "zAspect" in p:
@@ -433,17 +441,51 @@ def _set_camera(fig, ax, p):
     ax._pfe_camera_settings = {k: v for k, v in p.items() if k in ("meshSize", "zAspect", "zLabel")}
 
 
+def _axis_scale(obj, dim, p):
+    name = dim + "scale"
+    threshold = dim + "linthresh"
+    if name not in p and threshold not in p:
+        return
+    axis = getattr(obj, dim + "axis", None)
+    spatial = obj.name == "3d"
+    if axis is None or (spatial and not hasattr(obj, "_get_scaled_limits")):
+        raise ValueError("This Matplotlib version does not support 3D scale changes.")
+    scale = p.get(name, axis.get_scale())
+    if scale == axis.get_scale() and (scale != "symlog" or threshold not in p):
+        return
+    params = {}
+    if scale == "symlog" and threshold in p:
+        params["linthresh"] = p[threshold]
+        if axis.get_scale() == "symlog":
+            transform = axis.get_transform()
+            params.update(base=transform.base, linscale=transform.linscale)
+    getattr(obj, "set_" + name)(scale, **params)
+    if scale not in ("log", "logit"):
+        return
+    lo, hi = getattr(obj, "get_" + dim + "lim")()
+    if min(lo, hi) > 0 and (scale == "log" or max(lo, hi) < 1):
+        return
+    # A fixed linear view can keep invalid endpoints after set_*scale.
+    # Fit only where an endpoint was not supplied by the user.
+    if not all(dim + side in p for side in ("min", "max")):
+        fit = _fit_spatial if spatial else _fit_view
+        try:
+            lo, hi = fit(obj, dim, "data", 0.05)
+        except ValueError as exc:
+            raise ValueError(f"Cannot fit {dim.upper()} to {scale}. Check the data or try SymLog.") from exc
+    lo, hi = p.get(dim + "min", lo), p.get(dim + "max", hi)
+    if min(lo, hi) <= 0 or (scale == "logit" and max(lo, hi) >= 1):
+        raise ValueError(f"Check the {dim.upper()} limits for {scale} or try SymLog.")
+    getattr(obj, "set_" + dim + "lim")(lo, hi, **({"view_margin": 0} if spatial else {}))
+
+
 def _edit_axes(fig, obj, p):
     _position(fig, obj, p)
     _common(obj, p, ("visible", "zorder"))
     _preserve_explicit_limits(obj, p)
-    if "zscale" in p:
-        if obj.name != "3d" or not hasattr(obj, "_get_scaled_limits"):
-            raise ValueError("This plot does not support a Z scale change.")
-        obj.set_zscale(p["zscale"])
+    _axis_scale(obj, "z", p)
     for axis in ("x", "y"):
-        if axis + "scale" in p and p[axis + "scale"] != getattr(obj, "get_" + axis + "scale")():
-            getattr(obj, "set_" + axis + "scale")(p[axis + "scale"])
+        _axis_scale(obj, axis, p)
         lo, hi = axis + "min", axis + "max"
         if lo in p or hi in p:
             limits = getattr(obj, "get_" + axis + "lim")()
@@ -671,6 +713,18 @@ def _edit_color_scales(fig, specs):
 
 def _edit_scatter(fig, obj, p):
     _common(obj, p, ("label", "alpha", "visible", "zorder", "rasterized"))
+    if "marker" in p:
+        from matplotlib.markers import MarkerStyle
+
+        marker = MarkerStyle(p["marker"])
+        obj.set_paths([marker.get_path().transformed(marker.get_transform())])
+        if not marker.is_filled():
+            if not len(obj.get_edgecolors()) and "edgecolor" not in p:
+                obj.set_edgecolor("face")
+            if not np.any(obj.get_linewidths()) and "linewidth" not in p:
+                obj.set_linewidth(0.8)
+    if "linewidth" in p:
+        obj.set_linewidth(p["linewidth"])
     if "color" in p:
         if obj.get_array() is not None:
             raise ValueError(
@@ -689,7 +743,175 @@ def _edit_image(fig, obj, p):
     _mapped(obj, p)
 
 
+def _error_style(stem, style):
+    """Restyle uncertainty glyphs while keeping every measured endpoint."""
+    from matplotlib.collections import PolyCollection
+
+    ax = stem.axes
+    for group in ax.containers:
+        if not isinstance(group, ErrorbarContainer) or stem not in group.lines[2]:
+            continue
+        line, caps, bars = group.lines
+        index = bars.index(stem)
+        horizontal = group.has_xerr and index == 0
+        if len(caps) not in (0, 2 * len(bars)):
+            raise ValueError("Edit one-sided limit caps individually.")
+        parts = caps[index * 2 : index * 2 + 2]
+        for child in getattr(stem, "_pfe_error_artists", []):
+            child.remove()
+        stem._pfe_error_artists = []
+        stem._pfe_error_style = style
+        if line is not None:
+            line._pfe_error_style = style
+        stem.set_visible(style not in ("band", "hidden"))
+        for cap in parts:
+            cap.set_visible(False)
+        if style in ("bars", "hidden"):
+            return
+        segments = stem.get_segments()
+        pair = np.asarray(
+            [s if np.shape(s) == (2, 2) else np.full((2, 2), np.nan) for s in segments]
+        )
+        if not len(pair):
+            return
+        colors = stem.get_edgecolors()
+        ink = colors[0] if len(colors) else "#333333"
+        if style == "band":
+            # Adjacent endpoint pairs form patches. A missing error value
+            # breaks the band instead of bridging the gap.
+            keep = np.isfinite(pair).all(axis=(1, 2))
+            runs = np.split(pair, np.flatnonzero(~keep) + 1)
+            faces = []
+            for run in runs:
+                run = run[np.isfinite(run).all(axis=(1, 2))]
+                if len(run) > 1:
+                    faces.append(np.concatenate((run[:, 0], run[::-1, 1])))
+            if not faces:
+                raise ValueError("An error band needs at least two consecutive intervals.")
+            band = PolyCollection(
+                faces,
+                facecolors=[ink],
+                alpha=float(to_rgba(ink)[3]) * 0.22,
+                edgecolors="none",
+                zorder=stem.get_zorder() - 0.1,
+            )
+            band._pfe_overlay_owner = "error-band"
+            ax.add_collection(band, autolim=False)
+            stem._pfe_error_artists.append(band)
+            return
+        markers = {
+            "caps": ("|", "|") if horizontal else ("_", "_"),
+            "dots": ("o", "o"),
+            "triangles": ("<", ">") if horizontal else ("v", "^"),
+        }
+        for i, marker in enumerate(markers[style]):
+            if parts:
+                parts[i].set_marker(marker)
+                parts[i].set_visible(True)
+            else:
+                cap = Line2D(
+                    *pair[:, i].T,
+                    marker=marker,
+                    markersize=6,
+                    linestyle="none",
+                    color=ink,
+                    zorder=stem.get_zorder(),
+                )
+                cap._pfe_overlay_owner = "error-cap"
+                ax.add_artist(cap)
+                stem._pfe_error_artists.append(cap)
+        return
+    raise ValueError("Select an error-bar series.")
+
+
+def _surface_options(obj, p):
+    if type(obj).__name__ != "Poly3DCollection":
+        raise ValueError("Select a native 3D surface.")
+    style = {
+        k: p[k]
+        for k in ("surfaceMode", "meshColor", "meshWidth", "meshStyle", "depthSort")
+        if k in p
+    }
+    mode = style.get("surfaceMode", "source")
+    if mode == "mesh":
+        obj.set_facecolor("none")
+        if hasattr(obj, "_segslices") and not len(obj._facecolor3d):
+            # Matplotlib 3.10 zips faces with their colors before sorting.
+            # Keep one transparent entry for that sort, even for wireframes.
+            obj._facecolor3d = np.zeros((1, 4))
+    if mode == "solid":
+        obj.set_edgecolor("none")
+        obj.set_linewidth(0)
+    elif mode in ("mesh", "both") or style.keys() & {"meshColor", "meshWidth", "meshStyle"}:
+        edge = obj._edgecolor3d
+        color = edge[0] if not isinstance(edge, str) and len(edge) else "#354d65"
+        width = obj.get_linewidths()
+        obj.set_edgecolor(style.get("meshColor", color))
+        obj.set_linewidth(
+            style.get("meshWidth", float(width[0]) if len(width) and width[0] > 0 else 0.5)
+        )
+        if "meshStyle" in style:
+            obj.set_linestyle(style["meshStyle"])
+        if mode == "source":
+            style["surfaceMode"] = "both"
+    if "depthSort" in style:
+        obj.set_zsort(style["depthSort"])
+    obj._pfe_surface_style = style
+
+
+def _subdivide_contours(obj, count):
+    if not hasattr(obj, "_pfe_level_grid"):
+        raise ValueError("Finer contours require the original field on a grid.")
+    old = getattr(obj, "_pfe_extra_contours", None)
+    if old is not None:
+        old.remove()
+        del obj._pfe_extra_contours
+    obj._pfe_level_density = count
+    if count == "1" or not obj.get_visible():
+        return
+    levels = np.array(obj.levels, float)
+    if len(levels) * int(count) > 2048:
+        raise ValueError("Choose fewer contour intervals.")
+    steps = np.arange(1, int(count)) / int(count)
+    mid = (levels[:-1, None] + np.diff(levels)[:, None] * steps).ravel()
+    ax = obj.axes
+    dims = "xyz" if ax.name == "3d" else "xy"
+    limits = {d: getattr(ax, "get_" + d + "lim")() for d in dims}
+    extra = ax.contour(
+        *obj._pfe_level_grid,
+        levels=mid,
+        cmap=obj.get_cmap(),
+        norm=obj.norm,
+        linewidths=obj.get_linewidths(),
+        alpha=obj.get_alpha(),
+        zorder=obj.get_zorder(),
+    )
+    extra._pfe_overlay_owner = "contour-density"
+    obj._pfe_extra_contours = extra
+    for d, span in limits.items():
+        if getattr(ax, "get_" + d + "lim")() != span:
+            getattr(ax, "set_" + d + "lim")(
+                *span, auto=None, **({"view_margin": 0} if ax.name == "3d" else {})
+            )
+
+
 def _edit_patch(fig, obj, p):
+    if p.keys() & {"vectorLength", "headRatio", "pivot", "normalize"}:
+        if not hasattr(obj, "_pfe_vectors"):
+            raise ValueError("Arrow controls require the original XYZ and UVW vectors.")
+        origins, vectors, previous = obj._pfe_vectors
+        spec = {
+            "length": p.get("vectorLength", previous["length"]),
+            "arrow_length_ratio": p.get("headRatio", previous["arrow_length_ratio"]),
+            "pivot": p.get("pivot", previous["pivot"]),
+            "normalize": p.get("normalize", previous["normalize"]),
+        }
+        # Build display segments on a private axes so source limits, ordering,
+        # colors, the legend and the original XYZ/UVW arrays stay untouched.
+        scratch = Figure(layout="none").add_subplot(projection="3d")
+        glyphs = scratch.quiver(*origins.T, *vectors.T, **spec)
+        obj.set_segments(glyphs._segments3d)
+        obj._pfe_vectors = (origins, vectors, spec)
     _mapped(obj, p)
     if isinstance(obj, Collection) and str(p.get("linestyle", "")).lower() == "none":
         # Matplotlib collections normalize "none" to a solid dash pattern.
@@ -718,6 +940,12 @@ def _edit_patch(fig, obj, p):
             "rasterized",
         ),
     )
+    if "errorStyle" in p:
+        _error_style(obj, p["errorStyle"])
+    if p.keys() & {"surfaceMode","meshColor","meshWidth","meshStyle","depthSort"}:
+        _surface_options(obj,p)
+    if "levelDensity" in p:
+        _subdivide_contours(obj,p["levelDensity"])
 
 
 def _edit_bar(fig, obj, p):
@@ -878,9 +1106,7 @@ def _edit_ticks(fig, obj, p):
 def _legend_sources(fig):
     pairs = []
     for owner in [fig] + _axes(fig):
-        legends = (
-            owner.legends if owner is fig else ([owner.get_legend()] if owner.get_legend() else [])
-        )
+        legends = _legends(owner)
         handles, labels = ([], []) if owner is fig else owner.get_legend_handles_labels()
         if owner is fig:
             for ax in _axes(fig):
@@ -1050,6 +1276,10 @@ def _copy_legend_style(dest, source, p, markerscale):
                 value = value[0] if len(value) else "none"
             getattr(dest, "set_" + prop)(value)
     elif isinstance(dest, PathCollection) and isinstance(source, PathCollection):
+        if "marker" in p:
+            dest.set_paths(source.get_paths())
+        if "linewidth" in p:
+            dest.set_linewidth(source.get_linewidths()[:1])
         if any(key in p for key in ("color", "cmap", "vmin", "vmax")):
             source.update_scalarmappable()
             colors = source.get_facecolors()
@@ -1452,7 +1682,9 @@ def _publication_overlay(fig, key, p, previous):
             p["text"] = f"({_format_value(ax.xaxis, x)}, {_format_value(ax.yaxis, y)})"
         arrow = (
             dict(
-                arrowstyle="->",
+                arrowstyle=p.get("arrowStyle", "->"),
+                mutation_scale=p.get("headSize", p.get("size", 12)),
+                connectionstyle=f"arc3,rad={p.get('curvature', 0)}",
                 color=p.get("color", "#222222"),
                 **{k: p[k] for k in ("alpha",) if k in p},
             )
@@ -1551,6 +1783,37 @@ def _publication_overlay(fig, key, p, previous):
     return _tag_overlay(obj, key, p)
 
 
+def _legend_entry(fig, key, p):
+    """Give one label and its actual handle artwork an independent native legend."""
+    import copy
+
+    source = _resolve(fig, p["legendSource"])
+    index = p["entryIndex"]
+    if not isinstance(source, Legend) or type(index) is not int or index < 0:
+        raise ValueError("Invalid source legend or entry index.")
+    rows = [row for column in source._legend_handle_box.get_children()
+            for row in column.get_children()]
+    if index >= len(rows) or index >= len(source.texts):
+        raise ValueError("Legend entry no longer exists.")
+    owner = source.axes if source.axes is not None else fig
+    transform = owner.transAxes if owner is not fig else fig.transFigure
+    memo = {id(fig): fig, id(owner): owner, id(source): source}
+    row = copy.deepcopy(rows[index], memo)
+    text = memo[id(source.texts[index])]
+    entry = Legend(
+        owner, [Line2D([], [])], [text.get_text()], prop=text.get_fontproperties(),
+        frameon=False, loc="upper left", borderpad=0, borderaxespad=0,
+        bbox_to_anchor=(p["x"], 1 - p["y"]), bbox_transform=transform,
+    )
+    entry._legend_handle_box.get_children()[0]._children = [row]
+    entry.texts = [text]
+    entry.legend_handles = [memo.get(id(source.legend_handles[index]))]
+    entry.set_zorder(source.get_zorder())
+    owner.add_artist(entry)
+    _edit_legend(fig, entry, p)
+    return _tag_overlay(entry, key, p)
+
+
 def _new(fig, key, p):
     previous_items = fig.findobj(lambda item: item.get_gid() == key)
     for previous in previous_items:
@@ -1565,6 +1828,8 @@ def _new(fig, key, p):
     x, y = float(p.get("x", 0.5)), float(p.get("y", 0.5))
     w, h = float(p.get("w", 0.1)), float(p.get("h", 0.1))
     style = {k: p[k] for k in ("alpha", "visible", "zorder") if k in p}
+    if kind == "legend":
+        return _legend_entry(fig, key, p)
     if kind == "panel":
         obj = fig._pyfigedit_place(fig, key, p)
     elif kind == "note":
@@ -1572,7 +1837,8 @@ def _new(fig, key, p):
         if "panel" in p:
             target = _panel(fig, p["panel"])
             transform = target.transAxes
-        obj = target.text(
+        draw_text = target.text2D if getattr(target, "name", None) == "3d" else target.text
+        obj = draw_text(
             x,
             1 - y,
             str(p.get("text", "Text")),
@@ -1594,11 +1860,15 @@ def _new(fig, key, p):
             }
         )
         if kind in ("arrow", "segment"):
+            head = p.get("arrowStyle", "->") if kind == "arrow" else "-"
+            if "|" in head and style["facecolor"] == "none":
+                style["facecolor"] = style["edgecolor"]
             obj = FancyArrowPatch(
                 (x, 1 - y),
                 (x + w, 1 - y - h),
-                arrowstyle="->" if kind == "arrow" else "-",
-                mutation_scale=12,
+                arrowstyle=head,
+                mutation_scale=p.get("headSize", 12),
+                connectionstyle=f"arc3,rad={p.get('curvature', 0)}",
                 shrinkA=0,
                 shrinkB=0,
                 transform=fig.transFigure,

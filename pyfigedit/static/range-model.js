@@ -110,6 +110,10 @@ export function dataAt(axis, t) {
   if (scale === 'log') {
     forward = Math.log;
     inverse = Math.exp;
+  } else if (scale === 'asinh') {
+    const width = axis.linearWidth || 1;
+    forward = x => Math.asinh(x / width);
+    inverse = x => width * Math.sinh(x);
   } else if (scale === 'symlog') {
     const { linthresh: l, linscale, base } = axis;
     const a = linscale / (1 - 1 / base);
@@ -138,7 +142,9 @@ export function cursorText(panel, point) {
     const shown =
       axis.unit === 'date'
         ? showEndpoint(Math.round((value - axis.epoch) * 86400) / 86400 + axis.epoch, axis)
-        : String(Number(value.toPrecision(6)));
+        : value && (Math.abs(value) < 0.0001 || Math.abs(value) >= 1e7)
+          ? value.toExponential(4).replace(/\.?0+e/, 'e')
+          : String(Number(value.toFixed(4)));
     output.push(dim.toUpperCase() + ' ' + shown);
   }
   return output.join('   ');
@@ -165,8 +171,9 @@ export function limitPatch(nodes, ids, referenceId, rules, locked = []) {
     throw new Error('Z limits need a 3D reference panel.');
   for (const dim of dims) {
     const rule = rules[dim] || {};
-    if (!rule.mode || rule.mode === 'keep') continue;
+    if ((!rule.mode || rule.mode === 'keep') && !rule.scale && rule.threshold == null) continue;
     const source = axisInfo(anchor, dim);
+    if (rule.scale) source.scale = rule.scale;
     const seen = new Set();
     for (const id of targetIds) {
       const node = nodes.get(id);
@@ -176,6 +183,22 @@ export function limitPatch(nodes, ids, referenceId, rules, locked = []) {
       if (group.some((item) => locked.includes(item))) throw new Error('A panel or shared axis is locked.');
       for (const item of group) seen.add(item);
       const axis = axisInfo(node, dim);
+      if (rule.scale || rule.threshold != null) {
+        const name = dim + 'scale';
+        if (node.kind !== 'axes' || axis.unit || !node.props?.[name])
+          throw new Error('Choose numeric axes with editable scales.');
+        const scale = rule.scale || axis.scale;
+        if (!['linear','log','symlog',...(dimensions(node).length === 2 ? ['logit','asinh'] : [])].includes(scale))
+          throw new Error('Unsupported scale for these axes.');
+        if (axis.scale !== scale) (patch[id] ||= {})[name] = scale;
+        if (scale === 'symlog' && rule.threshold != null) {
+          const threshold = Number(rule.threshold);
+          if (!(Number.isFinite(threshold) && threshold > 0)) throw new Error('SymLog needs a positive threshold.');
+          (patch[id] ||= {})[dim + 'linthresh'] = threshold;
+        }
+        axis.scale = scale;
+      }
+      if (!rule.mode || rule.mode === 'keep') continue;
       const min = dim + 'min',
         max = dim + 'max',
         fit = dim + 'fit',

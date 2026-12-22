@@ -26,6 +26,7 @@ const isNodeGeometry = (node, key) =>
   (node.kind === 'pointlabel' && ['dataX', 'dataY'].includes(key)) ||
   (node.kind === 'scalebar' && key === 'length');
 const colorKeys = new Set([
+  'meshColor',
   'color',
   'facecolor',
   'edgecolor',
@@ -172,6 +173,17 @@ const markerOptions = [
   ['|', 'Vertical line'],
   ['_', 'Horizontal line'],
 ];
+const errorTypes = {
+  key:'errorStyle', label:'Error type', type:'select', preview:'error', options:[
+    ['source','Original'], ['caps','Capped'], ['bars','Bars only'], ['dots','Dot ends'],
+    ['triangles','Arrow ends'], ['band','Shaded band'], ['hidden','Hidden'],
+  ]
+};
+const hatchOptions = [
+  ['', 'None'], ['/', 'Rising'], ['//','Dense rising'], ['\\','Falling'], ['x','Crosshatch'],
+  ['|','Vertical'], ['-','Horizontal'], ['+','Grid'], ['.', 'Dots'], ['..','Dense dots'],
+  ['o','Circles'], ['O','Rings'], ['*','Stars'],
+];
 const tickFormats = [
   ['', 'Auto'],
   ['{x:g}', 'General · 1234'],
@@ -211,6 +223,14 @@ const opacity = num('alpha', 'Opacity', '%', 1, {
   help: alphaHelp,
 });
 const visibility = [bool('visible', 'Show'), num('zorder', 'Z-order', '', 1)];
+const arrowHeads = section('arrow-heads', 'Arrow', [
+  choice('arrowStyle', 'Arrowheads', [
+    ['->', 'End  →'], ['<-', 'Start  ←'], ['<->', 'Both  ↔'],
+    ['-|>', 'Filled end'], ['<|-', 'Filled start'], ['<|-|>', 'Filled both'], ['-', 'None'],
+  ]),
+  num('headSize', 'Head size', 'pt', 1, { min: 0.1 }),
+  num('curvature', 'Curve', '', 0.05, { min: -2, max: 2 }),
+]);
 const vectorOutput = section('vectorOutput', 'PDF · SVG · EPS', [
   bool('rasterized', 'Rasterize', {
     help: 'Rasterize this series at export dpi. Individual samples remain editable in PyFigEdit.',
@@ -254,6 +274,7 @@ function definitions(node) {
   if (node.errorSeries && node.typeName === 'Error bars')
     return [
       section('stroke', 'Error bars', [
+        errorTypes,
         color('edgecolor', 'Color'),
         num('linewidth', 'Width', 'pt', 0.1, { min: 0 }),
         choice('linestyle', 'Line style', dashOptions, { preview: 'line' }),
@@ -265,6 +286,7 @@ function definitions(node) {
   if (node.errorSeries && node.typeName === 'Error cap')
     return [
       section('marker', 'Error cap', [
+        choice('marker', 'Cap shape', markerOptions, { preview:'marker' }),
         color('markeredgecolor', 'Color'),
         num('markersize', 'Size', 'pt', 0.5, { min: 0 }),
         opacity,
@@ -317,6 +339,7 @@ function definitions(node) {
         dataNum('dataY', 'Y value'),
         bool('arrow', 'Arrow'),
       ]),
+      arrowHeads,
       ...base.slice(1),
     ];
   }
@@ -423,11 +446,13 @@ function definitions(node) {
           ['linear', 'Linear'],
           ['log', 'Log'],
           ['symlog', 'SymLog'],
+          ...(!node.props.native3D ? [['logit', 'Logit'], ['asinh', 'Asinh']] : []),
         ]),
         choice('yscale', 'Y scale', [
           ['linear', 'Linear'],
           ['log', 'Log'],
           ['symlog', 'SymLog'],
+          ...(!node.props.native3D ? [['logit', 'Logit'], ['asinh', 'Asinh']] : []),
         ]),
         choice('zscale', 'Z scale', [
           ['linear', 'Linear'],
@@ -536,6 +561,7 @@ function definitions(node) {
     ];
   if (kind === 'line')
     return [
+      ...(node.typeName === 'Measurements' ? [section('errors','Uncertainty',[errorTypes])] : []),
       section('line', 'Line', [
         color('color', 'Color'),
         num('linewidth', 'Width', 'pt', 0.1, { min: 0 }),
@@ -558,8 +584,10 @@ function definitions(node) {
   if (kind === 'scatter')
     return [
       section('scatter', 'Points', [
+        choice('marker', 'Shape', markerOptions.slice(1), {preview:'marker'}),
         color('color', 'Fill'),
         color('edgecolor', 'Border'),
+        num('linewidth', 'Border width', 'pt', 0.1, {min:0}),
         num('size', 'Area', 'pt²', 1, { min: 0 }),
         opacity,
       ]),
@@ -584,12 +612,60 @@ function definitions(node) {
       ]),
       vectorOutput,
     ];
+  if (kind === 'patch' && own(node.props, 'surfaceMode'))
+    return [
+      section('surface-display','3D surface',[
+        choice('surfaceMode','Display',[
+          ['source','Original'],['solid','Surface'],['both','Surface + mesh'],['mesh','Mesh only'],
+        ],{preview:'surface'}),
+        color('facecolor','Fill'),
+        ...cmapFields,
+        opacity,
+        choice('depthSort','Depth sort',[['average','Average'],['min','Minimum'],['max','Maximum']]),
+      ]),
+      section('mesh','Mesh grid',[
+        color('meshColor','Grid color'),
+        num('meshWidth','Grid width','pt',0.1,{min:0,max:200}),
+        choice('meshStyle','Grid style',dashOptions.slice(0,4),{preview:'line'}),
+      ]),
+      section('appearance','Show',visibility),
+      vectorOutput,
+    ];
+  if (kind === 'patch' && own(node.props,'levelDensity'))
+    return [
+      section('contour','Contours',[
+        choice('levelDensity','Spacing',[['1','Original'],['2','Half spacing'],['4','Quarter spacing']],{
+          preview:'contours',help:'Compute intermediate lines from the original XYZ field. Denser levels can take longer to render.',
+        }),
+        num('linewidth','Width','pt',0.1,{min:0}),
+        opacity, ...cmapFields,
+      ]),
+      section('appearance','Show',visibility),
+      vectorOutput,
+    ];
+  if (kind === 'patch' && own(node.props, 'vectorLength'))
+    return [
+      section('vector-shape', '3D arrows', [
+        num('vectorLength', 'Length', '×', 0.05, { min: 0.000001 }),
+        num('headRatio', 'Head length', '%', 1, { min: 0, max: 1, factor: 100 }),
+        choice('pivot', 'Anchor', [['tail','Tail'], ['middle','Middle'], ['tip','Tip']]),
+        bool('normalize', 'Equal lengths', { help: 'Normalize the displayed arrows. Source magnitudes stay intact.' }),
+      ]),
+      section('stroke', 'Stroke', [
+        color('edgecolor', 'Color'),
+        num('linewidth', 'Width', 'pt', 0.1, { min: 0 }),
+        choice('linestyle', 'Line style', dashOptions, { preview: 'line' }),
+        opacity,
+      ]),
+      section('appearance', 'Show', [text('label', 'Legend label'), ...visibility]),
+      vectorOutput,
+    ];
   if (kind === 'bar' || kind === 'patch')
     return [
       section('mapping', 'Color range', cmapFields),
       section('fill', 'Fill', [
         color('facecolor', 'Color'),
-        text('hatch', 'Hatch', { placeholder: '/, //, x, ..' }),
+        choice('hatch', 'Hatch', hatchOptions, {preview:'hatch'}),
         opacity,
       ]),
       section('stroke', 'Border', [
@@ -627,7 +703,7 @@ function definitions(node) {
         ...font,
         text('entryfamilies', 'Per entry', {
           multiline: true,
-          placeholder: 'One font per line. Leave blank to inherit.',
+          placeholder: 'One font per label, in order. Blank lines use Entry font.',
         }),
       ]),
       section('legend-title', 'Title', [
@@ -664,6 +740,7 @@ function definitions(node) {
     ];
   if (['arrow', 'segment', 'rect', 'ellipse'].includes(kind))
     return [
+      ...(kind === 'arrow' ? [arrowHeads] : []),
       section(
         'position',
         'Position & size',
@@ -883,13 +960,13 @@ function same(a, b) {
 function pretty(number) {
   if (!finite(number)) return String(number ?? '');
   if (number === 0) return '0';
-  if (Math.abs(number) >= 1e7 || Math.abs(number) < 1e-5)
+  if (Math.abs(number) >= 1e7 || Math.abs(number) < 1e-4)
     return number.toExponential(4).replace(/\.?0+e/, 'e');
-  return String(Number(number.toPrecision(9)));
+  return String(Number(number.toFixed(4)));
 }
 export function formatGeometry(number) {
   if (!finite(number)) return '';
-  const rounded = Number(number.toFixed(3));
+  const rounded = Number(number.toFixed(4));
   return rounded === 0 && number !== 0 ? number.toExponential(2).replace(/\.?0+e/, 'e') : String(rounded);
 }
 function safeColors(colors) {
@@ -949,6 +1026,7 @@ export function createInspector(host, callbacks = {}) {
   let paletteSource = null,
     paletteCache = null;
   let limitsButton, colorLimitsButton, colorGroup, matchColor, matchPanels;
+  let updatePosition, positionOpen=false, positionUnit='mm';
   function related(patches) {
     const id = nodes[0]?.id;
     let result = matchColor?.checked ? withSeriesColor(patches, id, colorGroup) : patches;
@@ -1062,11 +1140,7 @@ export function createInspector(host, callbacks = {}) {
     normalizedGeometryKeys.has(definition.key) ||
     (['width', 'height'].includes(definition.key) && definition.unit === 'mm')
       ? formatGeometry(value * (definition.factor || 1))
-      : definition.scientific
-        ? finite(value) && /^[xyzv](?:min|max)$/.test(definition.key)
-          ? String(Number(value.toPrecision(9)))
-          : String(value)
-        : pretty(value * (definition.factor || 1));
+      : pretty(value * (definition.factor || 1));
   const presented = (node, key) =>
     colorKeys.has(key) ? colorPresentation(current(node, key), node.props?.[key]) : current(node, key);
   const numericBaseline = (node, key) => {
@@ -1238,6 +1312,38 @@ export function createInspector(host, callbacks = {}) {
       else {
         draw('circle', { cx: x, cy: 10, r: 6.5 });
         draw('path', { d: 'M' + (x - 4.5) + ' 14.5l9 -9' });
+      }
+    } else if (kind === 'surface') {
+      if (value !== 'mesh') draw('path',{d:'M1 8L12 2L23 8L12 18Z',fill:'#6b99df',stroke:'#3c6092','stroke-width':1});
+      if (value==='both'||value==='mesh')
+        draw('path',{d:'M1 8L12 2L23 8L12 18Z M4.7 6L15.7 14.7M8.3 4L19.3 11.3M15.7 4L4.7 11.3M19.3 6L8.3 14.7','stroke-width':1});
+      if(value==='source') draw('path',{d:'M1 8L12 11L23 8M12 2V18','stroke-width':1});
+    } else if (kind==='contours') {
+      for(let i=0;i<Number(value)+1;i++) draw('ellipse',{cx:12,cy:10,rx:10-i*2,ry:8-i*1.6,'stroke-width':1});
+    } else if (kind === 'hatch') {
+      draw('rect',{x:1,y:2,width:22,height:16,rx:1,'stroke-width':0.8});
+      for (let i = -16; i <= 22; i += value.length > 1 ? 4 : 7) {
+        const x = Math.max(0,i), y = Math.min(i+16,22);
+        if (value.includes('/') || value === 'x') draw('path',{d:`M${x+1} ${18-x+i}L${y+1} ${18-y+i}`, 'stroke-width':1});
+        if (value.includes('\\') || value === 'x') draw('path',{d:`M${x+1} ${2+x-i}L${y+1} ${2+y-i}`, 'stroke-width':1});
+      }
+      for (let x=5;x<23;x+=6) if (['|','+'].includes(value)) draw('path',{d:`M${x} 2v16`,'stroke-width':1});
+      for (let y=5;y<18;y+=5) if (['-','+'].includes(value)) draw('path',{d:`M1 ${y}h22`,'stroke-width':1});
+      if (['.','..','o','O','*'].includes(value))
+        for(let x=5;x<22;x+=value==='..'?4:7) for(let y=6;y<18;y+=value==='..'?4:8) {
+          if (value==='*') draw('path',{d:`M${x-2} ${y}h4m-2 -2v4m-2 -4l4 4m0 -4l-4 4`, 'stroke-width':0.85});
+          else draw('circle',{cx:x,cy:y,r:value==='O'?2.6:value==='o'?1.7:0.8,fill:value.includes('.')?'currentColor':'none','stroke-width':0.8});
+        }
+    } else if (kind === 'error') {
+      if (value === 'band') {
+        draw('path',{d:'M1 8L12 3L23 5V13L12 11L1 17Z',fill:'currentColor',opacity:0.24});
+        draw('path',{d:'M1 13L12 7L23 9'});
+      } else if(value === 'hidden') draw('path',{d:'M4 16L20 4'});
+      else {
+        draw('path',{d:'M12 3V17'});
+        if (['source','caps'].includes(value)) draw('path',{d:'M6 3H18M6 17H18'});
+        if (value==='dots') for (const cy of [3,17]) draw('circle',{cx:12,cy,r:2,fill:'currentColor'});
+        if (value==='triangles') draw('path',{d:'M9 6L12 2L15 6ZM9 14L12 18L15 14Z',fill:'currentColor'});
       }
     } else if (wide) {
       const dash = { '--': '8 5', '-.': '9 4 2 4', ':': '1 5' }[value];
@@ -1526,6 +1632,29 @@ export function createInspector(host, callbacks = {}) {
   function immediate(definition, value) {
     finish();
     const key = definition.key;
+    if (['meshColor','meshWidth','meshStyle'].includes(key) && nodes.some(n => current(n,'surfaceMode') === 'solid')) {
+      callbacks.onCommit?.(Object.fromEntries(nodes.map(n => [n.id,{
+        [key]:value, ...(current(n,'surfaceMode') === 'solid' ? {surfaceMode:'both'} : {}),
+      }])), 'Change mesh');
+      return;
+    }
+    if (key === 'surfaceMode' && value==='source') {
+      callbacks.onCommit?.(Object.fromEntries(nodes.map(n=>[n.id,{
+        surfaceMode:null,meshColor:null,meshWidth:null,meshStyle:null,depthSort:null,
+      }])), 'Restore surface');
+      return;
+    }
+    if (key === 'errorStyle') {
+      const patches = {};
+      for (const n of nodes) {
+        const bars = n.typeName === 'Measurements' ? state.scene.nodes.filter(
+          other => other.parent === n.parent && other.errorSeries === n.errorSeries && other.typeName === 'Error bars'
+        ) : [n];
+        for (const bar of bars) patches[bar.id] = {errorStyle:value === 'source' ? null : value};
+      }
+      callbacks.onCommit?.(patches, 'Change error type');
+      return;
+    }
     if (nodes.every((node) => same(current(node, key), value))) return;
     const patches = Object.fromEntries(
       nodes.filter((node) => !same(current(node, key), value)).map((node) => [node.id, { [key]: value }])
@@ -2158,8 +2287,24 @@ export function createInspector(host, callbacks = {}) {
       );
       wrapper.append(input);
       const chooser = attachChooser(wrapper, input, definition.preview);
-      row.append(wrapper);
+      let pattern;
+      if (definition.key === 'hatch') {
+        pattern = make('input','pi-input');
+        pattern.setAttribute('aria-label', 'Custom hatch');
+        pattern.placeholder = 'Custom';
+        pattern.maxLength = 40;
+        pattern.title = 'Combine hatch symbols or repeat them for a denser pattern.';
+        listen(pattern,'keydown',event => {
+          event.stopPropagation();
+          if (event.key === 'Enter') pattern.blur();
+        });
+        listen(pattern,'change',()=>immediate(definition,pattern.value));
+        const both = make('div','pi-hatch-field');
+        both.append(wrapper,pattern);
+        row.append(both);
+      } else row.append(wrapper);
       update = (value) => {
+        if (pattern && document.activeElement !== pattern) pattern.value = value === MIXED ? '' : value || '';
         let missing = input.querySelector('option[data-extra]');
         if (missing) missing.remove();
         if (value === MIXED || ![...input.options].some((o) => o.value === String(value))) {
@@ -2346,6 +2491,28 @@ export function createInspector(host, callbacks = {}) {
         wrapper.append(math);
       }
       if (definition.unit) wrapper.append(make('span', 'pi-unit', definition.unit));
+      if (type === 'number' && definition.unit === 'pt' &&
+          ['size', 'titlesize', 'ticksize', 'labelsize'].includes(definition.key)) {
+        wrapper.classList.add('pi-font-size');
+        for (const direction of [-1, 1]) {
+          const step = make('button', 'pi-font-step', direction > 0 ? '+' : '−');
+          step.type = 'button';
+          const change = direction > 0 ? 'Increase' : 'Decrease';
+          step.setAttribute('aria-label', change + ' font size · ' + definition.label);
+          step.title = change + ' by 1 pt · Shift for 0.5 pt';
+          listen(step, 'click', (event) => {
+            finish();
+            const key = definition.key, patches = {};
+            for (const node of nodes) {
+              const initial = numericBaseline(node, key);
+              const value = Math.max(definition.min || 0.1, initial + direction * (event.shiftKey ? 0.5 : 1));
+              if (Number.isFinite(value) && value !== initial) patches[node.id] = { [key]: value };
+            }
+            if (Object.keys(patches).length) callbacks.onCommit?.(patches, change + ' font size');
+          });
+          wrapper.append(step);
+        }
+      }
       if (type === 'aspect') {
         input.placeholder = 'auto · equal · number';
         input.title = 'auto, equal or a positive number';
@@ -2377,6 +2544,102 @@ export function createInspector(host, callbacks = {}) {
       ? pair
       : null;
   }
+  function precisionPanel() {
+    const section=make('details','pi-precision');
+    section.open=positionOpen;
+    section.append(make('summary','','Precise position'));
+    const body=make('div','precision-body');
+    section.append(body);
+    const row=(caption,field) => {
+      const label=make('label','',caption);
+      label.append(field);
+      body.append(label);
+      return field;
+    };
+    const select=(caption,choices) => {
+      const field=make('select','pi-select');
+      field.setAttribute('aria-label',caption);
+      for (const [key,label] of choices) field.add(new Option(label,key));
+      return row(caption,field);
+    };
+    const unit=select('Units',[['mm','mm'],['pt','pt'],['%','% of figure']]);
+    unit.value=positionUnit;
+    const anchors=[['00','Top left'],['10','Top center'],['20','Top right'],
+      ['01','Middle left'],['11','Center'],['21','Middle right'],
+      ['02','Bottom left'],['12','Bottom center'],['22','Bottom right']];
+    const anchor=select('Object point',anchors);
+    const reference=select('Relative to',[['fig','Figure · absolute']]);
+    const origin=select('Reference point',anchors);
+    const fields=['X','Y'].map(key=>{
+      const input=make('input','pi-input');
+      input.type='number'; input.step='any';
+      input.setAttribute('aria-label','Precise '+key);
+      return row(key,input);
+    });
+    const note=make('p','pi-scale-cost','Positive X moves right and positive Y moves down. Offsets are applied once.');
+    const apply=make('button','btn secondary','Set position');
+    apply.type='button';
+    body.append(note,apply);
+    const at=(box,code,i) => box[i]+box[i+2]*Number(code[i])/2;
+    let base=[0,0], scales=[1,1], signature='';
+    function refresh() {
+      const info=callbacks.positionInfo();
+      section.hidden=!info;
+      if (!info || !section.open) return;
+      const next=JSON.stringify(info.refs.map(r=>[r.id,r.name]));
+      if (next!==signature) {
+        signature=next;
+        const prior=reference.value;
+        reference.length=1;
+        for (const [i,r] of info.refs.entries())
+          reference.add(new Option((i+1)+' · '+r.name,r.id));
+        reference.value=info.refs.some(r=>r.id===prior)?prior:'fig';
+      }
+      const ref=info.refs.find(r=>r.id===reference.value);
+      origin.parentElement.hidden=!ref;
+      reference.title=ref?.name || 'Figure origin is the top-left corner';
+      scales=[info.figure.width,info.figure.height].map(size=>unit.value==='%'?100:
+        unit.value==='pt'?size*72/25.4:size);
+      base=fields.map((input,i)=>{
+        const value=(at(info.box,anchor.value,i)-(ref?at(ref.box,origin.value,i):0))*scales[i];
+        input.disabled=!(i?info.y:info.x);
+        input.value=pretty(value);
+        input.dataset.shown=input.value;
+        input.title=String(value);
+        return value;
+      });
+    }
+    const commit=()=>{
+      const delta=fields.map((input,i)=>input.disabled || input.dataset.shown===input.value ?
+        0 : (input.valueAsNumber-base[i])/scales[i]);
+      if (!delta.every(Number.isFinite)) return callbacks.onStatus?.('Enter a finite position.');
+      callbacks.positionBy(...delta);
+    };
+    for (const field of [anchor,reference,origin,unit]) listen(field,'change',()=>{
+      positionUnit=unit.value;
+      refresh();
+    });
+    listen(section.querySelector('summary'),'click',event=>{
+      // Populate the fields in the same turn. A delayed details toggle could
+      // overwrite a coordinate that was entered immediately after opening.
+      event.preventDefault();
+      section.open=!section.open;
+      positionOpen=section.open;
+      refresh();
+    });
+    listen(body,'keydown',event=>{
+      event.stopPropagation();
+      if(event.key==='Enter' && fields.includes(event.target)) { event.preventDefault();commit(); }
+      if(event.key==='Escape') refresh();
+    });
+    listen(apply,'click',commit);
+    let lastScene;
+    updatePosition=()=>{
+      if(lastScene!==state.scene || section.hidden) refresh();
+      lastScene=state.scene;
+    };
+    return section;
+  }
   function render() {
     scrubCleanup?.();
     scrubCleanup = null;
@@ -2385,6 +2648,7 @@ export function createInspector(host, callbacks = {}) {
     closePopup();
     controls = [];
     sections = [];
+    updatePosition=null;
     const fragment = document.createDocumentFragment();
     if (!nodes.length) {
       const empty = make('div', 'pi-empty');
@@ -2428,6 +2692,15 @@ export function createInspector(host, callbacks = {}) {
     dirtyLabel = make('span', 'pi-dirty-count');
     metadata.append(selectionTag, dirtyLabel);
     fragment.append(metadata);
+    if (callbacks.positionInfo && callbacks.positionBy) fragment.append(precisionPanel());
+    if (nodes.some(n => n.kind === 'scatter' && (!own(n.props,'marker') || !own(n.props,'linewidth'))))
+      fragment.append(make('p', 'pi-scale-cost', 'This tab has older point controls. Review the source and click Run to refresh Shape and Border width.'));
+    if (nodes.length === 1 && nodes[0].legendParts?.length && callbacks.onSplitLegend) {
+      const split = button('btn secondary', 'Ungroup legend entries', 'ungroup', 'Ungroup legend entries');
+      split.title = 'Make each symbol and label a movable legend (Ctrl+Shift+G)';
+      listen(split, 'click', () => callbacks.onSplitLegend());
+      fragment.append(split);
+    }
     colorGroup = nodes.length === 1 ? seriesColorGroup(nodes[0], state.scene.nodes) : null;
     matchColor = null;
     if (colorGroup) {
@@ -2563,6 +2836,8 @@ export function createInspector(host, callbacks = {}) {
       listen(reset, 'click', () => resetFields(definition.fields));
       panel.append(heading, body);
       for (const f of definition.fields) makeControl(f, body);
+      if (definition.key === 'limits' && definition.fields.some(f => f.key.endsWith('scale')))
+        body.append(make('p','pi-scale-cost','Scale changes redraw the axes. Large plots may take longer. Use SymLog for values across zero.'));
       fragment.append(panel);
       sections.push({ definition, reset, unitButtons, ratioInput, pair });
     }
@@ -2574,6 +2849,7 @@ export function createInspector(host, callbacks = {}) {
   }
   function sync(force = false) {
     if (!nodes.length || !selectionTitle) return;
+    updatePosition?.();
     selectionTitle.textContent =
       nodes.length > 1
         ? `${nodes.length} objects selected`

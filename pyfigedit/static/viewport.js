@@ -87,7 +87,7 @@ export function createViewport(host, callbacks = {}) {
   host.classList.add('pfe-viewport');
   host.tabIndex = host.tabIndex < 0 ? 0 : host.tabIndex;
   host.setAttribute('role', 'region');
-  host.setAttribute('aria-label', 'Canvas. Space-drag to pan, wheel to zoom.');
+  host.setAttribute('aria-label', 'Canvas. Middle-drag or Space-drag to pan, wheel to zoom.');
   const paper = document.createElement('div');
   paper.className = 'pfe-vp-paper';
   const image = document.createElement('img');
@@ -128,6 +128,7 @@ export function createViewport(host, callbacks = {}) {
     space = false,
     pointerInside = false;
   let dataHover = null;
+  let pickSerial = 0, lastPick = null;
   let frame = 0,
     destroyed = false,
     editor = null,
@@ -139,6 +140,57 @@ export function createViewport(host, callbacks = {}) {
     ghostRecords = [],
     mask = null;
   const cleanup = [];
+  let detailTimer, detailJob, detailImage, detailRevision = 0;
+  function clearDetail() {
+    if (!callbacks.onDetail) return;
+    detailRevision++;
+    owner.clearTimeout(detailTimer);
+    if (detailImage) {
+      owner.URL.revokeObjectURL(detailImage.src);
+      detailImage.remove();
+      detailImage = null;
+    }
+  }
+  function queueDetail() {
+    if (!callbacks.onDetail) return;
+    clearDetail();
+    if (!state.scene?.image || state.scene.preview || gesture || destroyed) return;
+    const ratio = Math.min(3, owner.devicePixelRatio || 1);
+    if (view.zoom * ratio <= 1.04) return;
+    const [sw, sh] = scale();
+    const left = Math.max(0, -view.x - 40), top = Math.max(0, -view.y - 40);
+    const w = Math.min(sw, width - view.x + 40) - left;
+    const h = Math.min(sh, height - view.y + 40) - top;
+    if (w < 2 || h < 2) return;
+    const box = [left / sw, top / sh, w / sw, h / sh];
+    const version = detailRevision;
+    detailTimer = owner.setTimeout(async () => {
+      if (detailJob) await detailJob.catch(() => {});
+      if (version !== detailRevision || gesture || destroyed) return;
+      let url;
+      try {
+        detailJob = Promise.resolve(callbacks.onDetail(box, Math.ceil(sw * ratio * 1.15)));
+        const blob = await detailJob;
+        if (!blob || version !== detailRevision) return;
+        const img = document.createElement('img');
+        img.className = 'pfe-vp-detail';
+        img.alt = '';
+        img.draggable = false;
+        img.src = url = owner.URL.createObjectURL(blob);
+        await img.decode();
+        if (version !== detailRevision || gesture || destroyed) return;
+        for (const [i, prop] of ['left', 'top', 'width', 'height'].entries())
+          img.style[prop] = box[i] * 100 + '%';
+        detailImage = img;
+        paper.append(img);
+        url = null;
+      } catch {
+        // The base frame remains usable after a canceled or unsupported detail draw.
+      } finally {
+        if (url) owner.URL.revokeObjectURL(url);
+      }
+    }, 240);
+  }
   const listen = (target, name, handler, options) => {
     target.addEventListener(name, handler, options);
     cleanup.push(() => target.removeEventListener(name, handler, options));
@@ -200,7 +252,17 @@ export function createViewport(host, callbacks = {}) {
   const requestDraw = () => {
     if (!frame && !destroyed) frame = scheduler.requestAnimationFrame(draw);
   };
-  const notifyView = () => emit('onView', { zoom: view.zoom, fit: view.fit });
+  const notifyView = () => {
+    emit('onView', { zoom: view.zoom, fit: view.fit });
+    queueDetail();
+  };
+  function toolCursor() {
+    if (gesture?.type === 'pan') return 'panning';
+    if (space || state.tool === 'pan') return 'pan';
+    if (state.tool === 'camera') return 'camera';
+    if (state.tool === 'note') return 'text';
+    return DRAW_TOOLS.has(state.tool) || DATA_TOOLS.has(state.tool) ? 'draw' : 'locked';
+  }
 
   function setSelection(ids) {
     const next = [...new Set(ids)].filter((id) => nodes.has(id) || groups.has(id));
@@ -838,6 +900,7 @@ export function createViewport(host, callbacks = {}) {
     else {
       view.x += (width - oldWidth) / 2;
       view.y += (height - oldHeight) / 2;
+      queueDetail();
       requestDraw();
     }
   }
@@ -909,10 +972,15 @@ export function createViewport(host, callbacks = {}) {
     clearGhosts();
     if (!imageReady) return;
     const activeGesture = gesture;
-    if (callbacks.onLayers)
-      scheduler.requestAnimationFrame(() => {
+    if (callbacks.onLayers && activeGesture && !activeGesture.continuation) {
+      const request = () => {
         if (gesture === activeGesture) nativeLayers(moving, activeGesture);
-      });
+      };
+      // A quick multi-panel gesture can finish before a native background
+      // arrives. Keep its commit ahead of any unnecessary layer requests.
+      if (moving.length > 1 || state.scene.nodes.length >= 100) scheduler.setTimeout(request, 160);
+      else scheduler.requestAnimationFrame(request);
+    }
     const [iw, ih] = sceneSize();
     for (const node of moving) {
       const box = visualBox(node);
@@ -1013,6 +1081,7 @@ export function createViewport(host, callbacks = {}) {
     g.delta = delta;
   }
   function capture(event, data) {
+    if (data.type !== 'pan') clearDetail();
     gesture = { pointerId: event.pointerId, startScreen: localPoint(event), moved: false, ...data };
     try {
       host.setPointerCapture(event.pointerId);
@@ -1023,17 +1092,45 @@ export function createViewport(host, callbacks = {}) {
     requestDraw();
   }
   function pointerDown(event) {
-    if (gesture || isInput(event.target) || (event.button !== 0 && event.button !== 1) || !state.scene)
-      return;
+    if (!state.scene || isInput(event.target)) return;
+    pickSerial++;
+    const middle = event.button === 1 || (event.buttons & 4) !== 0;
+    if (middle) {
+      // Take precedence over object selection, handles, drawing tools and orbit.
+      event.preventDefault();
+      event.stopPropagation();
+      if (gesture?.middle) return;
+      if (gesture) cancel();
+    } else if (gesture || event.button !== 0) return;
     host.focus({ preventScroll: true });
     const p = localPoint(event),
       world = figurePoint(p);
-    if (event.button === 1 || space || state.tool === 'pan') {
-      capture(event, { type: 'pan', initialView: { ...view } });
+    if (middle || space || state.tool === 'pan') {
+      hover = dataHover = null;
+      capture(event, { type: 'pan', middle, initialView: { ...view } });
       host.dataset.cursor = 'panning';
+      if (gesture.middle) emit('onPanHold', true);
       return;
     }
     if (awaitingScene) {
+      // Continue dragging the same selection immediately from its last
+      // requested positions while Python finishes the preceding frame.
+      const before = selectionBounds();
+      const moving = activeNodes(state.selection);
+      if (state.tool === 'select' && !event.shiftKey && !event.ctrlKey && !event.metaKey &&
+          before && contains(before, world) && moving.length &&
+          moving.every(n => n.move !== 'data' && previews.has(n.id))) {
+        capture(event, {
+          type: 'move',
+          continuation: true,
+          ids: [...state.selection],
+          moving: moving.map(n => ({
+            ...n, box: previews.get(n.id), props: { ...n.props, ...state.edits?.[n.id] },
+          })),
+          startFigure: world, before, delta: [0, 0], candidates: snapCandidates(state.selection),
+        });
+        return;
+      }
       emit('onStatus', 'Updating figure');
       return;
     }
@@ -1128,30 +1225,69 @@ export function createViewport(host, callbacks = {}) {
       createGhosts(moving);
       return;
     }
-    if (callbacks.onOrbit && !event.altKey && !event.shiftKey && !state.drill) {
+    const foreground = hitAt(world);
+    const precise = callbacks.onPick3D && !event.altKey && !state.drill &&
+      (!state.selectKind || state.selectKind === 'all') && !groups.has(foreground);
+    if (precise && state.tool === 'select' && !isText(nodes.get(foreground))) {
+      const inset = [...nodes.values()].reverse().find(n =>
+        n.kind === 'inset' && isVisible(n) && contains(n.box,world));
+      const parent = nodes.get(nodes.get(foreground)?.parent);
+      const local = inset || (parent?.kind==='axes' ? parent : nodes.get(foreground));
+      if (local && !local.props.native3D && !local.props.surface &&
+          (inset || ['axes','scatter'].includes(nodes.get(foreground)?.kind)) &&
+          [...nodes.values()].some(n=>n.kind==='scatter' && n.parent===(inset ? inset.parent : local.id)) &&
+          !isLocked(local.id) && !event.shiftKey && state.selection.length<2) {
+        const ids=[local.id];
+        capture(event, {type:'move', pickDots:true, id:local.id, point:world,
+          ids, moving:activeNodes(ids), startFigure:world, before:local.box,
+          delta:[0,0], candidates:snapCandidates(ids)});
+        return;
+      }
+    }
+    if (callbacks.onOrbit && !event.altKey &&
+        (state.tool === 'camera' || (!state.drill && !isText(nodes.get(foreground)) && !groups.has(foreground)))) {
       const panel = [...nodes.values()].find(
         (n) =>
           n.kind === 'axes' && isVisible(n) && (n.props.native3D || n.props.surface) && contains(n.box, world)
       );
-      if (panel && !isLocked(panel.id)) {
-        setSelection([panel.id]);
-        emit('onCamera', panel.id);
-        if (callbacks.onAllowOrbit && !emit('onAllowOrbit')) {
-          event.preventDefault();
-          return;
+      if (panel && !isLocked(panel.id) && (!event.shiftKey || panel.props.native3D)) {
+        const pick = state.tool === 'select' && panel.props.native3D && callbacks.onPick3D &&
+          (!state.selectKind || state.selectKind === 'all');
+        const rotate = state.tool === 'camera' && !event.shiftKey;
+        if (!rotate && !event.shiftKey) {
+          const id = promote(panel.id);
+          const ids = state.selection.includes(id) ? [...state.selection] : [id];
+          const moving = activeNodes(ids);
+          if (moving.length && moving.every(n => n.move !== 'data')) {
+            capture(event, {
+              type: 'move', pickPanel: true, pick, id: panel.id, point: world,
+              ids, moving, startFigure: world, before: union(ids.map(getBox)),
+              delta: [0, 0], candidates: snapCandidates(ids),
+            });
+            return;
+          }
+        }
+        if (rotate || !pick) {
+          setSelection([panel.id]);
+          emit('onCamera', panel.id);
         }
         capture(event, {
           type: 'orbit',
           id: panel.id,
+          pick,
+          point: world,
+          additive: event.shiftKey,
+          rotate,
           azimuth: state.edits?.[panel.id]?.azimuth ?? panel.props.azimuth,
           elevation: state.edits?.[panel.id]?.elevation ?? panel.props.elevation,
           current: null,
         });
-        host.dataset.cursor = 'panning';
+        if (gesture.rotate) host.dataset.cursor = 'panning';
         return;
       }
     }
-    let hit = hitAt(world);
+    if (state.tool === 'camera') return;
+    let hit = foreground;
     if (hit && event.altKey) {
       const parent = nodes.get(hit)?.parent;
       if (nodes.get(parent)?.kind === 'axes') hit = promote(parent) || hit;
@@ -1274,6 +1410,11 @@ export function createViewport(host, callbacks = {}) {
   }
   function pointerMove(event) {
     pointerInside = true;
+    // Mouse button chords produce pointermove, not a second pointerdown.
+    if ((event.buttons & 4) && !gesture?.middle && !isInput(event.target)) {
+      pointerDown(event);
+      return;
+    }
     const p = localPoint(event),
       world = figurePoint(p);
     if (!gesture) {
@@ -1311,26 +1452,34 @@ export function createViewport(host, callbacks = {}) {
         hover = hit;
         requestDraw();
       }
+      const movablePlot = state.tool === 'select' && nodes.get(nodes.get(hit)?.parent)?.props?.native3D &&
+        !isText(nodes.get(hit)) && !isLocked(nodes.get(hit)?.parent);
       host.dataset.cursor =
         space || state.tool === 'pan'
           ? 'pan'
           : DRAW_TOOLS.has(state.tool)
             ? 'draw'
+            : state.tool === 'camera'
+              ? 'camera'
             : state.tool === 'note'
               ? 'text'
-              : hit && activeNodes([hit]).length
+              : movablePlot || (hit && activeNodes([hit]).length)
                 ? 'move'
                 : 'locked';
       return;
     }
     const g = gesture;
     if (event.pointerId !== g.pointerId) return;
+    // Releasing the wheel while another button is down sends pointermove.
+    if (g.middle && event.button === 1 && !(event.buttons & 4)) return pointerUp(event);
     if (!g.moved && Math.hypot(p[0] - g.startScreen[0], p[1] - g.startScreen[1]) < 3) return;
     if (!g.moved) {
       g.moved = true;
-      if (g.type === 'move') createGhosts(g.moving);
+      if (g.pickDots || g.pickPanel) setSelection(g.ids);
+      if (g.type === 'move' && !(g.continuation && ghostRecords.length)) createGhosts(g.moving);
     }
     if (g.type === 'orbit') {
+      if (!g.rotate) return;
       const next = orbitPosition(g, p);
       if (!g.current || g.current.azimuth !== next.azimuth || g.current.elevation !== next.elevation) {
         g.current = next;
@@ -1460,6 +1609,7 @@ export function createViewport(host, callbacks = {}) {
     } catch {
       /* Detached host. */
     }
+    if (g.middle) emit('onPanHold', false);
   }
   function commitPatches(patches, label) {
     const clean = Object.fromEntries(
@@ -1473,9 +1623,41 @@ export function createViewport(host, callbacks = {}) {
       requestDraw();
       return;
     }
+    // Arrow keys and alignment commands have no drag gesture to create their
+    // previews. Move the selected artwork locally on the next animation frame.
+    if (!ghostRecords.length && previews.size && state.scene.nodes.length >= 100) {
+      const moving = Object.keys(clean).filter(id => previews.has(id)).map(id => nodes.get(id)).filter(Boolean);
+      if (moving.length) createGhosts(moving);
+    }
     awaitingScene = true;
     emit('onCommit', clean, label);
     requestDraw();
+  }
+  async function pickSpatial(g) {
+    const serial = ++pickSerial, prior = state.scene, selected = [...state.selection];
+    const s = scale();
+    try {
+      const response = await emit('onPick3D', g.id, g.point, s);
+      if (destroyed || serial !== pickSerial || prior !== state.scene || !response ||
+          state.selection.length !== selected.length || selected.some((v, i) => v !== state.selection[i])) return;
+      const ids = [...new Set(response.ids.filter(id => selectable(nodes.get(id))).map(promote))];
+      const repeated = !g.additive && lastPick?.scene === prior && lastPick.id === g.id &&
+        Math.hypot(...g.point.map((v,i) => (v-lastPick.point[i])*s[i])) <= 3;
+      const index = repeated && ids.length ? (ids.indexOf(selected[0]) + 1) % ids.length : 0;
+      const id = ids[index] || g.id;
+      lastPick = { scene: prior, point: g.point, id: g.id };
+      setSelection(g.additive ? (selected.includes(id) ? selected.filter(k => k !== id) : [...selected,id]) : [id]);
+      if (!g.pickDots) emit('onCamera', g.id);
+      if (g.pickDots && id !== g.id && nodes.get(g.id)?.kind === 'inset')
+        emit('onStatus', 'Linked scatter selected. Changes apply to the source and its inset.');
+      if (ids.length > 1) emit('onStatus', 'Click again to cycle through overlapping objects');
+    } catch (err) {
+      if (serial !== pickSerial || prior !== state.scene) return;
+      if (err.status === 404) {
+        setSelection([hitAt(g.point) || g.id]);
+        emit('onStatus','Using local selection. Open the project in a new editor for precise picking.');
+      } else emit('onStatus', err.message);
+    }
   }
   function pointerUp(event) {
     const g = gesture;
@@ -1513,9 +1695,10 @@ export function createViewport(host, callbacks = {}) {
     gesture = null;
     releasePointer(g);
     guides = [];
-    host.dataset.cursor = space || state.tool === 'pan' ? 'pan' : 'locked';
+    host.dataset.cursor = toolCursor();
     if (g.type === 'orbit') {
-      if (g.moved && g.current) emit('onOrbit', g.id, orbitPosition(g, localPoint(event)), false);
+      if (g.moved && g.current && g.rotate) emit('onOrbit', g.id, orbitPosition(g, localPoint(event)), false);
+      else if (!g.moved && g.pick) pickSpatial(g);
     } else if (g.type === 'insetROI') {
       const changed = g.after.some((value, i) => Math.abs(value - g.before[i]) * scale()[i % 2] >= 0.5);
       if (g.moved && changed && g.after[2] >= g.minimum[0] - 1e-10 && g.after[3] >= g.minimum[1] - 1e-10)
@@ -1550,6 +1733,10 @@ export function createViewport(host, callbacks = {}) {
         });
       previews.clear();
     } else if (g.type === 'pan') notifyView();
+    else if ((g.pickDots || g.pickPanel) && !g.moved) {
+      if (g.pickDots || g.pick) pickSpatial(g);
+      else setSelection(g.ids);
+    }
     else if (g.type === 'move' && g.moved) {
       const patches = Object.fromEntries(g.moving.map((node) => [node.id, nativeMove(node, ...g.delta)]));
       commitPatches(patches, 'Move');
@@ -1591,6 +1778,7 @@ export function createViewport(host, callbacks = {}) {
     if (!awaitingScene) {
       previews.clear();
       clearGhosts();
+      if (g.type !== 'pan') queueDetail();
     }
     requestDraw();
     event.preventDefault();
@@ -1608,6 +1796,7 @@ export function createViewport(host, callbacks = {}) {
       if (g.type === 'orbit') emit('onOrbitCancel');
       if (g.type === 'pan') {
         view = g.initialView;
+        host.dataset.cursor = toolCursor();
         notifyView();
       }
       if (g.type === 'insetROI') host.dataset.cursor = 'locked';
@@ -1616,6 +1805,7 @@ export function createViewport(host, callbacks = {}) {
     dataHover = null;
     guides = [];
     clearGhosts();
+    queueDetail();
     requestDraw();
     return true;
   }
@@ -1811,23 +2001,64 @@ export function createViewport(host, callbacks = {}) {
     commitPatches(patches, 'Nudge');
     return true;
   }
+  function positionInfo() {
+    if (!state.scene || !state.selection.length || state.selection.some(lockedWithin)) return null;
+    const moving=activeNodes(state.selection);
+    if (!moving.length || moving.some(n=>n.move==='data')) return null;
+    const box=union(moving.map(n=>n.box));
+    const ignore=new Set(expandIds(state.selection, groups, nodes));
+    const refs=[];
+    for (const n of nodes.values()) {
+      if (!n.box || n.kind==='figure' || !isVisible(n) || ignore.has(n.id)) continue;
+      if (!n.box[2] && !n.box[3]) continue;
+      let parent=n.parent, linked=false;
+      while (parent && !linked) {
+        linked=ignore.has(parent);
+        parent=nodes.get(parent)?.parent;
+      }
+      if (!linked) refs.push({id:n.id, box:n.box,
+        name:state.names?.[n.id] || n.props?.text || n.name || n.id});
+    }
+    for (const group of groups.values()) {
+      if (expandIds([group.id],groups,nodes).some(k=>ignore.has(k))) continue;
+      const box = getBox(group.id);
+      if (box) refs.push({id:group.id,name:group.name || group.id,box});
+    }
+    return {box,refs, figure:nodes.get('fig').props,
+      x: moving.every(n=>n.moveAxis!=='y'), y:moving.every(n=>n.moveAxis!=='x')};
+  }
+  function positionBy(dx,dy) {
+    if (!Number.isFinite(dx) || !Number.isFinite(dy) || gesture || awaitingScene || !positionInfo()) return;
+    if (Math.max(Math.abs(dx),Math.abs(dy)) < 1e-12) return;
+    const patches={};
+    for (const node of activeNodes(state.selection)) {
+      const patch=nativeMove(node,dx,dy);
+      if (patch) patches[node.id]=patch;
+    }
+    commitPatches(patches,'Set precise position');
+  }
   function setState(patch) {
     if (destroyed) return;
     const oldScene = state.scene,
       oldTool = state.tool;
     state = { ...state, ...patch };
     if (state.scene !== oldScene) {
+      const continuing = gesture?.continuation && state.scene && oldScene &&
+        state.scene.width === oldScene.width && state.scene.height === oldScene.height &&
+        gesture.moving.every(n => state.scene.nodes.some(next => next.id === n.id));
       if (
-        gesture &&
-        gesture.type !== 'pan' &&
+        gesture && !continuing &&
+        (gesture.type !== 'pan' || !state.scene) &&
         !(gesture.type === 'orbit' && state.scene?.orbit?.panels.includes(gesture.id))
       )
         cancel();
       awaitingScene = false;
-      previews.clear();
+      if (!continuing) {
+        previews.clear();
+        clearGhosts();
+      }
       dataHover = null;
       guides = [];
-      clearGhosts();
       updateMaps();
       if (state.scene?.image !== lastImage) {
         lastImage = state.scene?.image;
@@ -1838,33 +2069,48 @@ export function createViewport(host, callbacks = {}) {
       if (!oldScene || oldScene.width !== state.scene?.width || oldScene.height !== state.scene?.height) {
         if (view.fit || !oldScene) fit();
       }
+      queueDetail();
     } else if ('groups' in patch) updateMaps();
     if (state.tool !== oldTool) {
-      if (gesture) cancel();
+      if (gesture && !gesture.middle) cancel();
       dataHover = null;
     }
-    host.dataset.cursor =
-      state.tool === 'pan' || space
-        ? 'pan'
-        : state.tool === 'note'
-          ? 'text'
-          : DRAW_TOOLS.has(state.tool) || DATA_TOOLS.has(state.tool)
-            ? 'draw'
-            : 'locked';
+    host.dataset.cursor = toolCursor();
     requestDraw();
   }
   listen(image, 'load', () => {
     imageReady = true;
     requestDraw();
   });
-  listen(host, 'pointerdown', pointerDown);
+  listen(host, 'pointerdown', pointerDown, { capture: true });
+  // Track the physical wheel button at the window, including when a DOM
+  // redraw, an SVG handle or the edge of a pane interrupts pointer capture.
+  listen(owner, 'pointermove', event => {
+    if (!gesture?.middle || event.pointerId !== gesture.pointerId) return;
+    event.stopImmediatePropagation?.();
+    event.preventDefault();
+    pointerMove(event);
+  }, { capture: true, passive: false });
+  listen(owner, 'pointerup', event => {
+    if (!gesture?.middle || event.pointerId !== gesture.pointerId || (event.buttons & 4)) return;
+    event.stopImmediatePropagation?.();
+    pointerUp(event);
+  }, true);
+  listen(owner, 'mouseup', event => {
+    if (event.button === 1 && gesture?.middle)
+      pointerUp({pointerId:gesture.pointerId, preventDefault:()=>event.preventDefault()});
+  }, true);
   listen(host, 'pointermove', pointerMove);
   listen(host, 'pointerup', pointerUp);
+  listen(host, 'auxclick', (event) => {
+    if (event.button === 1 && state.scene && !isInput(event.target)) event.preventDefault();
+  });
   listen(host, 'pointercancel', () => {
     if (gesture) cancel();
   });
-  listen(host, 'lostpointercapture', () => {
-    if (gesture) cancel();
+  listen(host, 'lostpointercapture', (event) => {
+    if (gesture?.middle && ((event.buttons & 4) || event.isTrusted)) return;
+    if (gesture && event.pointerId === gesture.pointerId) cancel();
   });
   listen(host, 'pointerleave', () => {
     pointerInside = false;
@@ -1943,7 +2189,7 @@ export function createViewport(host, callbacks = {}) {
   listen(owner, 'keyup', (event) => {
     if (event.code === 'Space' && space) {
       space = false;
-      host.dataset.cursor = state.tool === 'pan' ? 'pan' : 'locked';
+      host.dataset.cursor = toolCursor();
     }
   });
   listen(owner, 'blur', () => {
@@ -1951,13 +2197,20 @@ export function createViewport(host, callbacks = {}) {
     if (gesture) cancel();
   });
   let observer = null;
-  if (typeof ResizeObserver !== 'undefined') {
-    observer = new ResizeObserver(resize);
+  const Observer = owner.ResizeObserver ?? globalThis.ResizeObserver;
+  if (Observer) {
+    observer = new Observer(resize);
     observer.observe(host);
-  } else listen(owner, 'resize', resize);
+  }
+  listen(owner, 'resize', resize);
   requestDraw();
   return {
     setState,
+    positionInfo,
+    positionBy,
+    get middlePan() {
+      return !!gesture?.middle;
+    },
     viewState: () => ({ ...view, width, height }),
     restoreView: (value) => {
       if (!value || value.fit) return fit();
@@ -1998,8 +2251,13 @@ export function createViewport(host, callbacks = {}) {
     sizeCount: () => sizeTargets().length,
     destroy() {
       destroyed = true;
+      clearDetail();
       if (frame) scheduler.cancelAnimationFrame(frame);
-      if (gesture) releasePointer(gesture);
+      if (gesture) {
+        const active = gesture;
+        gesture = null;
+        releasePointer(active);
+      }
       observer?.disconnect();
       cleanup.forEach((fn) => fn());
       editor?.element.remove();

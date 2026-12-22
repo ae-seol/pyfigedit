@@ -319,7 +319,13 @@ def _series_id(obj, name, label):
         if hasattr(obj, "get_offsets"):
             arrays.append(obj.get_offsets())
         if hasattr(obj, "get_paths") and obj.get_array() is None:
-            arrays.extend(p.vertices for p in obj.get_paths())
+            from .segments import segment_array
+
+            block = segment_array(obj)
+            if block is not None:
+                arrays.append(block)
+            else:
+                arrays.extend(p.vertices for p in obj.get_paths())
     elif hasattr(obj, "patches"):
         arrays = [[(*p.get_xy(), p.get_width(), p.get_height()) for p in obj.patches]]
     elif hasattr(obj, "get_path"):
@@ -340,6 +346,8 @@ def _bar_type(cb, axis, emit):
     from matplotlib.ticker import FixedLocator, FixedFormatter, FuncFormatter
 
     dim = axis.axis_name
+    if cb.ax.get_gid():
+        emit(f"bar.ax.set_gid({cb.ax.get_gid()!r})")
     emit(f"bar.ax.{dim}axis.set_label_position({axis.get_label_position()!r})")
     emit(f"bar.ax.{dim}axis.labelpad = {_lit(axis.labelpad)}")
     where = axis.get_ticks_position()
@@ -376,6 +384,8 @@ def _contour_artist(obj, ref, gid, options, emit, save, norms):
     if not is_3d and obj.get_transform() != obj.axes.transData:
         raise ValueError("Custom contour transforms need a drawing adapter.")
     columns = contour_geometry(obj)
+    if hasattr(obj, "_pfe_level_grid"):
+        columns.update(zip(("grid_x","grid_y","grid_z"), obj._pfe_level_grid))
     # ContourSet in 3.10 ignores several Collection constructor keywords.
     # Apply those properties with public setters after construction.
     style = {key: options.pop(key) for key in ("visible", "rasterized", "label")}
@@ -421,6 +431,8 @@ def _contour_artist(obj, ref, gid, options, emit, save, norms):
     emit(f"{ref} = ContourSet(ax, s['levels'], segments, {_kw(**options)}{scale})")
     emit(f"{ref}.set({_kw(**style)})")
     emit(f"{ref}.set_paths(paths)")
+    if hasattr(obj, "_pfe_level_grid"):
+        emit(f"{ref}._pfe_level_grid = (s['grid_x'],s['grid_y'],s['grid_z'])")
     emit(f"{ref}.set_linewidths({_lit(obj.get_linewidths())})")
     emit(f"{ref}.set_linestyles({_lit(obj._us_linestyles)})")
     if is_3d:
@@ -491,6 +503,13 @@ def _spatial_artist(obj, ref, gid, options, emit, save):
     options["axlim_clip"] = bool(getattr(obj, "_axlim_clip", False))
     if values is None:
         raise ValueError(f"{type(obj).__name__} needs a custom 3D adapter.")
+    if isinstance(obj, Line3DCollection) and hasattr(obj, "_pfe_vectors"):
+        xyz, uvw, spec = obj._pfe_vectors
+        save(origins=xyz, vectors=uvw, edge=obj.get_edgecolors(), width=obj.get_linewidths())
+        props = _kw(**options, gid=gid, **spec, linestyles=obj._us_linestyles)
+        emit(f"{ref} = ax.quiver(*s['origins'].T, *s['vectors'].T, colors=s['edge'], linewidths=s['width'], {props})")
+        emit(f"{ref}._pfe_vectors = (s['origins'], s['vectors'], {spec!r})")
+        return
     if isinstance(obj, Line3D):
         save(x=values[0], y=values[1], z=values[2])
         props = _kw(
@@ -700,6 +719,7 @@ def _secondary_axis(child, emit):
 
 def _legend_artwork(legend):
     """Capture explicit legend keys as drawn line/rectangle glyphs, not Python handlers."""
+    from matplotlib.collections import LineCollection, PathCollection
     from matplotlib.lines import Line2D
     from matplotlib.offsetbox import DrawingArea
     from matplotlib.patches import Rectangle
@@ -727,6 +747,16 @@ def _legend_artwork(legend):
                     visible=obj.get_visible(),
                 )
                 shapes.append(f"Line2D({_lit(x)}, {_lit(y)}, {options})")
+            elif isinstance(obj, PathCollection):
+                paths = ", ".join(f"KeyPath({_lit(p.vertices)}, {_lit(p.codes)})" for p in obj.get_paths())
+                style = _kw(sizes=obj.get_sizes(), offsets=np.asarray(obj.get_offsets()),
+                            facecolors=obj.get_facecolors(),edgecolors=obj.get_edgecolors(),
+                            linewidths=obj.get_linewidths(),alpha=obj.get_alpha(),visible=obj.get_visible())
+                shapes.append(f"PathCollection([{paths}], {style})")
+            elif isinstance(obj, LineCollection):
+                style = _kw(colors=obj.get_edgecolors(),linewidths=obj.get_linewidths(),
+                            linestyles=obj._us_linestyles,alpha=obj.get_alpha(),visible=obj.get_visible())
+                shapes.append(f"LineCollection({_lit(obj.get_segments())}, {style})")
             elif isinstance(obj, Rectangle):
                 style = _kw(
                     facecolor=obj.get_facecolor(),
@@ -752,12 +782,18 @@ def _legend_artwork(legend):
 
 def _restore_legend_artwork(emit, glyphs):
     emit("from matplotlib.lines import Line2D")
+    emit("from matplotlib.collections import PathCollection, LineCollection")
+    emit("from matplotlib.path import Path as KeyPath")
+    emit("from matplotlib.transforms import IdentityTransform")
     emit("from matplotlib.offsetbox import DrawingArea")
     emit("keys = [" + ", ".join(glyphs) + "]")
     emit("boxes = legend._legend_handle_box.findobj(DrawingArea)")
     emit("for i, (box, shapes) in enumerate(zip(boxes, keys, strict=True)):")
     emit("    box._children.clear()")
     emit("    for shape in shapes:")
+    emit("        if isinstance(shape, PathCollection):")
+    emit("            shape.set_transform(IdentityTransform())")
+    emit("            shape.set_offset_transform(box.get_transform())")
     emit("        box.add_artist(shape)")
     emit("    legend.legend_handles[i] = shapes[0]")
 
@@ -791,7 +827,7 @@ def _point_rows(db, panel, key, fields):
     db.executemany("INSERT INTO plot_points VALUES(?,?,?,?,?,?)", rows())
 
 
-def _capture(fig, db, preserve_ids=False, points=False):
+def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, measure_only=False):
     """Generate explicit native drawing statements. Analysis code never enters the output."""
     import matplotlib as mpl
     from matplotlib.collections import (
@@ -806,10 +842,24 @@ def _capture(fig, db, preserve_ids=False, points=False):
     from matplotlib.patches import Ellipse, PathPatch, Polygon, Rectangle, StepPatch
     from matplotlib.ticker import FixedFormatter, FixedLocator, FuncFormatter
 
-    from .artist_runtime import _units
+    from .artist_runtime import _units, _legends
+    from matplotlib.legend import Legend
 
-    fig.canvas.draw()
-    axes = [ax for ax in fig.axes if not hasattr(ax, "_colorbar")]
+    # Layout and transforms are needed, the source raster is not. Avoid
+    # stroking hundreds of thousands of segments before the clean replay.
+    omit, context_axes = set(),set()
+    if panel_view is not None:
+        selected, crop = panel_view[:2]
+        if len(panel_view) >= 5:
+            omit, context_axes = panel_view[3:5]
+        axes = list(selected)
+    elif measure_only:
+        # This can clear an existing Agg canvas. Use only on disposable copies.
+        fig.draw_without_rendering()
+    else:
+        fig.canvas.draw()
+    if panel_view is None:
+        axes = [ax for ax in fig.axes if not hasattr(ax, "_colorbar")]
     parents = {}
     for axis in axes:
         for child in axis.child_axes:
@@ -825,7 +875,7 @@ def _capture(fig, db, preserve_ids=False, points=False):
                 raise ValueError("Use an adapter for a transformed or non-rectilinear inset.")
             parents[child] = axis, tuple(locator._bounds)
             axes.append(child)
-    if not axes or fig.subfigs or fig.artists or fig.images or fig.patches or fig.lines:
+    if not axes or fig.subfigs or (panel_view is None and (fig.artists or fig.images or fig.patches or fig.lines)):
         raise ValueError("Use an adapter for this figure layout. No partial export was written.")
     _schema(db)
     if points:
@@ -888,7 +938,8 @@ def _capture(fig, db, preserve_ids=False, points=False):
         emit(f"fig._pyfigedit_gallery_key = {origin!r}")
     refs, owners, norms = {}, {}, {}
     for i, (ax, panel) in enumerate(zip(axes, keys), 1):
-        if ax.name not in ("rectilinear", "3d") or ax.artists or ax.tables:
+        if (ax.name not in ("rectilinear", "3d")
+                or any(not isinstance(item, Legend) for item in ax.artists) or ax.tables):
             raise ValueError(
                 f"{panel} uses a projection, inset, table or custom artist. Use a drawing adapter."
             )
@@ -944,8 +995,9 @@ def _capture(fig, db, preserve_ids=False, points=False):
             focal = None if camera == "ortho" else float(ax._focal_length)
             emit(f"ax.computed_zorder = {bool(ax.computed_zorder)!r}")
             emit(f"ax.set_proj_type({camera!r},focal_length={focal!r})")
+            vertical = "xyz"[getattr(ax, "_vertical_axis", 2)]
             emit(
-                f"ax.view_init(elev={float(ax.elev)!r},azim={float(ax.azim)!r},roll={float(ax.roll)!r})"
+                f"ax.view_init(elev={float(ax.elev)!r},azim={float(ax.azim)!r},roll={float(ax.roll)!r},vertical_axis={vertical!r})"
             )
             # get_box_aspect already contains Matplotlib's normalization and
             # zoom. A second normalization shifts projected edges at subpixels.
@@ -960,6 +1012,8 @@ def _capture(fig, db, preserve_ids=False, points=False):
         supported = lines | images | set(ax.collections) | set(ax.patches)
         artists = [a for a in ax.get_children() if a in supported and a not in bars]
         artists += [cont for cont in ax.containers if isinstance(cont, BarContainer)]
+        if omit:
+            artists = [obj for obj in artists if obj not in omit]
         from collections import Counter
 
         labels = Counter(str(obj.get_label() or "") for obj in artists)
@@ -987,8 +1041,9 @@ def _capture(fig, db, preserve_ids=False, points=False):
             name = type(obj).__name__
             label = str(obj.get_label() or "")
             label = label if not label.startswith("_") else ""
-            stem = _series_id(obj, name, label if labels[label] == 1 else "")
-            key = unique(getattr(obj, "get_gid", lambda: None)(), f"{panel}.{stem}")
+            identifier = getattr(obj, "get_gid", lambda: getattr(obj, "_pyfigedit_gid", None))()
+            stem = "" if identifier else _series_id(obj, name, label if labels[label] == 1 else "")
+            key = unique(identifier, f"{panel}.{stem}")
             ref = f"series_{i}_{j}"
             refs[obj] = ref
             if isinstance(obj, BarContainer):
@@ -997,11 +1052,14 @@ def _capture(fig, db, preserve_ids=False, points=False):
                 )
             else:
                 options = _artist_style(obj)
-            gid = getattr(obj, "get_gid", lambda: None)() if preserve_ids else key
+            gid = identifier if preserve_ids else key
 
             db.execute(
                 "INSERT INTO series_info VALUES(?,?,?,?,?,?,?)",
-                (panel, key, str(gid or key), name, label, *units),
+                # Matplotlib can propagate one gid to an error bar's line,
+                # caps and stems. Keep these gids for structural selectors
+                # and use the unique series key for the database contract.
+                (panel, key, key, name, label, *units),
             )
 
             def save(panel=panel, key=key, **columns):
@@ -1207,13 +1265,20 @@ def _capture(fig, db, preserve_ids=False, points=False):
                         f"{key} uses mapped colors or transformed geometry. Port this collection explicitly."
                     )
                 poly = isinstance(obj, PolyCollection)
+                if obj._capstyle is not None:
+                    options["capstyle"] = obj.get_capstyle()
+                if obj._joinstyle is not None:
+                    options["joinstyle"] = obj.get_joinstyle()
                 if not poly and getattr(obj, "_us_linestyles", None):
                     # Use unscaled dash lengths. Matplotlib applies linewidth
                     # scaling when it constructs the new collection.
                     options["linestyles"] = obj._us_linestyles
                 # get_segments() discards NaNs and turns masked error bars
                 # into shape (0,). Keep native (n, 2) paths and their gaps.
-                parts = [path.vertices for path in obj.get_paths()]
+                from .segments import segment_array
+
+                block = segment_array(obj)
+                parts = [] if block is not None else [path.vertices for path in obj.get_paths()]
                 band = _band(obj) if poly else None
                 if band is not None:
                     save(**band)
@@ -1228,15 +1293,19 @@ def _capture(fig, db, preserve_ids=False, points=False):
                         f"{ref} = ax.fill_between(s['x'], s['y1'], s['y2'], {_kw(gid=gid, **options)})"
                     )
                     continue
-                if not poly and parts and len({v.shape for v in parts}) == 1:
+                if block is not None or (not poly and parts and len({v.shape for v in parts}) == 1):
                     save(
-                        segments=np.asarray(parts),
+                        segments=block if block is not None else np.asarray(parts),
                         edge=obj.get_edgecolors(),
                         width=obj.get_linewidths(),
                     )
+                    dense = block is not None or (len(parts) >= 1024 and parts[0].shape == (2, 2))
+                    limits = ", autolim=False" if dense else ""
                     emit(
-                        f"{ref} = ax.add_collection(LineCollection(s['segments'], colors=s['edge'], linewidths=s['width'], {_kw(gid=gid, **options)}))"
+                        f"{ref} = ax.add_collection(LineCollection(s['segments'], colors=s['edge'], linewidths=s['width'], {_kw(gid=gid, **options)}){limits})"
                     )
+                    if dense:
+                        emit("ax.update_datalim(s['segments'].reshape(-1, 2))")
                     continue
                 vals = {f"part_{k}": v for k, v in enumerate(parts)}
                 save(
@@ -1446,6 +1515,8 @@ def _capture(fig, db, preserve_ids=False, points=False):
                 f"ax.spines[{edge!r}].set({_kw(visible=spine.get_visible(), color=spine.get_edgecolor(), linewidth=spine.get_linewidth())})"
             )
         for j, text in enumerate(ax.texts):
+            if text in omit:
+                continue
             if ax.name == "3d" and hasattr(text, "get_position_3d"):
                 emit(
                     f"ax.text(*{_lit(text.get_position_3d())}, {text.get_text()!r}, {_kw(**_font(text))})"
@@ -1468,12 +1539,69 @@ def _capture(fig, db, preserve_ids=False, points=False):
                 )
             )
         # Axes3D disables the ordinary 2D frame even with visible XYZ axes.
-        if not getattr(ax, "_axis3don", ax.axison):
+        if ax in context_axes:
+            emit("ax.set_axis_off()")
+            emit("ax.patch.set_visible(False)")
+            emit("for loc in ('left','center','right'): ax.set_title('',loc=loc)")
+            emit("ax.set_xlabel('')")
+            emit("ax.set_ylabel('')")
+        elif not getattr(ax, "_axis3don", ax.axison):
             emit("ax.set_axis_off()")
         if not ax.get_visible():
             emit("ax.set_visible(False)")
 
-    for j, text in enumerate(fig.texts):
+    # A standalone ScalarMappable can describe an entire row of panels.
+    # It is not a child of any Axes and has no source artist in refs.
+    standalone = fig.axes if panel_view is None else panel_view[2] if len(panel_view)>2 else []
+    for i, cax in enumerate(a for a in standalone if hasattr(a, "_colorbar")):
+        cb = cax._colorbar
+        mapped = cb.mappable
+        if mapped in refs:
+            continue
+        columns = {}
+        palette = _palette(mapped, columns)
+        if columns:
+            name = unique(None, f"scale_{i + 1}")
+            db.execute(
+                "INSERT INTO series_info VALUES(?,?,?,?,?,?,?)",
+                (keys[0], name, name, "ScalarMappable", "", "", ""),
+            )
+            _put(db, keys[0], name, **columns)
+            emit(f"s = data_1[{name!r}]")
+        norm = norms.get(id(mapped.norm))
+        if not norm:
+            norm = norms[id(mapped.norm)] = f"norm_{len(norms) + 1}"
+            emit(f"{norm} = {_norm(mapped)}")
+        emit("from matplotlib.cm import ScalarMappable")
+        emit(f"scale = ScalarMappable(norm={norm}, cmap={palette})")
+        bounds = cax.get_position(original=True).bounds
+        opts = _kw(
+            orientation=cb.orientation,
+            extend=cb.extend,
+            spacing=cb.spacing,
+            drawedges=cb.drawedges,
+            extendfrac=cb.extendfrac,
+            extendrect=cb.extendrect,
+            boundaries=cb.boundaries,
+            values=cb.values,
+        )
+        emit(
+            f"bar = fig.colorbar(scale, cax=fig.add_axes({_lit(bounds)}, gid={cax.get_gid()!r}), {opts})"
+        )
+        axis = cax.yaxis if cb.orientation == "vertical" else cax.xaxis
+        emit(f"bar.set_label({axis.label.get_text()!r}, {_kw(**_font(axis.label))})")
+        _bar_type(cb, axis, emit)
+
+    if panel_view is not None:
+        # Remap the selected axes and attached scales together, preserving
+        # physical plot size and native camera projection in a smaller figure.
+        emit("fig._pfe_split_view = True")
+        emit(f"left, bottom, width, height = {_lit(tuple(crop.bounds))}")
+        emit("for panel in fig.axes:")
+        emit("    x, y, w, h = panel.get_position(original=True).bounds")
+        emit("    panel.set_position([(x-left)/width, (y-bottom)/height, w/width, h/height])")
+        emit("fig.set_size_inches(fig.get_size_inches() * [width, height], forward=False)")
+    for j, text in enumerate(fig.texts if panel_view is None else ()):
         emit(
             _text(
                 text,
@@ -1482,17 +1610,23 @@ def _capture(fig, db, preserve_ids=False, points=False):
                 "fig.transFigure",
             )
         )
-    for owner in [*axes, fig]:
-        legends = (
-            fig.legends if owner is fig else ([owner.get_legend()] if owner.get_legend() else [])
-        )
+    for owner in [*axes, fig] if panel_view is None else axes:
+        legends = _legends(owner)
+        if owner is not fig and owner.get_legend() is not None:
+            legends = legends[1:] + legends[:1]
         for lg in legends:
+            if lg in omit:
+                continue
             handles = [
                 h
                 for group in (axes if owner is fig else [owner])
                 for h in group.get_legend_handles_labels()[0]
             ]
             labels = [t.get_text() for t in lg.get_texts()]
+            if len(legends) > 1 and handles:
+                by_label = {h.get_label(): h for h in handles}
+                if len(by_label) == len(handles) and all(label in by_label for label in labels):
+                    handles = [by_label[label] for label in labels]
             if not handles and owner is not fig:
                 # legend(["A", "B"]) uses implicit artist order even with no labels.
                 from matplotlib.legend import _get_legend_handles
@@ -1532,6 +1666,9 @@ def _capture(fig, db, preserve_ids=False, points=False):
             # Keep native anchoring across changes of DPI, including right-aligned
             # legends. Convert custom anchors into figure coordinates only once.
             box = lg.get_bbox_to_anchor().transformed(fig.transFigure.inverted())
+            if panel_view is not None:
+                from matplotlib.transforms import BboxTransformFrom
+                box = box.transformed(BboxTransformFrom(crop))
             props = _kw(
                 loc=lg._loc,
                 bbox_to_anchor=tuple(box.bounds) if lg._bbox_to_anchor is not None else None,
@@ -1552,6 +1689,11 @@ def _capture(fig, db, preserve_ids=False, points=False):
             emit(
                 f"legend = {name}.legend({handle_code}, {labels!r}, bbox_transform=fig.transFigure, {props})"
             )
+            if lg.get_gid():
+                emit(f"legend.set_gid({lg.get_gid()!r})")
+            if owner is not fig and lg is not owner.get_legend():
+                emit(f"{name}.add_artist(legend)")
+                emit(f"{name}.legend_ = None")
             if glyphs is not None:
                 _restore_legend_artwork(emit, glyphs)
             if lg.get_title().get_text():
@@ -1587,12 +1729,19 @@ def _capture(fig, db, preserve_ids=False, points=False):
     return source
 
 
-def capture(fig, edits=None, *, preserve_ids=False, points=False):
+def capture(fig, edits=None, *, preserve_ids=False, points=False, panel_view=None, measure_only=False):
     """Build a two-member archive from an already computed Figure."""
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "results.sqlite"
         with closing(sqlite3.connect(path)) as db:
-            source = _capture(fig, db, preserve_ids=preserve_ids or bool(edits), points=points)
+            source = _capture(
+                fig,
+                db,
+                preserve_ids=preserve_ids or bool(edits),
+                points=points,
+                panel_view=panel_view,
+                measure_only=measure_only,
+            )
             if points and not db.execute("SELECT 1 FROM plot_points LIMIT 1").fetchone():
                 raise ValueError(
                     "No numeric lines or scatter points found. Uncheck readable rows to export arrays."
@@ -1631,10 +1780,37 @@ def capture(fig, edits=None, *, preserve_ids=False, points=False):
         if path.stat().st_size > MAX_BYTES or len(source.encode()) > MAX_TEXT:
             raise ValueError("Result exceeds the project size limit.")
         buf = BytesIO()
-        with ZipFile(buf, "w", ZIP_DEFLATED) as archive:
+        with ZipFile(buf, "w", ZIP_DEFLATED, compresslevel=1) as archive:
             archive.writestr("figure.py", source)
             archive.write(path, "results.sqlite")
         return buf.getvalue()
+
+
+def transfer_contract(scene):
+    return {
+        "digest": scene["integrity"]["digest"],
+        "views": scene.get("nativeViews", []),
+        "notice": scene.get("projectionNotice", ""),
+    }
+
+
+def check_transfer(expected, actual):
+    if not expected:
+        return
+    digest = expected["digest"] if isinstance(expected, dict) else expected
+    if isinstance(expected, dict):
+        cameras = expected["views"]
+        replay = actual["views"]
+        if len(cameras) != len(replay) or any(
+            any(a[key] != b[key] for key in ("angles", "projection", "focal", "vertical"))
+            or (a["panel"] and a["panel"] != b["panel"])
+            for a, b in zip(cameras, replay)
+        ):
+            raise ValueError("The replay changed a native 3D panel or its camera. Export canceled.")
+    if digest != actual["digest"]:
+        raise ValueError(
+            "Replayed data differs from the source. A manual drawing adapter is required."
+        )
 
 
 def write_pair(raw, out, expected=None):
@@ -1660,11 +1836,8 @@ def write_pair(raw, out, expected=None):
         {"results.sqlite": contents},
     )
     try:
-        result = check.run(width=900)
-        if expected and result["scene"]["integrity"]["digest"] != expected:
-            raise ValueError(
-                "Replayed data differs from the source. A manual drawing adapter is required."
-            )
+        actual, _ = check._transfer(replay=True)
+        check_transfer(expected, actual)
     finally:
         check.close()
     with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
@@ -1678,20 +1851,71 @@ def write_pair(raw, out, expected=None):
     return target / "figure.py", target / "results.sqlite"
 
 
-def freeze(source, /, *args, out, **options):
-    """Run a trusted source once, or reuse an existing live Figure or editor."""
+def _capture_live_figure(source):
+    """Isolate the caller's live Figure without a server or a second Python startup."""
+    import pickle
+
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+
+    from .integrity import coordinates, native_views, verify_coordinates
+    from .native3d import projection_notice
+    from .snapshot import figure_snapshot, limit_callbacks
+
+    with limit_callbacks(source) as calibrated:
+        snapshot = figure_snapshot(source, calibrated, lazy_segments=True, detached=True)
+    fig = pickle.loads(snapshot)
+    del snapshot
+    FigureCanvasAgg(fig)
+    baseline = coordinates(fig)
+    expected = {"views": native_views(fig), "notice": projection_notice(fig)}
+    raw = capture(fig, measure_only=True)
+    expected["digest"] = verify_coordinates(fig, baseline)["digest"]
+    return expected, raw
+
+
+def freeze(source, /, *args, out, require_3d=False, **options):
+    """Capture a trusted source. require_3d accepts True or required 3D panel gids."""
+    from matplotlib.figure import Figure
+
     from .app import Editor, edit
 
-    if isinstance(source, Editor):
+    if hasattr(source, "to_plotly_json") or (isinstance(source, dict) and "data" in source):
+        from .native3d import from_plotly_3d
+
+        source = from_plotly_3d(source)
+        require_3d = require_3d or True
+    if (
+        type(source) is Figure
+        and not args
+        and not options
+        and not hasattr(source, "_pyfigedit_panels")
+    ):
+        expected, raw = _capture_live_figure(source)
+    elif isinstance(source, Editor):
         if not source.studio.active:
             raise ValueError("Run the source in this editor first.")
-        expected = source.studio.active.result["scene"]["integrity"]["digest"]
+        expected = transfer_contract(source.studio.active.result["scene"])
         raw = source.studio.capture(source.studio.active.token)
     else:
         with edit(source, *args, **options, block=False, open_browser=False) as session:
-            result = session.studio.run(width=900)
-            expected = result["scene"]["integrity"]["digest"]
-            raw = session.studio.capture(result["session"])
+            expected, raw = session.studio._transfer()
+    if require_3d:
+        wanted = (
+            set()
+            if require_3d is True
+            else ({require_3d} if isinstance(require_3d, str) else set(require_3d))
+        )
+        missing = wanted - {v["panel"] for v in expected["views"]}
+        if not expected["views"] or missing:
+            raise ValueError(
+                "Expected native 3D axes. Supply original XYZ arrays and a 3D renderer before "
+                "projection. A 2D drawing cannot recover depth."
+                + (" Missing: " + ", ".join(sorted(missing)) if missing else "")
+            )
+    if expected.get("notice"):
+        import warnings
+
+        warnings.warn(expected["notice"], UserWarning, stacklevel=2)
     return write_pair(raw, out, expected)
 
 
@@ -1705,6 +1929,7 @@ def main(argv=None):
     parser.add_argument("--arguments", type=json.loads, default={})
     parser.add_argument("--cwd", type=Path)
     parser.add_argument("--timeout", type=float, default=120)
+    parser.add_argument("--require-3d", action="store_true", help="Reject flat input without native 3D axes.")
     parser.add_argument("--out", type=Path, required=True, help="New output folder")
     parser.add_argument(
         "--open", action="store_true", help="Open the converted renderer in the web editor"
@@ -1724,6 +1949,7 @@ def main(argv=None):
             files=args.data,
             cwd=args.cwd,
             timeout=args.timeout,
+            require_3d=args.require_3d,
         )
     except (OSError, ValueError, RuntimeError, TypeError) as exc:
         parser.error(str(exc))

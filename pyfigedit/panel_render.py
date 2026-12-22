@@ -1,0 +1,491 @@
+"""Retain draw order and native Agg pixels for fixed multi-panel figures."""
+
+import base64
+import struct
+import zlib
+from contextlib import contextmanager
+
+import numpy as np
+from matplotlib.axes import Axes
+from matplotlib.collections import LineCollection, PathCollection, PolyCollection
+from matplotlib.figure import Figure
+from matplotlib.legend import Legend
+from matplotlib.lines import Line2D
+from matplotlib.offsetbox import DrawingArea, TextArea
+from matplotlib.text import Text
+from mpl_toolkits.mplot3d import Axes3D
+from mpl_toolkits.mplot3d.art3d import Line3D, Line3DCollection
+from PIL import Image
+
+from . import artist_runtime as rt
+from . import artists
+from .segments import SegmentPaths, clip_region
+
+
+def _chunk(kind, data):
+    crc = zlib.crc32(data, zlib.crc32(kind))
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", crc)
+
+
+class ScreenPNG:
+    """Encode only changed rows, keeping a self-contained lossless PNG for every scene."""
+
+    def __init__(self):
+        self.strips = {}
+
+    def encode(self, canvas):
+        width, height = canvas.get_width_height()
+        pixels = np.asarray(canvas.buffer_rgba()).reshape(height, width * 4)
+        ihdr = struct.pack(">2I5B", width, height, 8, 6, 0, 0, 0)
+        parts = [
+            b"\x89PNG\r\n\x1a\n",
+            _chunk(b"IHDR", ihdr),
+            _chunk(b"IDAT", b"\x78\x01"),
+        ]
+        check = 1
+        for start in range(0, height, 32):
+            rows = pixels[start : start + 32]
+            entry = self.strips.get(start)
+            if entry is None or not np.array_equal(entry[0][:, 1:], rows):
+                raw = np.empty((len(rows), 1 + width * 4), dtype=np.uint8)
+                raw[:, 0] = 0  # PNG filter None, independent scanlines.
+                raw[:, 1:] = rows
+                # Independent byte-aligned DEFLATE blocks can be concatenated
+                # without references across strips. Only the final block ends the stream.
+                encoder = zlib.compressobj(1, wbits=-15)
+                block = encoder.compress(raw) + encoder.flush(zlib.Z_SYNC_FLUSH)
+                entry = self.strips[start] = raw, _chunk(b"IDAT", block)
+            check = zlib.adler32(entry[0], check)
+            parts.append(entry[1])
+        parts.append(_chunk(b"IDAT", b"\x03\x00" + struct.pack(">I", check)))
+        parts.append(_chunk(b"IEND", b""))
+        return "data:image/png;base64," + base64.b64encode(b"".join(parts)).decode("ascii")
+
+
+class PanelRender:
+    """Cache only disposable screen pixels. Never used by print or code generation."""
+
+    def __init__(self, fig, native_values):
+        self.fig = fig
+        self.native_values = native_values
+        self.layers = {}
+        self.cost = 0
+        self.records = {rec[0]: rec for rec in artists._index_records(fig)}
+        self.mapping = {key: rec[2] for key, rec in self.records.items()}
+        self.insets = {child.get_gid(): ax for ax in fig.axes for child in ax.child_axes}
+        self.owners = {
+            obj: ax
+            for ax in fig.axes
+            for obj in (
+                ax.title,
+                ax._left_title,
+                ax._right_title,
+                ax.xaxis.label,
+                ax.yaxis.label,
+            )
+        }
+        self.legends = rt._legend_sources(fig)
+        self.spatial_boxes = {
+            ax: ax.get_position(original=True).frozen()
+            for ax in fig.axes
+            if type(ax) is Axes3D and ax.get_axes_locator() is None
+        }
+        # A screen created from an already positioned axes has no unedited
+        # layout to return to. Leave those resets to a complete replay.
+        self.initial_positions = set()
+        self.png = ScreenPNG()
+        self.edits = None
+        self.image = None
+
+    @classmethod
+    def create(cls, fig, edits, native_values):
+        if (
+            (len(fig.axes) < 6 and not getattr(fig, "_pfe_split_view", False))
+            or type(fig) is not Figure
+            or fig.get_layout_engine() is not None
+            or fig.legends
+            or fig.subfigs
+            or fig.images
+            or fig.artists
+            or fig.lines
+            or fig.patches
+            or fig.canvas.callbacks.callbacks.get("draw_event")
+            or any(type(t) is not Text for t in fig.texts)
+            or any(
+                type(ax) not in (Axes, Axes3D)
+                or hasattr(ax, "_pfe_surface_axes")
+                or len(ax.child_axes) > 1
+                or any(
+                    child.child_axes
+                    or getattr(child, "_pfe_inset_parent", None) is not ax
+                    or edits.get(child.get_gid(), {}).get("kind") != "inset"
+                    for child in ax.child_axes
+                )
+                or any(not isinstance(child, Legend) for child in ax.artists)
+                or ax.get_agg_filter()
+                or "draw" in vars(ax)
+                for ax in fig.axes
+            )
+            or any(
+                k.startswith("new:")
+                and p.get("kind") not in ("inset", "legend")
+                and not (
+                    getattr(fig, "_pfe_split_view", False)
+                    and p.get("kind") == "note"
+                    and "panel" not in p
+                )
+                for k, p in edits.items()
+            )
+            or fig.bbox.width * fig.bbox.height > 3_000_000
+        ):
+            return None
+        screen = cls(fig, native_values)
+        screen.initial_positions = {k for k, p in edits.items() if p.keys() & {"x", "y", "w", "h"}}
+        return screen
+
+    def changes(self, before, after):
+        """Only independent absolute setters. Structural changes still replay."""
+        if self.cost > 48 * 1024**2:
+            return None
+        changed = {}
+        for key in before.keys() | after.keys():
+            props = after.get(key, {})
+            old = before.get(key, {})
+            if old == props:
+                continue
+            if key.startswith("new:") and isinstance(self.mapping.get(key), Legend):
+                if not old.keys() <= props.keys() or any(
+                    old.get(field) != value
+                    and field
+                    not in {
+                        "dx",
+                        "dy",
+                        "labels",
+                        "visible",
+                        "size",
+                        "color",
+                        "weight",
+                        "family",
+                        "style",
+                        "frame",
+                    }
+                    for field, value in props.items()
+                ):
+                    return None
+                changed[key] = artists._validate(props, "new")
+                continue
+            if key.startswith("new:"):
+                if (
+                    key not in self.insets
+                    or props.get("kind") != "inset"
+                    or props.get("panel") != old.get("panel")
+                ):
+                    return None
+                changed[key] = artists._validate(props, "new")
+                continue
+            removed = old.keys() - props.keys()
+            if removed:
+                initial = self.native_values.get(key, {})
+                if not removed <= initial.keys():
+                    return None
+                props = {
+                    **props,
+                    **{k: initial[k] if k == "projection" else float(initial[k]) for k in removed},
+                }
+            item = self.mapping.get(key)
+            if type(item) is Axes:
+                if (
+                    key not in self.native_values
+                    or item.get_aspect() != "auto"
+                    or item.get_axes_locator() is not None
+                    or len(item._twinned_axes.get_siblings(item)) > 1
+                ):
+                    return None
+                allowed = {"x", "y", "w", "h"}
+            elif type(item) is Axes3D:
+                allowed = {"azimuth", "elevation", "roll", "projection"}
+                if item in self.spatial_boxes and key not in self.initial_positions:
+                    allowed |= {"x", "y", "w", "h"}
+            elif type(item) in (Line2D, Line3D):
+                allowed = {
+                    "linewidth",
+                    "color",
+                    "linestyle",
+                    "alpha",
+                    "markersize",
+                    "markerfacecolor",
+                    "markeredgecolor",
+                    "visible",
+                }
+            elif (
+                type(item) in (LineCollection, Line3DCollection, PolyCollection, PathCollection)
+                and item.get_array() is None
+            ):
+                allowed = {"edgecolor", "linewidth", "alpha", "visible"}
+                if type(item) is PathCollection:
+                    allowed.add("marker")
+                if type(item) is Line3DCollection and hasattr(item, "_pfe_vectors"):
+                    allowed |= {"vectorLength", "headRatio", "pivot", "normalize", "linestyle"}
+                allowed |= {"color", "size"} if type(item) is PathCollection else {"facecolor"}
+            elif isinstance(item, Legend):
+                allowed = {
+                    "dx",
+                    "dy",
+                    "visible",
+                    "size",
+                    "family",
+                    "weight",
+                    "style",
+                    "color",
+                    "labels",
+                    "frame",
+                }
+                if item._loc == 0:
+                    return None
+            elif type(item) is Text:
+                allowed = {
+                    "color",
+                    "alpha",
+                    "size",
+                    "weight",
+                    "style",
+                    "rotation",
+                    "dx",
+                    "dy",
+                    "text",
+                    "visible",
+                    "family",
+                    "mathfamily",
+                }
+            else:
+                return None
+            if not props.keys() <= allowed or any(v is None for v in props.values()):
+                return None
+            owner = self.owners.get(item, item.axes or item)
+            if owner not in self.fig.axes and owner not in self.fig.texts:
+                return None
+            if (
+                isinstance(owner, Axes3D)
+                and item is not owner
+                and not isinstance(item, (Legend, Line3D, Line3DCollection))
+            ):
+                return None
+            changed[key] = artists._validate(props, rt._kind(item))
+        # Split handles are copies. Rebuild only when their source panel changes.
+        split_axes = {p.get("panel") for p in after.values() if p.get("kind") == "legend"}
+        if split_axes and any(
+            self.records[k][3] in split_axes
+            and isinstance(
+                self.mapping[k], (Line2D, LineCollection, PathCollection, PolyCollection)
+            )
+            for k in changed
+        ):
+            return None
+        return changed or None
+
+    def apply(self, changes, edits):
+        dirty = set()
+        series = []
+        self.line_only = True
+        for key, props in changes.items():
+            if key in self.insets:
+                dirty.add(self.insets[key])
+                self.line_only = False
+                continue
+            item = self.mapping[key]
+            if type(item) is Axes3D:
+                if props.keys() & {"x", "y", "w", "h"}:
+                    # Restore the authored aspect box before every absolute
+                    # resize so a previous square crop cannot accumulate.
+                    item.set_position(self.spatial_boxes[item])
+                    rt._position(self.fig, item, props)
+                if props.keys() & {"azimuth", "elevation", "roll", "projection"}:
+                    rt._set_camera(self.fig, item, props)
+            else:
+                rt._edit_existing(self.fig, item, props)
+            dirty.add(self.owners.get(item, item.axes or item))
+            if not isinstance(item, (Text, Axes, Legend)):
+                series.append((item, props))
+            if type(item) is not Line2D:
+                self.line_only = False
+        if series:
+            rt._sync_legends(self.legends, series)
+        # Insets own private copies of the source artists. Replace only those
+        # attached to dirty panels, including their ROI and connectors.
+        for key, parent in self.insets.items():
+            if key in changes or any(item.axes is parent for item, _ in series):
+                self.mapping[key] = rt._make_inset(
+                    parent, artists._validate(edits[key], "new"), key
+                )
+        return dirty
+
+    def describe(self, changes):
+        panels = {k for k in changes if self.records[k][1] == "axes"}
+        if panels or any(type(self.mapping[key]) is Text for key in changes):
+            affected = set(changes)
+            affected.update(k for k, rec in self.records.items() if rec[3] in panels)
+            for key in changes:
+                _, kind, _, parent, _ = self.records[key]
+                if kind in ("xlabel", "ylabel", "title"):
+                    affected.add(parent)
+            return artists.describe(self.fig, only=affected)
+        if self.insets:
+            return artists.describe(self.fig, only=changes)
+        return artists.describe(self.fig, records=[self.records[key] for key in changes])
+
+    def draw_static(self, item, renderer, draw=None):
+        """Copy matching tiles to a temporary drag buffer without changing the cache."""
+        old = self.layers.get(item)
+        if old:
+            region, before, after, _ = old
+            target = np.asarray(renderer.buffer_rgba())[region]
+            if np.array_equal(target, before):
+                target[:] = after
+                return
+        (draw or item.draw)(renderer)
+
+    def masked(self, ids):
+        """Leave the hidden object and its owning panel to Matplotlib."""
+        dirty = set()
+        for key in ids:
+            while self.records[key][3] != "fig":
+                key = self.records[key][3]
+            item = self.mapping[key]
+            dirty.add(item.ax if self.records[key][1] == "colorbar" else item)
+        return self.reuse(dirty, temporary=True)
+
+    @contextmanager
+    def reuse(self, dirty, *, temporary=False):
+        """Let Figure.draw perform its normal ordering, clipping and callbacks."""
+        items = [*self.fig.axes, *self.fig.texts]
+        if temporary:
+            items = [item for item in items if item not in dirty]
+        elif dirty and self.line_only:
+            for ax in dirty:
+                items.extend([ax.xaxis, ax.yaxis])
+        elif dirty:
+            for ax in dirty:
+                if isinstance(ax, Axes):
+                    for axis in (ax.xaxis, ax.yaxis):
+                        if axis in self.layers:
+                            self.cost -= self.layers.pop(axis)[1].nbytes * 2
+        saved = {}
+        self.repainted = False
+        try:
+            if not temporary and dirty and self.line_only:
+                for ax in dirty:
+                    legend = ax.get_legend()
+                    if (
+                        legend is None
+                        or not legend.get_visible()
+                        or legend.shadow
+                        or legend._loc == 0
+                        or legend.get_agg_filter()
+                        or not ax.get_visible()
+                    ):
+                        continue
+                    # A fixed legend's layout is unchanged by a stroke edit.
+                    # Its key artists still need to draw the updated line.
+                    saved[legend] = vars(legend).get("draw")
+                    legend.draw = lambda renderer, lg=legend: self._legend(lg, renderer)
+            for item in items:
+                saved[item] = vars(item).get("draw")
+                draw = item.draw
+
+                def paint(renderer, item=item, draw=draw):
+                    if temporary:
+                        self.draw_static(item, renderer, draw)
+                    else:
+                        self._paint(item, draw, renderer, item in dirty)
+
+                item.draw = paint
+            yield
+        finally:
+            for item, original in saved.items():
+                if original is None:
+                    del item.draw
+                else:
+                    item.draw = original
+
+    @staticmethod
+    def _legend(legend, renderer):
+        def paint(box):
+            if not box.get_visible():
+                return
+            if isinstance(box, (DrawingArea, TextArea)):
+                box.draw(renderer)
+            else:
+                for child in box.get_children():
+                    paint(child)
+
+        legend.legendPatch.draw(renderer)
+        paint(legend._legend_box)
+
+    def _paint(self, item, draw, renderer, dirty):
+        pixels = np.asarray(renderer.buffer_rgba())
+        old = self.layers.get(item)
+        if old and not dirty:
+            region, before, after, mask = old
+            if not self.repainted or np.array_equal(pixels[region], before):
+                pixels[region] = after
+                return
+            if mask is not None:
+                # Changes in transparent corners of the bounding rectangle
+                # (e.g. beside a tick label) do not require repainting an inset.
+                changed = pixels[region].view(np.uint32) != before.view(np.uint32)
+                if not np.any(changed & mask):
+                    np.copyto(pixels[region], after, where=mask)
+                    np.copyto(before, pixels[region], where=changed)
+                    np.copyto(after, pixels[region], where=changed)
+                    self.repainted = True
+                    return
+        self.repainted = True
+        if dirty:
+            # During an adjustment only record the panel once it becomes static.
+            if old:
+                self.cost -= old[1].nbytes * 2
+                del self.layers[item]
+            return draw(renderer)
+        if self.cost > 48 * 1024**2:
+            return draw(renderer)
+        if old:
+            self.cost -= old[1].nbytes * 2
+            region, mask = old[0], old[3]
+        elif isinstance(item, Axes) and any(
+            isinstance(c.get_paths(), SegmentPaths) for c in item.collections
+        ):
+            # Only cache the clip rectangle when all artwork (including the
+            # endpoints of trajectories) is confined to a frameless panel.
+            region = np.s_[:, :]
+            if (
+                not item.axison
+                and not item.get_legend()
+                and not any(t.get_text() for t in (item.title, item._left_title, item._right_title))
+                and all(
+                    c.get_clip_on()
+                    and c.get_clip_box() is not None
+                    and np.array_equal(c.get_clip_box().extents, item.bbox.extents)
+                    and not c.get_agg_filter()
+                    and not c.get_path_effects()
+                    for c in item._children
+                )
+            ):
+                region = clip_region(item.bbox, pixels) or region
+            mask = None
+        else:
+            # A white tick on a white panel is still ink when another panel
+            # moves beneath it. Measure the footprint on transparent pixels.
+            background = pixels.copy()
+            renderer.clear()
+            draw(renderer)
+            image = Image.frombuffer(
+                "RGBA", (pixels.shape[1], pixels.shape[0]), pixels, "raw", "RGBA", 0, 1
+            )
+            left, top, right, bottom = image.getchannel("A").getbbox() or (0, 0, 0, 0)
+            region = np.s_[top:bottom, left:right]
+            mask = pixels[region][:, :, 3:] != 0
+            pixels[:] = background
+        before = pixels[region].copy()
+        draw(renderer)
+        self.layers[item] = region, before, pixels[region].copy(), mask
+        self.cost += before.nbytes * 2

@@ -8,6 +8,7 @@ import io
 import math
 import pickle
 import time
+from contextlib import nullcontext
 from copy import deepcopy
 
 import matplotlib as mpl
@@ -18,7 +19,9 @@ from PIL import Image
 from . import artists
 from .codes import versions
 from .identity import anchors
+from .panel_render import PanelRender
 from .preflight import rendering_hints
+from .segments import SegmentCache
 from .snapshot import copy_figure, figure_snapshot, limit_callbacks
 from .styles import source_categories
 from .workspace import sanitize_edits
@@ -98,10 +101,23 @@ def _image(canvas, preview):
     return _png(image, preview)
 
 
+def _ready_nodes(nodes):
+    # _paths and scatter have already filtered invalid coordinates and
+    # converted to plain floats. Avoid walking every vertex a second time.
+    return [
+        {k: v if k in ("paths", "points") else _json_ready(v) for k, v in node.items()}
+        for node in nodes
+    ]
+
+
 def _png(image, preview=True):
+    return "data:image/png;base64," + base64.b64encode(_png_bytes(image, preview)).decode("ascii")
+
+
+def _png_bytes(image, preview=True):
     output = io.BytesIO()
     image.save(output, format="PNG", compress_level=1 if preview else 3)
-    return "data:image/png;base64," + base64.b64encode(output.getvalue()).decode("ascii")
+    return output.getvalue()
 
 
 class FigureEngine:
@@ -123,7 +139,7 @@ class FigureEngine:
         calibrated = False
         try:
             with limit_callbacks(fig) as calibrated:
-                self._blob = figure_snapshot(fig, calibrated)
+                self._blob = figure_snapshot(fig, calibrated, lazy_segments=True)
             self._restore()
         except Exception:
             if calibrated:
@@ -146,6 +162,30 @@ class FigureEngine:
 
         entries = _index_records(fig)
         panels = {key: obj for key, kind, obj, _, _ in entries if kind == "axes"}
+        # Undo may remove a property entirely. Capture native values before
+        # applying a saved document's placements or camera settings.
+        self._native_values = {}
+        if (len(fig.axes) >= 6 or getattr(fig, "_pfe_split_view", False)) and fig.get_layout_engine() is None:
+            for key, ax in panels.items():
+                if ax.name == "rectilinear" and ax.get_aspect() == "auto":
+                    box = ax.get_position(original=True)
+                    self._native_values[key] = {
+                        "x": box.x0,
+                        "y": 1 - box.y1,
+                        "w": box.width,
+                        "h": box.height,
+                    }
+                elif ax.name == "3d" and getattr(ax, "_vertical_axis", 2) == 2:
+                    values = {"azimuth": ax.azim, "elevation": ax.elev, "roll": ax.roll}
+                    # A custom focal length needs a full replay on projection reset.
+                    focal = getattr(ax, "_focal_length", None)
+                    if focal in (1, math.inf):
+                        values["projection"] = "persp" if focal == 1 else "ortho"
+                    self._native_values[key] = values
+            for key, kind, obj, _, _ in entries:
+                if kind == "text" and obj in fig.texts:
+                    dx, dy = getattr(obj, "_pfe_offset", (0, 0))
+                    self._native_values[key] = {"dx": dx, "dy": dy}
         self._bindings = [
             {
                 "id": key,
@@ -175,6 +215,8 @@ class FigureEngine:
         self._nodes = []
         self._draft = None
         self._calls = 0
+        self._strokes = SegmentCache()
+        self._screen = None
         self._panels = {}
         self._panel_checks = {}
         self._panel_sizes = {}
@@ -195,6 +237,7 @@ class FigureEngine:
             self._panel_checks[name] = item["integrity"]
             self._panel_sizes[name] = {"width": item.get("width"), "minFont": item.get("minFont")}
         self._draft = self._layers = self._cache = self._retained = None
+        self._screen = None
         self._recent.clear()
         return {}
 
@@ -204,7 +247,7 @@ class FigureEngine:
         return fig
 
     def _changed(self, previous, edits):
-        """Safe absolute setters for repeated live gestures. Always replay on commit."""
+        """Safe absolute setters for repeated gestures on a disposable preview."""
         # A derived view, inset or guide may depend on another artist. Replay
         # these from the snapshot even when only that other artist has changed.
         if any(
@@ -293,10 +336,11 @@ class FigureEngine:
         # Undo only needs the cached pixels and inspector state. Reconstitute
         # a worker-side Figure lazily for layer, query and orbit operations.
         if self._retained is None and self._cache:
+            self._screen = None
             edits, width, _ = self._cache
             fig = self._compose(edits)
             self._set_resolution(fig, width)
-            fig.canvas.draw()
+            self._strokes.draw(fig.canvas)
             self._retained = fig
         return self._retained
 
@@ -365,7 +409,7 @@ class FigureEngine:
             return None
         fig = self._retained
         mapping = artists.artist_map(fig)
-        self._retained = None
+        self._retained = self._screen = None
         for key, props in turns.items():
             ax = mapping[key]
             view = getattr(ax, "_pfe_surface_axes", ax)
@@ -377,12 +421,10 @@ class FigureEngine:
         return fig
 
     def render(self, edits, width=1500, preview=False, include_ranges=False):
-        start = time.monotonic()
+        start = time.perf_counter()
         width = min(3200, max(480, int(width)))
-        if preview:
-            width = min(width, 1040)
+        sanitize_edits(edits)
         if not preview:
-            sanitize_edits(edits)
             if self._cache and self._cache[:2] == (edits, width):
                 self._draft = None
                 return {"scene": self._cache[2], "ms": 0, "cached": True}
@@ -391,17 +433,54 @@ class FigureEngine:
                     self._recent.pop(index)
                     self._keep_recent()
                     self._draft = self._layers = self._retained = None
+                    self._screen = None
                     self._nodes = entry[2]["nodes"]
                     scene = {**entry[2], **self._orbit_info(edits, width, self._nodes)}
                     self._cache = entry[0], width, scene
                     return {"scene": scene, "ms": 0, "cached": True}
-        fig = None if preview else self._turn(edits, width)
+        screen = self._screen
+        changes = None
+        update = None
+        if screen and self._cache and width == self._cache[1] and not include_ranges:
+            changes = screen.changes(self._cache[0], edits)
+            if changes and screen.edits != edits:
+                update = screen.changes(screen.edits, edits)
+                if not update:
+                    changes = None
+        dirty = set()
+        already_drawn = changes and screen.edits == edits
+        if changes:
+            # Invalidate first. A failed setter, draw or integrity check must
+            # reconstruct the last accepted frame, including for layer drags.
+            fig = screen.fig
+            self._retained = self._screen = self._layers = None
+            if not already_drawn:
+                dirty = screen.apply(update, edits)
+        else:
+            if preview:
+                width = min(width, 1040)
+            fig = None if preview else self._turn(edits, width)
         if fig is None:
             fig = self._compose(edits, preview)
         self._set_resolution(fig, width)
-        fig.canvas.draw()
+        if not changes:
+            screen = (
+                None
+                if preview or self._authored
+                else PanelRender.create(fig, edits, self._native_values)
+            )
+        if already_drawn:
+            image = screen.image
+        elif screen:
+            with screen.reuse(dirty):
+                self._strokes.draw(fig.canvas)
+            image = screen.image = screen.png.encode(fig.canvas)
+            screen.edits = deepcopy(edits)
+        else:
+            self._strokes.draw(fig.canvas)
+            image = _image(fig.canvas, preview)
         x, y = fig.canvas.get_width_height()
-        scene = {"image": _image(fig.canvas, preview), "width": x, "height": y}
+        scene = {"image": image, "width": x, "height": y}
         if preview:
             if include_ranges:
                 from matplotlib.axes import Axes
@@ -423,12 +502,18 @@ class FigureEngine:
                         if hasattr(getattr(element, "mappable", element), "get_clim")
                     }
                 )
-            self._draft = fig, deepcopy(edits)
+            if changes:
+                self._screen = screen
+                self._draft = None
+            else:
+                self._draft = fig, deepcopy(edits)
         else:
             self._draft = None
-            from .integrity import verify_coordinates
+            from .integrity import native_views, verify_coordinates
 
             scene["integrity"] = verify_coordinates(fig, self._coordinates)
+            if cameras := native_views(fig):
+                scene["nativeViews"] = cameras
             scene["bindings"] = self._bindings
             if self._panel_checks:
                 from .integrity import page_integrity
@@ -440,7 +525,7 @@ class FigureEngine:
                 scene["integrity"] = page_integrity(
                     scene["integrity"], placements, self._panel_checks
                 )
-            nodes = _json_ready(artists.describe(fig))
+            nodes = _ready_nodes(screen.describe(changes) if changes else artists.describe(fig))
             rendering_hints(fig, nodes)
             for node in nodes:
                 if node["kind"] == "panel":
@@ -451,18 +536,23 @@ class FigureEngine:
                     node["authored"] = self._authored[node["id"]]
             if nodes and nodes[0]["kind"] == "figure":
                 nodes[0]["props"]["dpi"] = self.dpi
+            if changes:
+                updates = {n["id"]: n for n in nodes}
+                nodes = [updates.get(n["id"], n) for n in self._nodes]
             scene["nodes"] = self._nodes = nodes
             scene.update(self._orbit_info(edits, width, nodes))
             self._keep_recent()
             self._cache = deepcopy(edits), width, scene
             self._retained = fig
+            self._screen = screen
             self._layers = None
         # Matplotlib artists form large cycles. Limit resident memory on long
         # sessions without forcing a full collection on every pointer move.
-        self._calls += 1
-        if self._calls % 14 == 0:
-            gc.collect()
-        return {"scene": scene, "ms": round((time.monotonic() - start) * 1000), "cached": False}
+        if not changes:
+            self._calls += 1
+            if self._calls % 14 == 0:
+                gc.collect()
+        return {"scene": scene, "ms": round((time.perf_counter() - start) * 1000), "cached": False}
 
     def orbit(self, panel, version):
         """Share a bounded preview of the committed view only, outside the render queue."""
@@ -476,7 +566,7 @@ class FigureEngine:
             raise ValueError("The selected 3D view has changed.")
         if not self._orbit_cache or self._orbit_cache[0] != panel:
             ax = artists.artist_map(self._frame)[panel]
-            self._orbit_cache = panel, orbit_data(self._frame, ax)
+            self._orbit_cache = panel, orbit_data(self._frame, ax, self._screen)
         return self._orbit_cache[1]
 
     def range_request(self, operation):
@@ -486,6 +576,114 @@ class FigureEngine:
         if self._frame is None:
             raise ValueError("Run the plot first.")
         return _json_ready(proposal(self._frame, operation))
+
+    @staticmethod
+    def _page_tiles(fig, tiles):
+        if not tiles:
+            return
+        from .composition import preview_array
+
+        objects = artists.artist_map(fig)
+        for key, tile in tiles.items():
+            ax = objects[key]
+            x, y, w, h = tile["box"]
+            artist = ax.images[0]
+            artist.set_data(preview_array(tile["image"]))
+            artist.set_extent((x, x + w, 1 - y - h, 1 - y))
+            ax.set(xlim=(0, 1), ylim=(0, 1))
+
+    def selection_png(self, ids, tiles=None):
+        """Draw the selection alone at print density, preserving relative placement."""
+        from matplotlib.container import BarContainer
+
+        if not self._cache or not isinstance(ids, list) or not ids or len(ids) > 5000:
+            raise ValueError("Select one or more objects first.")
+        nodes = {n["id"]: n for n in self._nodes}
+        if any(not isinstance(k, str) or k not in nodes for k in ids):
+            raise ValueError("The selection has changed.")
+        fig = self._compose(self._cache[0])
+        self._page_tiles(fig, tiles)
+        self._set_resolution(fig, min(4200, max(1800, fig.get_figwidth() * 300)))
+        fig.draw_without_rendering()
+        objects = artists.artist_map(fig)
+        selected = set(ids)
+        width, height = fig.canvas.get_width_height()
+        renderer = RendererAgg(width, height, fig.dpi)
+        renderer.clear()
+        layers = []
+        for key in dict.fromkeys(ids):
+            parent = nodes[key]["parent"]
+            while parent and parent not in selected:
+                parent = nodes[parent]["parent"]
+            if parent:
+                continue
+            item = objects[key]
+            if nodes[key]["kind"] == "colorbar":
+                item = item.ax
+            if isinstance(item, BarContainer):
+                layers.extend(item.patches)
+            else:
+                layers.append(item)
+        for item in sorted(layers, key=lambda a: a.get_zorder()):
+            item.draw(renderer)
+        image = Image.frombuffer("RGBA", (width, height), renderer.buffer_rgba(), "raw", "RGBA", 0, 1)
+        box = image.getchannel("A").getbbox()
+        if not box:
+            raise ValueError("No visible pixels in this selection.")
+        return _png_bytes(image.crop(box), False)
+
+    def detail(self, box, width, tiles=None):
+        """Draw a bounded high-DPI viewport without replacing the accepted frame."""
+        from matplotlib._tight_bbox import adjust_bbox
+        from matplotlib.transforms import Bbox
+
+        if (not self._cache or not isinstance(box, list) or len(box) != 4
+                or not all(type(v) in (int, float) and math.isfinite(v) for v in box)
+                or type(width) is not int):
+            raise ValueError("Invalid zoom region.")
+        x, y, w, h = box
+        if min(x,y) < 0 or min(w,h) <= 0 or max(x+w,y+h) > 1.000001:
+            raise ValueError("Zoom region is outside the figure.")
+        fig = self._compose(self._cache[0])
+        self._page_tiles(fig, tiles)
+        self._set_resolution(fig, self._cache[1])
+        if fig.get_layout_engine() is not None:
+            fig.draw_without_rendering()
+        elif self._screen:
+            # A fixed panel wholly outside the requested region contributes
+            # no pixels. Use the measured ink bounds, including its labels.
+            mapping = artists.artist_map(fig)
+            cw, ch = fig.canvas.get_width_height()
+            for key, kind, item, parent, _ in self._screen.records.values():
+                if kind not in ("axes", "text") or parent != "fig":
+                    continue
+                cached = self._screen.layers.get(item)
+                if cached:
+                    rows, cols = cached[0]
+                    if rows.start is not None and (
+                        rows.stop + 8 < y * ch or rows.start - 8 > (y+h) * ch or
+                        cols.stop + 8 < x * cw or cols.start - 8 > (x+w) * cw
+                    ):
+                        mapping[key].set_visible(False)
+        fig.set_layout_engine("none")
+        iw, ih = _shape(fig)
+        dpi = min(max(480, width) / iw, 24000 / max(iw, ih), 4096 / (iw*w), 4096 / (ih*h),
+                  math.sqrt(8_000_000 / (iw*ih*w*h)))
+        if min(iw*w, ih*h) * dpi < 1:
+            raise ValueError("Zoom region is too small.")
+        bounds = Bbox.from_bounds(iw*x, ih*(1-y-h), iw*w, ih*h)
+        renderer = fig.canvas.get_renderer()
+        fig.set_dpi(dpi)
+        import inspect
+        # Matplotlib 3.11 added the renderer argument to adjust_bbox.
+        extra = {"renderer": renderer} if "renderer" in inspect.signature(adjust_bbox).parameters else {}
+        restore = adjust_bbox(fig, bounds, fixed_dpi=dpi, **extra)
+        try:
+            fig.canvas.draw()
+            image = Image.frombuffer("RGBA", fig.canvas.get_width_height(), fig.canvas.buffer_rgba(), "raw", "RGBA", 0, 1)
+            return _png_bytes(image)
+        finally:
+            restore()
 
     def layers(self, ids):
         """Render native draggable artists once, for local GPU compositing.
@@ -567,7 +765,8 @@ class FigureEngine:
                     else:
                         restore.append((item.set_visible, True))
                         item.set_visible(False)
-            fig.canvas.draw()
+            with self._screen.masked(ids) if self._screen else nullcontext():
+                self._strokes.draw(fig.canvas)
             result = {"background": _image(fig.canvas, True), "layers": overlays}
         finally:
             for setter, value in restore:

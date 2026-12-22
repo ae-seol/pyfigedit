@@ -26,7 +26,7 @@ import {
 } from './range-model.js';
 import { createDock } from './dock.js';
 import { numericFile, plotDialog } from './plot-data.js';
-import { exampleDialog, exportDialog, helpDialog, saveAsDialog, reopenDialog } from './dialogs.js';
+import { exampleDialog, exportDialog, helpDialog, saveAsDialog, reopenDialog, splitAxesDialog } from './dialogs.js';
 import { notebookDialog } from './notebook.js';
 import { renderArtwork, cancelExport } from './export-progress.js';
 import { icon } from './icons.js';
@@ -43,6 +43,7 @@ import {
   menu,
   useTab,
   closeMenu,
+  modal,
   ask,
   stem,
 } from './ui.js';
@@ -76,6 +77,7 @@ connect();
 const TOOLS = [
   ['select', 'mouse-pointer-2', 'Select', 'V'],
   ['pan', 'hand', 'Pan', 'H'],
+  ['camera', 'camera', 'Camera tool', ''],
   ['note', 'type', 'Text', 'T'],
   ['segment', 'minus', 'Line', 'L'],
   ['arrow', 'move-up-right', 'Arrow', 'A'],
@@ -181,6 +183,8 @@ async function retireStarter(key) {
 const paintTabs = createTabs({
   select: safe(switchTab),
   close: safe(closeTab),
+  single: key => views.single(key),
+  closeAll: safe(closeAllTabs),
   page: safe(addPageWith),
   saveOne: safe(() => save(false)),
   drag: (node, key) => views.drag(node, key),
@@ -271,19 +275,14 @@ function recordResult(result, action = '') {
 const orbit = createOrbitPreview((token, id, version) =>
   api('orbit', { session: token, panel: id, version })
 );
-let dragOnPlot = true,
-  ballFrame = 0,
+let ballFrame = 0,
   ballClock,
   livePose;
 const cameraActions = {
   commit: patch,
   direct(value) {
-    if (value !== undefined) {
-      dragOnPlot = value;
-      camera.update({});
-      views.updateCamera({});
-    }
-    return dragOnPlot;
+    if (value !== undefined) toolSelect(value ? 'camera' : 'select');
+    return tool === 'camera';
   },
   change(key, values, live) {
     const node = nodes.get(key);
@@ -323,9 +322,10 @@ const cameraActions = {
 };
 const camera = createCamera($('camera'), cameraActions);
 const viewportEvents = {
+  onPanHold: paintToolButtons,
+  onPick3D: (panel, point, scale) => api('pick3d', { session, panel, point, scale }),
   onOrbit: cameraActions.change,
   onOrbitCancel: cameraActions.cancel,
-  onAllowOrbit: () => dragOnPlot,
   onCamera: () => {
     if (showSide !== 'properties') setSide('properties');
     if (views.external) views.showCamera();
@@ -333,6 +333,10 @@ const viewportEvents = {
   },
   onOpenPanel: safe(switchTab),
   onLayers: (ids) => api('layers', { session, ids }),
+  onDetail: (box, width) => {
+    if (session && !running && !writing && !commitJob)
+      return api('detail', { session, box, width }, { blob: true });
+  },
   onSelect: select,
   onDrill: setDrill,
   onCommit: patch,
@@ -363,7 +367,10 @@ const viewportEvents = {
   },
 };
 const inspectorEvents = {
+  positionInfo: () => viewport.positionInfo(),
+  positionBy: (dx, dy) => viewport.positionBy(dx,dy),
   onSelect: select,
+  onSplitLegend: splitLegends,
   onStatus: status,
   onCommit: patch,
   onPreview: preview,
@@ -402,6 +409,10 @@ const views = createViews({
     viewport.restoreView(value);
   },
   select: safe((key, arrange) => switchTab(key, null, arrange)),
+  runPage: safe(async key => {
+    await switchTab(key);
+    if (key === activeTab) await runLinked();
+  }),
   place: safe(async (key, pane, point) => {
     await switchTab(pane.key, null, () => pane);
     if (pane === views.pane && activeTab === pane.key) await placeTab(key, point);
@@ -409,6 +420,7 @@ const views = createViews({
 });
 const layers = createLayers($('left'), {
   onSelect: select,
+  onWindow: safe(openWindowed),
   onSurfaceLabel: (id) => {
     select([id]);
     panel('right', true);
@@ -461,7 +473,7 @@ function markDirty() {
   document.title =
     doc.name + ' · ' + (document.documentElement.dataset.appTitle || 'PyFigEdit') + ' · ' + location.port;
   const tabs = listedTabs();
-  paintTabs(tabs, activeTab);
+  paintTabs(views.tabGroups(tabs, activeTab), activeTab);
   views.paint(tabs, running || writing || booting || switching || converting || closed);
 }
 const fontMeasure = document.createElement('canvas').getContext('2d');
@@ -492,8 +504,21 @@ function controls() {
     busy = running || writing;
   $('history').disabled = busy || !active;
   $('run').hidden = !!doc.sheet;
+  $('linked-actions').inert = busy || booting || switching;
   $('fit-labels').disabled = busy || rendering || switching;
-  $('quick-examples').disabled = busy || booting || switching;
+  const separable = doc.sheet ? pageItems().length > 0 : splitTargets().length > 1;
+  const split = currentSplit();
+  const rejoin = $('split-history');
+  rejoin.hidden = !split && !tabRows.some(t=>t.id===activeTab && t.redoSplit);
+  rejoin.disabled = busy || switching || converting || booting;
+  const caption = split ? 'Merge' : 'Redo split';
+  rejoin.querySelector('span').textContent = caption;
+  rejoin.setAttribute('aria-label', caption);
+  rejoin.title = split ? 'Return to one figure or undo the split' : 'Restore the last split and its edits';
+  $('split-axes').hidden = !!split;
+  $('split-axes').disabled = !!split || busy || booting || switching || !session || !separable;
+  $('split-axes').title = doc.sheet ? 'Open linked sources beside the page' :
+    separable ? 'Group panels, titles and colorbars' : 'Split requires two or more main axes';
   $('save-scope').hidden = false;
   const mixed = separateReference();
   const multiple = tabRows.length > 1;
@@ -538,7 +563,7 @@ function controls() {
   for (const id of ['range-menu', 'annotation-menu', 'proof']) $(id).disabled = !active || busy || converting;
   for (const id of ['left', 'right']) $(id).inert = busy || !active;
   views.host.inert = busy || !active || converting;
-  views.tools(tool, undo.length, redo.length, busy, active);
+  views.tools(displayedTool(), undo.length, redo.length, busy, active);
   const spatial = dimensions(rangeReference()).length === 3;
   $('annotation-menu').disabled = busy || !active || converting || spatial;
   $('annotation-menu').title = spatial
@@ -595,6 +620,7 @@ function controls() {
   markDirty();
 }
 function sync(opts = {}) {
+  if (tool === 'camera' && !scene?.orbit?.panels.length) toolSelect('select');
   const groupIds = new Set(doc.groups.map((g) => g.id));
   if (drill && !groupIds.has(drill)) drill = null;
   const shared = {
@@ -616,7 +642,9 @@ function sync(opts = {}) {
   views.syncCamera(nodes, leaves, doc.edits, locked);
   const orbitId = camera.active() || (scene?.orbit?.panels.length === 1 ? scene.orbit.panels[0] : null);
   orbit.prepare(views.host, scene, session, orbitId);
-  layers.setState({ ...shared, documentId: session });
+  layers.setState({ ...shared, documentId: session, canWindow:
+    !!currentSplit() || views.canRestore(activeTab) || !!tabRows.find(t=>t.id===activeTab)?.redoSplit ||
+    (doc.sheet ? !!pageItems().length : splitTargets().length>1 || canSplitObjects()) });
   const properties = {
     ...shared,
     documentId: session,
@@ -694,10 +722,25 @@ function setSide(name) {
   setPressed($('style-tab'), name === 'style');
 }
 function toolSelect(value) {
+  if (value === 'camera' && (tool === 'camera' || !scene?.orbit?.panels.length)) value = 'select';
   if (tool !== value) cancelWheel();
+  const cameraChanged = (value === 'camera') !== (tool === 'camera');
   tool = value;
-  for (const node of $('tool-buttons').children) setPressed(node, node.dataset.tool === tool);
-  const active = dataTools.find((item) => item[0] === tool);
+  viewport.setState({ tool });
+  if (cameraChanged) {
+    camera.update({});
+    views.updateCamera({});
+  }
+  paintToolButtons();
+}
+// A held wheel button borrows Pan without changing the selected edit tool.
+function displayedTool() {
+  return viewport.middlePan ? 'pan' : tool;
+}
+function paintToolButtons() {
+  const current = displayedTool();
+  for (const node of $('tool-buttons').children) setPressed(node, node.dataset.tool === current);
+  const active = dataTools.find((item) => item[0] === current);
   setPressed($('range-menu'), rangeTools.includes(active));
   setPressed($('annotation-menu'), annotationTools.includes(active));
   const hint = $('tool-hint');
@@ -709,9 +752,8 @@ function toolSelect(value) {
       active[4] + (count > 1 ? ' Ctrl+drag to apply to ' + count + ' selected. Check units.' : '');
   }
   if (doc.sheet)
-    $('page-start').hidden = tool !== 'select' || Object.keys(doc.edits).some((k) => k.startsWith('new:'));
-  viewport.setState({ tool });
-  views.tools(tool, undo.length, redo.length, running || writing, hasScene());
+    $('page-start').hidden = current !== 'select' || Object.keys(doc.edits).some((k) => k.startsWith('new:'));
+  views.tools(current, undo.length, redo.length, running || writing, hasScene());
 }
 
 function proof(value, announce = false) {
@@ -1099,8 +1141,8 @@ function queueCommit(label) {
   ++previewEpoch;
   previewJob = null;
   commitJob = { rev: revision, session, label, state: { ...snapshot(), undo: [...undo], redo: [...redo] } };
-  sync();
   startPump();
+  sync();
 }
 function preview(values, notify) {
   if (!hasScene() || running || writing) return;
@@ -1111,7 +1153,14 @@ function preview(values, notify) {
     edits: mergeEdits(doc.edits, values, scene),
     notify,
   };
-  startPump();
+  // Keyboard and spinner actions can commit in this same turn. Do not
+  // block the final render on an identical, already obsolete preview.
+  if (scene.nodes.length >= 100 && !notify) {
+    const task = previewJob;
+    queueMicrotask(() => {
+      if (previewJob === task) startPump();
+    });
+  } else startPump();
 }
 function cancelPreview() {
   previewRev++;
@@ -1141,6 +1190,23 @@ function spin(yes) {
   $('fit-labels').disabled = yes || running || writing || switching;
   styles.setState({ busy: yes || running || writing });
 }
+function unpackGeometry(node) {
+  if (!node.geometry64) return node;
+  const [field, sizes, base64] = node.geometry64;
+  const bytes = Uint8Array.fromBase64
+    ? Uint8Array.fromBase64(base64)
+    : Uint8Array.from(atob(base64), c => c.charCodeAt(0));
+  const coords = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let i = 0;
+  const paths = sizes.map(size => Array.from({length:size}, () => {
+    const point = [coords.getFloat64(i,true),coords.getFloat64(i+8,true)];
+    i += 16;
+    return point;
+  }));
+  node[field] = field === 'points' ? paths[0] : paths;
+  delete node.geometry64;
+  return node;
+}
 async function runPump() {
   while (commitJob || previewJob) {
     const commit = commitJob;
@@ -1155,26 +1221,35 @@ async function runPump() {
           ? {
               session: task.session,
               edits: task.state.doc.edits,
+              base: lastGood?.scene?.frame,
               width: renderWidth,
               meta: meta(task.state.doc),
             }
           : {
               session: task.session,
               edits: task.edits,
+              base: lastGood?.scene?.frame,
               width: renderWidth,
               preview: true,
               includeRanges: Boolean(task.notify),
             }
       );
       if (session !== task.session) continue;
+      if (result.prefix)
+        result.scene.image = lastGood.scene.image.slice(0, result.prefix) + result.scene.image;
       if (!commit) {
         // Draw the latest completed preview even if a newer input is waiting.
         // Only the last request updates numeric feedback in the inspector.
         if (task.epoch === previewEpoch && scene && !commitJob) {
-          viewport.setState({ scene: { ...scene, image: result.scene.image } });
+          viewport.setState({ scene: { ...scene, image: result.scene.image, preview: true } });
           if (task.rev === previewRev) task.notify?.(null, result.scene.ranges, result.scene.colorLimits);
         }
         continue;
+      }
+      if (result.updates) {
+        const updates = new Map(result.updates.map((node) => [node.id, unpackGeometry(node)]));
+        result.scene.bindings = lastGood.scene.bindings;
+        result.scene.nodes = lastGood.scene.nodes.map((node) => updates.get(node.id) || node);
       }
       lastGood = { ...task.state, scene: result.scene };
       if (task.rev !== revision) continue;
@@ -1456,7 +1531,34 @@ function group() {
   if (result) change(result.doc, 'Group', result.selection);
   else toast('Select two or more objects.');
 }
+function splitLegends() {
+  const legends = validSelected().map((id) => nodes.get(id)).filter((n) => n?.legendParts?.length);
+  if (!legends.length) return;
+  const edits = { ...doc.edits };
+  const selected = [];
+  for (const legend of legends) {
+    edits[legend.id] = { ...edits[legend.id], visible: false };
+    for (const part of legend.legendParts) {
+      const id = uid('new:');
+      edits[id] = {
+        kind: 'legend',
+        legendSource: legend.id,
+        ...(legend.parent !== 'fig' ? { panel: legend.parent } : {}),
+        ...part,
+        visible: true,
+      };
+      selected.push(id);
+    }
+    if (legend.legendTitle) {
+      const id = uid('new:');
+      edits[id] = { kind: 'note', ...legend.legendTitle, ha: 'left', va: 'top', visible: true };
+      selected.push(id);
+    }
+  }
+  change({ ...doc, edits }, 'Ungroup legend entries', selected.slice(0, 1));
+}
 function ungroup() {
+  if (selection.some((id) => nodes.get(id)?.legendParts?.length)) return splitLegends();
   if (!selection.some((id) => id.startsWith('group:'))) return toast('Select a group to split.');
   const result = ungroupSelection(doc, selection);
   change(result.doc, 'Ungroup', result.selection);
@@ -1474,6 +1576,20 @@ function rename(id, name) {
   if (id.startsWith('group:'))
     change({ ...doc, groups: doc.groups.map((g) => (g.id === id ? { ...g, name } : g)) }, 'Rename group');
   else change({ ...doc, names: { ...doc.names, [id]: name } }, 'Rename layer');
+}
+async function copySelectionPng() {
+  const ids = validSelected();
+  if (!ids.length || !hasScene()) return;
+  const token = session;
+  const win = views.host.ownerDocument.defaultView;
+  if (!win.navigator.clipboard?.write || !win.ClipboardItem)
+    throw Error('This browser cannot copy PNG images to the clipboard.');
+  const png = settle().then(() => {
+    if (session !== token) throw Error('Figure changed before copying.');
+    return api('selection-png', { session: token, ids }, { blob: true });
+  });
+  await win.navigator.clipboard.write([new win.ClipboardItem({ 'image/png': png })]);
+  toast('Selection copied as PNG', 'ok');
 }
 function copyStyle() {
   const ids = validSelected();
@@ -1495,7 +1611,8 @@ function pasteStyle() {
 function groupItems() {
   return [
     ['group', 'Group', group, 'Ctrl G', selection.length < 2],
-    ['ungroup', 'Ungroup', ungroup, 'Ctrl Shift G', !selection.some((id) => id.startsWith('group:'))],
+    ['ungroup', selection.some((id) => nodes.get(id)?.legendParts) ? 'Ungroup legend entries' : 'Ungroup',
+      ungroup, 'Ctrl Shift G', !selection.some((id) => id.startsWith('group:') || nodes.get(id)?.legendParts)],
     ['lock', 'Toggle position lock', () => lockObjects(selection), null, !selection.length],
   ];
 }
@@ -1603,16 +1720,15 @@ function contextMenu(event, ids) {
     ]);
   const show = targets.every((id) => nodes.get(id)?.props.visible === false);
   menu(event, [
-    ...(selectedPanels(nodes, targets).length
-      ? [['move-horizontal', 'Axis limits', safe(() => openLimits()), 'D']]
-      : []),
+    ...(!currentSplit() && !doc.sheet && splitTargets().length > 1 && targets.some((id) => nodes.get(id)?.kind === 'axes')
+      ? [['panels-top-left', 'Split selected axes', safe(() => splitAxes(true))]] : []),
+    ['copy', 'Copy as PNG', safe(copySelectionPng), 'Ctrl C'],
     ['paintbrush', 'Copy style', copyStyle, 'Ctrl Alt C', targets.length !== 1],
     ['clipboard-paste', 'Paste style', pasteStyle, 'Ctrl Alt V', !copiedStyle],
     null,
     ...groupItems(),
     ['align-start-vertical', 'Align & distribute', () => alignmentMenu(event), '›'],
     null,
-    ['copy', 'Duplicate', duplicate, 'Ctrl D', !targets.some((id) => id.startsWith('new:'))],
     [
       show ? 'eye' : 'eye-off',
       show ? 'Show' : 'Hide',
@@ -1981,6 +2097,143 @@ async function switchTab(key, data = null, arrange = null) {
     controls();
   }
 }
+function splitTargets() {
+  return scene?.nodes.filter(n => n.kind === 'axes' && n.parent === 'fig') || [];
+}
+function canSplitObjects() {
+  const axes = splitTargets();
+  return axes.length===1 && scene.nodes.filter(n=>n.parent===axes[0].id &&
+    ['line','scatter','bar','patch','image','legend'].includes(n.kind) && !n.id.startsWith('new:')).length>1;
+}
+function currentSplit() {
+  return tabRows.find(t=>t.splitOrigin && (t.id===activeTab || t.splitOrigin===activeTab || t.splitSources.includes(activeTab)));
+}
+async function openWindowed() {
+  if (views.canRestore(activeTab)) return views.restoreClosed();
+  const row = tabRows.find(t=>t.id===activeTab);
+  if (row?.redoSplit) return redoSplit(row.redoSplit);
+  const split = currentSplit() || tabRows.find(t=>t.splitOrigin===activeTab);
+  if (split) {
+    const sources = [...split.splitSources];
+    if (sources.includes(activeTab)) sources.unshift(...sources.splice(sources.indexOf(activeTab),1));
+    if (activeTab!==split.id) await switchTab(split.id);
+    return openSplitPage(split.id,sources);
+  }
+  return splitAxes(false, true);
+}
+let rejoining = false;
+async function closeSplit(merge) {
+  const split = currentSplit();
+  if (!split || rejoining || running || writing || switching) return;
+  rejoining = true;
+  try {
+    await settle();
+    const closedIds=[...split.splitSources,split.id];
+    if (merge && closedIds.some(id=>id===activeTab ? sourceDirty || unsavedDraft :
+        parked.get(id)?.sourceDirty || parked.get(id)?.unsavedDraft))
+      throw Error('Run or save the source drafts before merging.');
+    const root=split.splitOrigin;
+    const prepared=merge ? await api('tabs/split-action',{page:split.id,action:'merge'}) : null;
+    await switchTab(root);
+    if (activeTab!==root) return;
+    if (merge) {
+      if (!hasScene()) {
+        toast('Review and run the original figure, then rejoin from a split tab.');
+        return;
+      }
+      const merged={...doc,...prepared.layout};
+      change(merged,'Merge split edits',[]);
+      await settle();
+      if (!same(doc.edits,merged.edits) || !same(meta(doc),meta(merged))) return;
+    }
+    const data=await api('tabs/split-action',{page:split.id,action:'fold'});
+    for (const key of closedIds) views.forget(key);
+    tabRows=data.tabs;
+    pendingPlacement=null;
+    sync();
+    toast(merge?'Combined edits in one figure':'Returned to the original figure','ok');
+  } finally {
+    rejoining=false;
+  }
+}
+async function redoSplit(page) {
+  if (running || writing || switching || rejoining) return;
+  await settle();
+  const restored = await api('tabs/split-action',{page,action:'redo'});
+  tabRows=restored.tabs;
+  await switchTab(page);
+  await openSplitPage(page,restored.sourceTabs);
+}
+function splitMenu() {
+  const row=tabRows.find(t=>t.id===activeTab);
+  if (!currentSplit() && row?.redoSplit) return redoSplit(row.redoSplit);
+  menu($('split-history'),[
+    ['panels-top-left','Merge edits into one figure',safe(()=>closeSplit(true))],
+    ['undo-2','Undo split',safe(()=>closeSplit(false))],
+  ]);
+}
+async function splitAxes(selected = false, objects = false) {
+  if (!session || running || writing || switching || currentSplit()) return;
+  await settle();
+  if (doc.sheet) {
+    const sources = [...new Set(pageItems().map(p => p.source))];
+    if (sources.length) await openSplitPage(activeTab, sources);
+    return;
+  }
+  const targets = new Set(validSelected());
+  const available = splitTargets();
+  if (available.length < 2 && !(objects && canSplitObjects())) return;
+  const ids = available.filter(n => !selected || targets.has(n.id)).map(n => n.id);
+  if (!ids.length) return toast('Select a top-level axes first.');
+  const plan = await splitAxesDialog(scene, doc, ids, expand, Math.max(0, 31-tabRows.length), objects && available.length===1);
+  if (!plan) return;
+  running = true;
+  controls();
+  loading(true, 'Splitting axes', 'Preparing ' + plan.groups.length + ' source tabs and a page', false);
+  let result;
+  try {
+    result = await api('tabs/split', { session, plan });
+  } catch (err) {
+    if (err.status === 404) return toast('This server predates splitting. Save your work and open it in the updated editor.');
+    throw err;
+  } finally {
+    running = false;
+    loading(false);
+    controls();
+  }
+  for (const id of result.retiredTabs || []) parked.delete(id);
+  await switchTab(result.tab, result);
+  await openSplitPage(result.tab, result.sourceTabs);
+}
+async function openSplitPage(page, sources) {
+  if (!sources.length || activeTab !== page || !hasScene()) return;
+  await switchTab(sources[0], null, () => views.axesPair(page, sources));
+  toast('Edit a source on the left. The page stays on the right.', 'ok');
+}
+async function closeAllTabs() {
+  if (running || writing || closed || switching || rejoining) return;
+  await settle();
+  const choice=await modal('Close all tabs?',(body,actions,done)=>{
+    body.append(el('p','', 'Close all '+tabRows.length+' tabs and their windows. The editor will stay open.'));
+    actions.append(button('Cancel','btn secondary',()=>done(null)),
+      button('Close without saving','btn danger',()=>done('discard')),
+      button('Save all and close','btn primary',()=>done('save')));
+  });
+  if (!choice) return;
+  if (choice==='save') {
+    await save(true);
+    if (!(await ask('Close saved tabs?', 'Check that the ZIP finished downloading. Cancel to keep all tabs open.', 'Close tabs'))) return;
+  }
+  if (running || writing || closed || switching) return;
+  const fresh=await api('tabs/close-all',{tabs:tabRows.map(t=>t.id)});
+  pendingPlacement=null;
+  views.reset();
+  parked.clear();
+  await switchTab(fresh.tab,fresh,()=>views.pane);
+  parked.clear();
+  starter=null;
+  sync();
+}
 async function newTab(kind, example) {
   if (booting || running || writing || switching || closed) return;
   const data = await api('tabs/new', { kind, example });
@@ -2203,8 +2456,8 @@ function openPanelPicker() {
           ...entries.map((t) => [
             'chart-no-axes-combined',
             t.name,
-            safe(() => (t.ready ? placeTab(t.id) : reviewPanel(t.id))),
-            t.sheet ? 'Group' : t.ready ? '' : 'Review',
+              safe(() => (t.ready || t.lazyPanel ? placeTab(t.id) : reviewPanel(t.id))),
+              t.sheet ? 'Group' : t.ready || t.lazyPanel ? '' : 'Review',
           ]),
         ]
       : []),
@@ -2287,7 +2540,23 @@ async function placeTab(key, point) {
   if (!doc.sheet || !hasScene() || running || writing || key === activeTab) return;
   let target = parked.get(key);
   if (!target?.scene) {
-    const state = await api('bootstrap', undefined, { tab: key });
+    let state = await api('bootstrap', undefined, { tab: key });
+    if (!state.scene && state.auto && tabRows.find(t => t.id === key)?.lazyPanel) {
+      running = true;
+      controls();
+      loading(true, 'Opening panel', state.project.name, false);
+      try {
+        state = await api('start', { width: renderWidth }, { tab: key });
+        const row = tabRows.find(t => t.id === key);
+        row.ready = true;
+        row.lazyPanel = false;
+        row.thumb = state.scene.image;
+      } finally {
+        running = false;
+        loading(false);
+        controls();
+      }
+    }
     if (!state.scene) return reviewPanel(key);
     target = { doc: state.project, scene: state.scene };
   }
@@ -2431,6 +2700,9 @@ function updatePageUI() {
     );
   }
   $('panel-tray').hidden = !page;
+  const linkedActions = $('linked-actions');
+  linkedActions.hidden = true;
+  linkedActions.replaceChildren();
   if (page) {
     const placed = new Set(pageItems().map((p) => p.source));
     const rows = listedTabs();
@@ -2449,7 +2721,9 @@ function updatePageUI() {
         'play'
       );
       runAll.title = 'Run trusted Python in ' + pending.map((t) => t.name).join(', ');
-      $('panel-tray').prepend(runAll, el('p', 'note', 'Saved previews · run trusted sources to export.'));
+      linkedActions.append(runAll);
+      linkedActions.hidden = false;
+      $('panel-tray').prepend(el('p', 'note', 'Saved previews · run trusted sources to export.'));
     }
   }
 }
@@ -2672,9 +2946,7 @@ async function exportFigure(pair = false, baseName = '') {
   await settle();
   if (doc.sheet && scene.integrity?.complete === false) {
     if (paper.active()) paper.close();
-    panel('right', true);
-    setSide('properties');
-    $('panel-tray').scrollIntoView({ block: 'nearest' });
+    $('linked-actions').querySelector('button')?.focus();
     return toast('Run the linked figures before export.');
   }
   const paperExample = tabRows.find((t) => t.id === activeTab)?.transfer;
@@ -2753,6 +3025,7 @@ function filesMenu() {
     null,
     ...saveChoices(),
     ['file-down', 'Save as…', safe(saveAs)],
+    ['x', 'Close all tabs…', safe(closeAllTabs)],
     ['download', 'Export…', safe(exportFigure), 'Ctrl E', !hasScene()],
     null,
     ['rotate-ccw', 'Reset edits', resetAll, null, !hasScene()],
@@ -2791,7 +3064,9 @@ function zoomMenu() {
 for (const [value, glyph, label, key] of TOOLS) {
   const node = button(label, 'icon-btn', () => toolSelect(value), glyph, 17);
   node.dataset.tool = value;
-  node.title = label + '  ' + key;
+  node.title = value === 'camera' ? 'Camera · drag to rotate. Click again to move panels.' :
+    label + '  ' + key + (value === 'pan' ? ' · Hold the middle mouse button and drag' : '');
+  if (value === 'camera') node.hidden = true;
   if (value === 'segment') node.querySelector('svg').style.transform = 'rotate(-38deg)';
   $('tool-buttons').append(node);
   if (value === 'select') $('tool-buttons').append($('select-kind'));
@@ -2828,7 +3103,8 @@ $('plot-input').onchange = safe((event) => {
 $('export').onclick = safe(exportFigure);
 $('help').onclick = () => helpDialog(config);
 $('file-menu').onclick = filesMenu;
-$('quick-examples').onclick = safe(() => examples());
+$('split-axes').onclick = safe(() => splitAxes());
+$('split-history').onclick = safe(splitMenu);
 $('open-source').onclick = () => $('open-input').click();
 $('open-input').onchange = safe((e) => {
   const files = [...e.target.files];
@@ -3065,7 +3341,10 @@ function shortcuts(event) {
     else if (k === 'g') event.shiftKey ? ungroup() : group();
     else if (k === 'd') duplicate();
     else if (k === 'c' && event.altKey) copyStyle();
-    else if (k === 'v' && event.altKey) pasteStyle();
+    else if (k === 'c' && !event.shiftKey && selection.length) {
+      if (event.target.ownerDocument?.getSelection()?.toString()) return;
+      safe(copySelectionPng)();
+    } else if (k === 'v' && event.altKey) pasteStyle();
     else return;
   } else if (!event.altKey) {
     const next = [...TOOLS, ...dataTools].find((item) => item[3] && item[3].toLowerCase() === k);

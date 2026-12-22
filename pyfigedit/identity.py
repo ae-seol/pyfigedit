@@ -83,7 +83,14 @@ def stale_placements(edits, stale, current):
             if not key.startswith("new:") or key in skipped:
                 continue
             owner = p.get("panel")
-            if ("kind" not in p and key not in current) or (
+            legend = p.get("legendSource")
+            missing_legend = legend is not None and (
+                not isinstance(legend, str)
+                or legend in skipped
+                or legend not in current
+                or current[legend][0] != "legend"
+            )
+            if missing_legend or ("kind" not in p and key not in current) or (
                 "panel" in p
                 and (not isinstance(owner, str) or owner not in known or owner in skipped)
             ):

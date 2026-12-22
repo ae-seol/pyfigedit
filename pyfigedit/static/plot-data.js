@@ -139,7 +139,7 @@ export function preferredColumns(info) {
   result.split = group?.id || '';
   if (mapped.length === 1)
     result.error = same.find((c) => c.role === 'error' && c.series === mapped[0].series)?.id || '';
-  if (info.recipe) {
+  if (info.recipe?.kind) {
     const type = info.recipe.kind;
     if (
       (matrix && gridKinds.includes(type)) ||
@@ -150,6 +150,13 @@ export function preferredColumns(info) {
     result.z = cols.find((c) => c.role === 'z')?.id || '';
     for (const key of ['title', 'xlabel', 'ylabel', 'zlabel', 'cmap', 'width'])
       if (typeof info.recipe[key] === 'string') result[key] = info.recipe[key];
+  } else if (!matrix && cols.length === 3) {
+    // Three numeric columns can also mean X, Y and uncertainty. Infer XYZ
+    // only when the coordinate labels identify all three unambiguously.
+    const xyz = ['x', 'y', 'z'].map(dim => cols.find(c => leaf(c) === dim));
+    if (xyz.every(c => c && c.shape[0] === xyz[0]?.shape[0])) {
+      Object.assign(result, {kind: 'points3d', x: xyz[0].id, ys: [xyz[1].id], z: xyz[2].id, split: '', error: ''});
+    }
   }
   return result;
 }

@@ -330,7 +330,11 @@ export function createLayers(host, callbacks = {}) {
     expanded = allOpen ? new Set(tree.roots) : new Set(containers.map((node) => node.id));
     renderTree();
   });
-  headerActions.append(groupButton, ungroupButton, foldButton);
+  const openView = button('panels-top-left', 'Open as windowed view', 'pfe-layers-icon-button', () =>
+    emit('onWindow')
+  );
+  openView.hidden = true;
+  headerActions.append(openView, groupButton, ungroupButton, foldButton);
   header.append(title, headerActions);
   const searchWrap = el('div', 'pfe-layers-search');
   searchWrap.append(icon('search', 14));
@@ -620,10 +624,13 @@ export function createLayers(host, callbacks = {}) {
       renderContext();
       return;
     }
+    const previous = rendered;
     rendered = {
       tree,
       expansionKey,
       query,
+      groups: state.groups,
+      names: state.names,
       locked: state.locked,
       edits: state.edits,
       drill: state.drill,
@@ -632,10 +639,33 @@ export function createLayers(host, callbacks = {}) {
         ([, element]) => element === document.activeElement || element.contains?.(document.activeElement)
       )?.[0],
       scrollTop = list.scrollTop;
+    const oldRows = rows;
     rows = flattenLayerTree(tree, expanded, query);
     clearSearch.hidden = !query;
-    rowElements = new Map();
-    list.replaceChildren();
+    // Local style changes leave the hierarchy intact. Preserve keyboard focus,
+    // scroll position and the DOM (including SVG icons) for untouched rows.
+    const patchRows =
+      rows.length >= 100 &&
+      previous?.expansionKey === expansionKey &&
+      previous.query === query &&
+      previous.groups === state.groups &&
+      previous.names === state.names &&
+      previous.locked === state.locked &&
+      previous.drill === state.drill &&
+      oldRows.length === rows.length &&
+      rows.every((node, i) => {
+        const old = oldRows[i];
+        return (
+          old.id === node.id && old.kind === node.kind && old.treeParent === node.treeParent &&
+          !node.props?.surface && !old.props?.surface &&
+          old.props?.visible === node.props?.visible &&
+          previous.edits?.[node.id]?.visible === state.edits?.[node.id]?.visible
+        );
+      });
+    if (!patchRows) {
+      rowElements = new Map();
+      list.replaceChildren();
+    }
     const selected = new Set(state.selection),
       selectedMembers = new Set(
         expandIds(
@@ -654,6 +684,11 @@ export function createLayers(host, callbacks = {}) {
       list.append(empty);
     }
     for (const node of rows) {
+      if (
+        patchRows &&
+        previous.tree.native.get(node.id) === tree.native.get(node.id) &&
+        previous.edits?.[node.id] === state.edits?.[node.id]
+      ) continue;
       const isSelected = selected.has(node.id),
         isVisible = visible(node.id),
         isLocked = locked(node.id),
@@ -746,8 +781,9 @@ export function createLayers(host, callbacks = {}) {
         if (!state.selection.includes(node.id)) select([node.id]);
         emit('onContext', event, [...state.selection]);
       });
+      if (patchRows) rowElements.get(node.id).replaceWith(row);
+      else list.append(row);
       rowElements.set(node.id, row);
-      list.append(row);
       if (node.kind === 'ylabel' && !query && callbacks.onSurfaceLabel) {
         const parent = tree.native.get(node.parent);
         if (parent?.props?.surface && !parent.props.native3D) {
@@ -760,6 +796,7 @@ export function createLayers(host, callbacks = {}) {
         }
       }
     }
+    if (patchRows) refreshSelection();
     list.scrollTop = scrollTop;
     if (activeId && rowElements.has(activeId)) rowElements.get(activeId).focus({ preventScroll: true });
     renderContext();
@@ -779,6 +816,11 @@ export function createLayers(host, callbacks = {}) {
         ? state.selection[0]
         : rows[0]?.id;
     for (const [id, row] of rowElements) {
+      if (
+        row.tabIndex === (id === focus ? 0 : -1) &&
+        row.classList.contains('is-selected') === selected.has(id) &&
+        row.classList.contains('is-group-member') === (!selected.has(id) && selectedMembers.has(id))
+      ) continue;
       row.classList.toggle('is-selected', selected.has(id));
       row.classList.toggle('is-group-member', !selected.has(id) && selectedMembers.has(id));
       row.setAttribute('aria-selected', selected.has(id));
@@ -790,7 +832,10 @@ export function createLayers(host, callbacks = {}) {
     if (destroyed) return;
     count.textContent = String(tree.native.size ? tree.native.size - (tree.native.has('fig') ? 1 : 0) : 0);
     groupButton.disabled = state.selection.length < 2;
-    ungroupButton.disabled = !state.selection.some((id) => tree.groups.has(id));
+    openView.hidden = !state.canWindow || !callbacks.onWindow;
+    ungroupButton.disabled = !state.selection.some(
+      (id) => tree.groups.has(id) || tree.native.get(id)?.legendParts?.length
+    );
     summary.textContent = state.selection.length ? `${state.selection.length} selected` : '';
     renderTree();
   }

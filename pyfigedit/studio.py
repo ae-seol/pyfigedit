@@ -28,6 +28,22 @@ from .workspace import (
 )
 
 
+def _unpack_geometry(node):
+    if "geometry64" not in node:
+        return node
+    import base64
+    import numpy as np
+
+    full = node.copy()
+    field, sizes, payload = full.pop("geometry64")
+    coords = np.frombuffer(base64.b64decode(payload, validate=True), dtype="<f8").reshape(-1, 2)
+    if sum(sizes) != len(coords):
+        raise ValueError("Incomplete selection geometry.")
+    paths = [chunk.tolist() for chunk in np.split(coords, np.cumsum(sizes)[:-1])]
+    full[field] = paths[0] if field == "points" else paths
+    return full
+
+
 @dataclass
 class Active:
     worker: Worker
@@ -100,6 +116,7 @@ class Studio:
         self.tab_id = "main"
         self.revision = 0
         self._mounted = {}
+        self.split_check = None
         if doc is None:
             doc, defaults = demo("spectrum")
             files = {**defaults, **(files or {})}
@@ -190,6 +207,49 @@ class Studio:
         if self._candidate:
             raise RuntimeError("A plot is already running.")
 
+    def _worker_inputs(self, doc, directory, files):
+        destination = (
+            Path(doc["cwd"]).expanduser()
+            if doc["cwd"]
+            else (directory if files else self.launch_dir)
+        )
+        if not destination.is_absolute():
+            destination = self.launch_dir / destination
+        return {
+            "doc": doc,
+            "folder": str(directory),
+            "files": files,
+            "initial": self.initial,
+            "cwd": str(destination),
+            "module_dir": self.module_dir if doc["filename"] == self._input_file else "",
+        }
+
+    def _transfer(self, *, replay=False):
+        """One-shot conversion in a fresh interpreter, with no interactive session."""
+        from .transport import transfer_contract
+
+        if not self.auto or self.info["edits"] or self.info.get("sheet"):
+            result = self.run(width=900)
+            return transfer_contract(result["scene"]), (
+                None if replay else self.capture(result["session"])
+            )
+        self._editable()
+        directory, files = self.workspace.snapshot()
+        worker = None
+        try:
+            worker = Worker(self.workspace.root, self.timeout)
+            result = worker.call(
+                "start",
+                **self._worker_inputs(self.info, directory, files),
+                width=900,
+                transfer="replay" if replay else "capture",
+            )
+            return transfer_contract(result["scene"]), None if replay else worker.call("capture", edits={})
+        finally:
+            if worker:
+                worker.close()
+            self.workspace._drop(directory)
+
     def run(self, doc=None, width=1500):
         """Compile in a candidate worker and swap only after its first frame succeeds."""
         with self._lock:
@@ -201,13 +261,6 @@ class Studio:
             self.auto = False
             doc = project(doc)
             directory, files = self.workspace.snapshot()
-            destination = (
-                Path(doc["cwd"]).expanduser()
-                if doc["cwd"]
-                else (directory if files else self.launch_dir)
-            )
-            if not destination.is_absolute():
-                destination = self.launch_dir / destination
             try:
                 self._candidate = worker = Worker(self.workspace.root, self.timeout)
             except Exception:
@@ -223,14 +276,14 @@ class Studio:
             result = worker.call(
                 "start",
                 panels=previews,
-                doc=doc,
-                folder=str(directory),
-                files=files,
-                initial=self.initial,
-                cwd=str(destination),
+                **self._worker_inputs(doc, directory, files),
                 width=width,
-                module_dir=self.module_dir if doc["filename"] == self._input_file else "",
             )
+            if self.split_check and doc["source"] == self.info["source"]:
+                scene = result["scene"]
+                if (scene["integrity"]["digest"] != self.split_check["digest"]
+                        or len(scene.get("nativeViews", ())) != self.split_check["native3D"]):
+                    raise ValueError("Split panel replay changed its data or dimensionality.")
             doc["edits"] = result.pop("edits")
             doc["anchors"] = result.pop("anchors")
             self._prune(doc, result)
@@ -239,6 +292,7 @@ class Studio:
                     raise RuntimeError("Execution canceled.")
                 old = self.active
                 self.active = Active(worker, directory, files, doc, result, bool(self.initial))
+                self.split_check = None
                 self.info = doc
                 self.revision += 1
                 self._mounted = mounted
@@ -310,7 +364,17 @@ class Studio:
             "ambient": False,
         }
 
-    def render(self, session, edits, width=1500, preview=False, meta=None, include_ranges=False):
+    def render(
+        self,
+        session,
+        edits,
+        width=1500,
+        preview=False,
+        meta=None,
+        include_ranges=False,
+        *,
+        base=None,
+    ):
         edits = sanitize_edits(edits)
         with self._lock:
             current = self._check(session)
@@ -320,6 +384,8 @@ class Studio:
                 if meta and k in meta
             }
             proposed = project({**current.document, **changes, "edits": edits})
+            previous = current.result["scene"]
+            prior = previous.get("frame")
         if proposed.get("sheet") and self.documents:
             known = dict(self._mounted)
             changes = self.documents.previews(edits, known)
@@ -332,8 +398,23 @@ class Studio:
             width=width,
             preview=bool(preview),
             include_ranges=bool(include_ranges),
+            base=prior if not preview or (type(base) is int and base == prior) else None,
         )
         if not preview:
+            scene = response["scene"]
+            if "updates" in response:
+                updates = {n["id"]: _unpack_geometry(n) for n in response["updates"]}
+                scene = {
+                    **scene,
+                    "bindings": previous["bindings"],
+                    "nodes": [updates.get(n["id"], n) for n in previous["nodes"]],
+                }
+                if "prefix" in response:
+                    scene["image"] = previous["image"][: response["prefix"]] + scene["image"]
+                if type(base) is not int or base != prior:
+                    response.pop("prefix", None)
+                    response.pop("updates")
+                    response["scene"] = scene
             with self._lock:
                 self._check(session)
                 current.document = proposed
@@ -341,7 +422,7 @@ class Studio:
                 self.info = proposed
                 current.result = {
                     **current.result,
-                    "scene": response["scene"],
+                    "scene": scene,
                     "ms": response["ms"],
                 }
         return response
@@ -465,6 +546,11 @@ class Studio:
             **({"unitChanges": messages} if messages else {}),
         }
 
+    def pick3d(self, session, panel, point, scale):
+        with self._lock:
+            active = self._check(session)
+            return active.worker.call("pick3d", panel=panel, point=point, scale=scale)
+
     def orbit(self, session, panel, version):
         if not isinstance(panel, str) or type(version) is not int:
             raise ValueError("Choose a 3D view.")
@@ -476,6 +562,25 @@ class Studio:
         with self._lock:
             current = self._check(session)
         return current.worker.call("layers", ids=ids)
+
+    def selection_png(self, session, ids):
+        with self._lock:
+            current = self._check(session)
+        tiles = None
+        if current.document.get("sheet") and self.documents:
+            tiles = self.documents.detail_tiles(current, [0,0,1,1], 4200, ids)
+        return current.worker.call("selection_png", ids=ids, tiles=tiles)
+
+    def detail(self, session, box, width):
+        if (not isinstance(box,list) or len(box)!=4
+                or not all(type(v) in (int,float) and 0 <= v <= 1.000001 for v in box)):
+            raise ValueError("Invalid zoom region.")
+        with self._lock:
+            current = self._check(session)
+        tiles = None
+        if current.document.get("sheet") and self.documents:
+            tiles = self.documents.detail_tiles(current, box, min(width,24000))
+        return current.worker.call("detail", box=box, width=width, tiles=tiles)
 
     def measure(self, session):
         with self._lock:

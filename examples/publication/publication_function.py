@@ -77,6 +77,7 @@ def make_figure(database='results.sqlite', gain=1.0):
             from matplotlib.legend import Legend
             from matplotlib.lines import Line2D
             from matplotlib.patches import Patch, FancyArrowPatch, Rectangle, Ellipse
+            from matplotlib.offsetbox import VPacker
             from matplotlib.text import Text, Annotation
             from matplotlib.transforms import ScaledTranslation
             from matplotlib.ticker import MultipleLocator
@@ -377,6 +378,13 @@ def make_figure(database='results.sqlite', gain=1.0):
             def _colorbar_axis(bar):
                 return bar.ax.yaxis if bar.orientation == 'vertical' else bar.ax.xaxis
 
+            def _legends(owner):
+                """Keep the primary legend at index zero for existing project IDs."""
+                if isinstance(owner, Figure):
+                    return [lg for lg in owner.legends if _native(lg)]
+                main = owner.get_legend()
+                return ([main] if main is not None and _native(main) else []) + [child for child in owner.artists if isinstance(child, Legend) and child is not main and _native(child)]
+
             def _child(owner, child):
                 if child in ('barlabel', 'barticks'):
                     axis = _colorbar_axis(owner)
@@ -389,7 +397,7 @@ def make_figure(database='results.sqlite', gain=1.0):
                     return owner._left_title
                 if child == 'righttitle':
                     return owner._right_title
-                groups = {'line': lambda: [x for x in owner.lines if _native(x)], 'scatter': lambda: [x for x in owner.collections if isinstance(x, PathCollection) and _native(x)], 'image': lambda: [x for x in owner.images if _native(x)], 'mesh': lambda: [x for x in owner.collections if isinstance(x, QuadMesh) and _native(x)], 'bar': lambda: [x for x in owner.containers if isinstance(x, BarContainer) and _native(x)], 'patch': lambda: [x for x in owner.patches if not any((x in b.patches for b in owner.containers if isinstance(b, BarContainer))) and _native(x)], 'collection': lambda: [x for x in owner.collections if not isinstance(x, (PathCollection, QuadMesh)) and _native(x)], 'text': lambda: [x for x in owner.texts if _native(x)], 'legend': lambda: list(owner.legends) if isinstance(owner, Figure) else [owner.get_legend()] if owner.get_legend() is not None else []}
+                groups = {'line': lambda: [x for x in owner.lines if _native(x)], 'scatter': lambda: [x for x in owner.collections if isinstance(x, PathCollection) and _native(x)], 'image': lambda: [x for x in owner.images if _native(x)], 'mesh': lambda: [x for x in owner.collections if isinstance(x, QuadMesh) and _native(x)], 'bar': lambda: [x for x in owner.containers if isinstance(x, BarContainer) and _native(x)], 'patch': lambda: [x for x in owner.patches if not any((x in b.patches for b in owner.containers if isinstance(b, BarContainer))) and _native(x)], 'collection': lambda: [x for x in owner.collections if not isinstance(x, (PathCollection, QuadMesh)) and _native(x)], 'text': lambda: [x for x in owner.texts if _native(x)], 'legend': lambda: _legends(owner)}
                 for prefix, get_items in groups.items():
                     if child.startswith(prefix) and child[len(prefix):].isdigit():
                         return get_items()[int(child[len(prefix):])]
@@ -428,6 +436,203 @@ def make_figure(database='results.sqlite', gain=1.0):
                                 low, high = _fit_view(obj, dimension, mode, float(p.get(dimension + 'margin', 0.05)))
                                 _preserve_explicit_limits(obj, {dimension + 'min': low, dimension + 'max': high})
                                 getattr(obj, 'set_' + dimension + 'lim')(low, high)
+
+            def _clip_segments(start, end, bounds):
+                """Liang–Barsky intervals. Masked vertices always break the path."""
+                with np.errstate(all='ignore'):
+                    delta = end - start
+                    left, right = (np.zeros(len(start)), np.ones(len(start)))
+                    for d, (lo, hi) in bounds.items():
+                        change = delta[:, d]
+                        parallel = change == 0
+                        misses = parallel & ((start[:, d] < lo) | (start[:, d] > hi))
+                        left[misses] = 2
+                        t0 = (lo - start[:, d]) / np.where(parallel, 1, change)
+                        t1 = (hi - start[:, d]) / np.where(parallel, 1, change)
+                        left = np.maximum(left, np.where(parallel, 0, np.minimum(t0, t1)))
+                        right = np.minimum(right, np.where(parallel, 1, np.maximum(t0, t1)))
+                    keep = (left <= right) & np.isfinite(start).all(axis=1) & np.isfinite(end).all(axis=1)
+                return (keep, left, right)
+
+            def _spatial_blocks(view):
+                """Yield groups in data space. Never use Matplotlib's camera-dependent 2D paths."""
+                import numpy as np
+                from matplotlib.path import Path
+                for obj in [*view.lines, *view.collections]:
+                    if not obj.get_visible() or hasattr(obj, '_pfe_new_props'):
+                        continue
+                    if obj.get_alpha() is not None and (not np.any(np.asarray(obj.get_alpha()) > 0)):
+                        continue
+                    if hasattr(obj, 'get_data_3d'):
+                        kind = 'points' if obj.get_linestyle() in ('None', '', ' ') else 'line'
+                        yield (kind, np.ma.column_stack(obj.get_data_3d()))
+                    elif hasattr(obj, '_offsets3d'):
+                        yield ('points', np.ma.column_stack(obj._offsets3d))
+                    elif hasattr(obj, '_3dverts_codes'):
+                        for vertices, codes in obj._3dverts_codes:
+                            cuts = np.flatnonzero(codes == Path.MOVETO)[1:] if codes is not None else []
+                            paths = np.split(vertices, cuts)
+                            if getattr(obj, 'filled', False):
+                                yield ('rings', paths)
+                            yield from (('line', path) for path in paths)
+                    elif hasattr(obj, '_segments3d'):
+                        for path in obj._segments3d:
+                            yield ('line', path)
+                    elif hasattr(obj, '_faces'):
+                        faces = obj._faces
+                        mask = getattr(obj, '_invalid_vertices', False)
+                        if np.ndim(mask) == 2 and np.any(mask):
+                            faces = np.ma.array(faces, mask=np.broadcast_to(mask[..., None], faces.shape))
+                        yield ('faces', faces)
+                    elif hasattr(obj, '_segslices') and hasattr(obj, '_vec'):
+                        spans = obj._segslices
+                        if not spans:
+                            continue
+                        size = spans[0].stop - spans[0].start
+                        if size and all((s.stop - s.start == size for s in spans)):
+                            yield ('faces', obj._vec[:3].T.reshape(-1, size, 3))
+                        else:
+                            for seg in spans:
+                                yield ('faces', obj._vec[:3, seg].T[None, :, :])
+
+            def _fit_spatial(view, dimension, mode, margin):
+                """Fit one dimension of a 3D plot, optionally intersecting both other intervals."""
+                import numpy as np
+                if dimension not in ('x', 'y', 'z') or mode not in ('data', 'window'):
+                    raise ValueError('Choose a 3D axis and a fitting method.')
+                if not 0 <= margin <= 2:
+                    raise ValueError('Use margins from 0 to 200%.')
+                index = 'xyz'.index(dimension)
+                target = getattr(view, dimension + 'axis')
+                reverse = bool(target.get_inverted())
+                low, high = (np.inf, -np.inf)
+
+                def transform(axis, x):
+                    x = np.ma.asarray(x, dtype=float).filled(np.nan)
+                    if axis.get_scale() == 'log':
+                        x = np.where(x > 0, x, np.nan)
+                    if axis.get_scale() == 'logit':
+                        x = np.where((x > 0) & (x < 1), x, np.nan)
+                    with np.errstate(all='ignore'):
+                        return np.ma.asarray(axis.get_transform().transform(x.ravel()), dtype=float).filled(np.nan).reshape(x.shape)
+
+                def keep(values):
+                    nonlocal low, high
+                    valid = values[np.isfinite(values)]
+                    if valid.size:
+                        low = min(low, valid.min())
+                        high = max(high, valid.max())
+
+                def clipped_edges(a, b, windows):
+                    valid, left, right = _clip_segments(a, b, windows)
+                    delta = b - a
+                    for t in [left, right]:
+                        keep(a[valid, index] + t[valid] * delta[valid, index])
+
+                def corners(faces, windows):
+                    if faces.shape[1] < 3:
+                        return
+                    d1, d2 = windows
+                    for x in windows[d1]:
+                        for y in windows[d2]:
+                            near = (faces[:, :, d1].min(axis=1) <= x) & (faces[:, :, d1].max(axis=1) >= x) & (faces[:, :, d2].min(axis=1) <= y) & (faces[:, :, d2].max(axis=1) >= y)
+                            subset = faces[near]
+                            if not len(subset):
+                                continue
+                            start = subset[:, 0:1, :]
+                            a, b = (subset[:, 1:-1, :] - start, subset[:, 2:, :] - start)
+                            dx, dy = (x - start[:, :, d1], y - start[:, :, d2])
+                            determinant = a[:, :, d1] * b[:, :, d2] - a[:, :, d2] * b[:, :, d1]
+                            with np.errstate(all='ignore'):
+                                u = (dx * b[:, :, d2] - dy * b[:, :, d1]) / determinant
+                                v = (a[:, :, d1] * dy - a[:, :, d2] * dx) / determinant
+                                valid = (u >= 0) & (v >= 0) & (u + v <= 1)
+                                keep((start[:, :, index] + a[:, :, index] * u + b[:, :, index] * v)[valid])
+                siblings = view._shared_axes[dimension].get_siblings(view)
+                for ax in siblings:
+                    if ax.name != '3d' or not ax.get_visible():
+                        continue
+                    axes = (ax.xaxis, ax.yaxis, ax.zaxis)
+                    windows = {i: sorted(transform(axis, axis.get_view_interval())) for i, axis in enumerate(axes) if i != index}
+                    for kind, block in _spatial_blocks(ax):
+                        if kind == 'rings':
+                            if mode == 'window':
+                                from matplotlib.path import Path
+                                dims = list(windows)
+                                center = [sum(windows[d]) / 2 for d in dims]
+                                inside = False
+                                level = None
+                                for ring in block:
+                                    if len(ring) < 3 or not np.all(ring[:, index] == ring[0, index]):
+                                        continue
+                                    vertices = np.column_stack([transform(axes[d], ring[:, d]) for d in dims])
+                                    if Path(vertices).contains_point(center):
+                                        inside = not inside
+                                        level = ring[0, index]
+                                if inside:
+                                    keep(transform(target, np.array([level])))
+                            continue
+                        if not np.size(block):
+                            continue
+                        block = np.ma.asarray(block)
+                        xyz = np.stack([transform(a, block[..., i]) for i, a in enumerate(axes)], axis=-1)
+                        flat = xyz.reshape(-1, 3)
+                        valid = np.isfinite(flat).all(axis=1)
+                        if mode == 'window':
+                            for d, (lo, hi) in windows.items():
+                                valid &= (flat[:, d] >= lo) & (flat[:, d] <= hi)
+                            if kind == 'line' and len(flat) > 1:
+                                clipped_edges(flat[:-1], flat[1:], windows)
+                            elif kind == 'faces':
+                                clipped_edges(flat, np.roll(xyz, -1, axis=1).reshape(-1, 3), windows)
+                                corners(xyz, windows)
+                        keep(flat[valid, index])
+                if not np.isfinite([low, high]).all():
+                    raise ValueError('No visible 3D data in this range. Widen the other limits or fit all data.')
+                if low == high:
+                    delta = abs(low) * 0.05 or 0.05
+                    low, high = (low - delta, high + delta)
+                pad = (high - low) * margin
+                with np.errstate(all='ignore'):
+                    ends = target.get_transform().inverted().transform([low - pad, high + pad])
+                if not np.isfinite(transform(target, ends)).all() or ends[0] == ends[1]:
+                    raise ValueError('Fitted limits overflow the axis scale. Reduce margins.')
+                return tuple(sorted(map(float, ends), reverse=reverse))
+
+            def _axis_scale(obj, dim, p):
+                name = dim + 'scale'
+                threshold = dim + 'linthresh'
+                if name not in p and threshold not in p:
+                    return
+                axis = getattr(obj, dim + 'axis', None)
+                spatial = obj.name == '3d'
+                if axis is None or (spatial and (not hasattr(obj, '_get_scaled_limits'))):
+                    raise ValueError('This Matplotlib version does not support 3D scale changes.')
+                scale = p.get(name, axis.get_scale())
+                if scale == axis.get_scale() and (scale != 'symlog' or threshold not in p):
+                    return
+                params = {}
+                if scale == 'symlog' and threshold in p:
+                    params['linthresh'] = p[threshold]
+                    if axis.get_scale() == 'symlog':
+                        transform = axis.get_transform()
+                        params.update(base=transform.base, linscale=transform.linscale)
+                getattr(obj, 'set_' + name)(scale, **params)
+                if scale not in ('log', 'logit'):
+                    return
+                lo, hi = getattr(obj, 'get_' + dim + 'lim')()
+                if min(lo, hi) > 0 and (scale == 'log' or max(lo, hi) < 1):
+                    return
+                if not all((dim + side in p for side in ('min', 'max'))):
+                    fit = _fit_spatial if spatial else _fit_view
+                    try:
+                        lo, hi = fit(obj, dim, 'data', 0.05)
+                    except ValueError as exc:
+                        raise ValueError(f'Cannot fit {dim.upper()} to {scale}. Check the data or try SymLog.') from exc
+                lo, hi = (p.get(dim + 'min', lo), p.get(dim + 'max', hi))
+                if min(lo, hi) <= 0 or (scale == 'logit' and max(lo, hi) >= 1):
+                    raise ValueError(f'Check the {dim.upper()} limits for {scale} or try SymLog.')
+                getattr(obj, 'set_' + dim + 'lim')(lo, hi, **{'view_margin': 0} if spatial else {})
 
             def _retain_color_alpha(obj, prop, value):
                 """An RGB edit changes hue while preserving an authored embedded alpha."""
@@ -478,13 +683,9 @@ def make_figure(database='results.sqlite', gain=1.0):
                 _position(fig, obj, p)
                 _common(obj, p, ('visible', 'zorder'))
                 _preserve_explicit_limits(obj, p)
-                if 'zscale' in p:
-                    if obj.name != '3d' or not hasattr(obj, '_get_scaled_limits'):
-                        raise ValueError('This plot does not support a Z scale change.')
-                    obj.set_zscale(p['zscale'])
+                _axis_scale(obj, 'z', p)
                 for axis in ('x', 'y'):
-                    if axis + 'scale' in p and p[axis + 'scale'] != getattr(obj, 'get_' + axis + 'scale')():
-                        getattr(obj, 'set_' + axis + 'scale')(p[axis + 'scale'])
+                    _axis_scale(obj, axis, p)
                     lo, hi = (axis + 'min', axis + 'max')
                     if lo in p or hi in p:
                         limits = getattr(obj, 'get_' + axis + 'lim')()
@@ -580,6 +781,104 @@ def make_figure(database='results.sqlite', gain=1.0):
                 if 'text' in p and '$' in p['text']:
                     obj.set_parse_math(True)
                 _offset_text(fig, obj, p)
+
+            def _edit_legend(fig, obj, p):
+                if 'ncols' in p:
+                    old_columns = obj._legend_handle_box.get_children()
+                    rows = [row for column in old_columns for row in column.get_children()]
+                    count = max(1, int(p['ncols']))
+                    obj.set_ncols(count)
+                    q, r = divmod(len(rows), count)
+                    columns, start = ([], 0)
+                    for index in range(count):
+                        stop = start + q + (index < r)
+                        if stop > start:
+                            column = VPacker(pad=0, sep=obj.labelspacing * obj._fontsize, align=old_columns[0].align if old_columns else 'baseline', children=rows[start:stop])
+                            column.set_figure(fig)
+                            columns.append(column)
+                        start = stop
+                    obj._legend_handle_box._children = columns
+                    obj.stale = True
+                if 'loc' in p:
+                    obj.set_loc(p['loc'])
+                if 'labels' in p:
+                    for text, label in zip(obj.get_texts(), str(p['labels']).split('\n')):
+                        text.set_text(label)
+                        if '$' in label:
+                            text.set_parse_math(True)
+                for text in obj.get_texts():
+                    _edit_text(fig, text, {k: v for k, v in p.items() if k in ('size', 'family', 'color', 'weight', 'style', 'mathfamily')})
+                if 'entryfamilies' in p:
+                    obj._pfe_entryfamilies = p['entryfamilies']
+                    for text, family in zip(obj.get_texts(), p['entryfamilies'].split('\n')):
+                        if _families(family):
+                            text.set_fontfamily(_families(family))
+                if 'title' in p:
+                    obj.set_title(str(p['title']))
+                if 'titlefamily' in p:
+                    obj.get_title().set_fontfamily(_families(p['titlefamily']))
+                if 'mathfamily' in p:
+                    obj.get_title().set_math_fontfamily(p['mathfamily'])
+                if 'titlesize' in p:
+                    obj.get_title().set_fontsize(p['titlesize'])
+                if 'frame' in p:
+                    obj.set_frame_on(bool(p['frame']))
+                for key, setter in (('facecolor', 'set_facecolor'), ('edgecolor', 'set_edgecolor'), ('framealpha', 'set_alpha')):
+                    if key in p:
+                        value = _retain_color_alpha(obj.get_frame(), key, p[key]) if key in ('facecolor', 'edgecolor') else p[key]
+                        getattr(obj.get_frame(), setter)(value)
+                _common(obj, p, ('visible', 'zorder'))
+                if 'dx' in p or 'dy' in p:
+                    if obj._loc == 0:
+                        renderer = fig._get_renderer()
+                        fig.draw(renderer)
+                        bounds = obj.get_window_extent(renderer)
+                        owner_transform = obj.axes.transAxes if obj.axes is not None else fig.transFigure
+                        point = owner_transform.inverted().transform((bounds.x0, bounds.y0))
+                        obj.set_loc('lower left')
+                        obj.borderaxespad = 0
+                        obj.set_bbox_to_anchor(point, transform=owner_transform)
+                    if not hasattr(obj, '_pfe_anchor'):
+                        obj._pfe_anchor = obj.get_bbox_to_anchor()
+                    base = obj._pfe_anchor
+                    dx, dy = (float(p.get('dx', 0)), float(p.get('dy', 0)))
+                    obj.set_bbox_to_anchor(base, transform=ScaledTranslation(dx, -dy, fig.transFigure))
+                    obj._pfe_offset = (dx, dy)
+
+            def _tag_overlay(obj, key, p):
+                obj.set_gid(key)
+                obj._pfe_new_props = dict(p)
+                for child in obj.findobj():
+                    child._pfe_overlay_owner = key
+                if isinstance(obj, Annotation) and obj.arrow_patch is not None:
+                    obj.arrow_patch._pfe_overlay_owner = key
+                if 'panel' in p or p.get('kind') in ('vline', 'hline', 'vspan', 'hspan', 'pointlabel', 'scalebar', 'inset'):
+                    obj.set_in_layout(False)
+                return obj
+
+            def _legend_entry(fig, key, p):
+                """Give one label and its actual handle artwork an independent native legend."""
+                import copy
+                source = _resolve(fig, p['legendSource'])
+                index = p['entryIndex']
+                if not isinstance(source, Legend) or type(index) is not int or index < 0:
+                    raise ValueError('Invalid source legend or entry index.')
+                rows = [row for column in source._legend_handle_box.get_children() for row in column.get_children()]
+                if index >= len(rows) or index >= len(source.texts):
+                    raise ValueError('Legend entry no longer exists.')
+                owner = source.axes if source.axes is not None else fig
+                transform = owner.transAxes if owner is not fig else fig.transFigure
+                memo = {id(fig): fig, id(owner): owner, id(source): source}
+                row = copy.deepcopy(rows[index], memo)
+                text = memo[id(source.texts[index])]
+                entry = Legend(owner, [Line2D([], [])], [text.get_text()], prop=text.get_fontproperties(), frameon=False, loc='upper left', borderpad=0, borderaxespad=0, bbox_to_anchor=(p['x'], 1 - p['y']), bbox_transform=transform)
+                entry._legend_handle_box.get_children()[0]._children = [row]
+                entry.texts = [text]
+                entry.legend_handles = [memo.get(id(source.legend_handles[index]))]
+                entry.set_zorder(source.get_zorder())
+                owner.add_artist(entry)
+                _edit_legend(fig, entry, p)
+                return _tag_overlay(entry, key, p)
 
             def _merge_overlay_spec(original, patch):
                 if 'kind' in patch and original.get('kind') != patch['kind']:
@@ -914,17 +1213,6 @@ def make_figure(database='results.sqlite', gain=1.0):
                     raise ValueError(f'No unique valid sample at X={x:.12g}.')
                 return float(rows[0, 1])
 
-            def _tag_overlay(obj, key, p):
-                obj.set_gid(key)
-                obj._pfe_new_props = dict(p)
-                for child in obj.findobj():
-                    child._pfe_overlay_owner = key
-                if isinstance(obj, Annotation) and obj.arrow_patch is not None:
-                    obj.arrow_patch._pfe_overlay_owner = key
-                if 'panel' in p or p.get('kind') in ('vline', 'hline', 'vspan', 'hspan', 'pointlabel', 'scalebar', 'inset'):
-                    obj.set_in_layout(False)
-                return obj
-
             def _publication_overlay(fig, key, p, previous):
                 kind = p['kind']
                 ax = _panel(fig, p.get('panel'))
@@ -965,7 +1253,7 @@ def make_figure(database='results.sqlite', gain=1.0):
                         y = _require_data_value(ax, 'y', p['dataY'])
                     if p.get('autoText', False):
                         p['text'] = f'({_format_value(ax.xaxis, x)}, {_format_value(ax.yaxis, y)})'
-                    arrow = dict(arrowstyle='->', color=p.get('color', '#222222'), **{k: p[k] for k in ('alpha',) if k in p}) if p.get('arrow', False) else None
+                    arrow = dict(arrowstyle=p.get('arrowStyle', '->'), mutation_scale=p.get('headSize', p.get('size', 12)), connectionstyle=f"arc3,rad={p.get('curvature', 0)}", color=p.get('color', '#222222'), **{k: p[k] for k in ('alpha',) if k in p}) if p.get('arrow', False) else None
                     obj = Annotation(str(p.get('text', 'Label')), (x, y), xytext=(x, y), xycoords='data', textcoords='data', arrowprops=arrow, ha=p.get('ha', 'left'), va=p.get('va', 'bottom'), **style)
                     _edit_text(fig, obj, p)
                     if warning:
@@ -1023,6 +1311,8 @@ def make_figure(database='results.sqlite', gain=1.0):
                 x, y = (float(p.get('x', 0.5)), float(p.get('y', 0.5)))
                 w, h = (float(p.get('w', 0.1)), float(p.get('h', 0.1)))
                 style = {k: p[k] for k in ('alpha', 'visible', 'zorder') if k in p}
+                if kind == 'legend':
+                    return _legend_entry(fig, key, p)
                 if kind == 'panel':
                     obj = fig._pyfigedit_place(fig, key, p)
                 elif kind == 'note':
@@ -1030,14 +1320,18 @@ def make_figure(database='results.sqlite', gain=1.0):
                     if 'panel' in p:
                         target = _panel(fig, p['panel'])
                         transform = target.transAxes
-                    obj = target.text(x, 1 - y, str(p.get('text', 'Text')), transform=transform, ha=p.get('ha', 'left'), va=p.get('va', 'top'), **style)
+                    draw_text = target.text2D if getattr(target, 'name', None) == '3d' else target.text
+                    obj = draw_text(x, 1 - y, str(p.get('text', 'Text')), transform=transform, ha=p.get('ha', 'left'), va=p.get('va', 'top'), **style)
                     if 'panel' in p:
                         obj.set_in_layout(False)
                     _edit_text(fig, obj, p)
                 else:
                     style.update({'linewidth': p.get('linewidth', 1.5), 'linestyle': p.get('linestyle', '-'), 'edgecolor': p.get('color', '#000000'), 'facecolor': p.get('facecolor', 'none')})
                     if kind in ('arrow', 'segment'):
-                        obj = FancyArrowPatch((x, 1 - y), (x + w, 1 - y - h), arrowstyle='->' if kind == 'arrow' else '-', mutation_scale=12, shrinkA=0, shrinkB=0, transform=fig.transFigure, **style)
+                        head = p.get('arrowStyle', '->') if kind == 'arrow' else '-'
+                        if '|' in head and style['facecolor'] == 'none':
+                            style['facecolor'] = style['edgecolor']
+                        obj = FancyArrowPatch((x, 1 - y), (x + w, 1 - y - h), arrowstyle=head, mutation_scale=p.get('headSize', 12), connectionstyle=f"arc3,rad={p.get('curvature', 0)}", shrinkA=0, shrinkB=0, transform=fig.transFigure, **style)
                     elif kind == 'rect':
                         obj = Rectangle((min(x, x + w), 1 - max(y, y + h)), abs(w), abs(h), transform=fig.transFigure, **style)
                     elif kind == 'ellipse':

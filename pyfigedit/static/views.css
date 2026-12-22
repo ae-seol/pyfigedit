@@ -68,6 +68,43 @@
 .view-bar {
   display: none;
 }
+.source-tabs {
+  display:flex;
+  flex: 1;
+  gap:3px;
+  min-width:0;
+  overflow:auto hidden;
+  scrollbar-width:none;
+  scroll-snap-type:x mandatory;
+  container-type:inline-size;
+}
+.source-tabs::-webkit-scrollbar {display:none;}
+.view-bar .source-tabs + .view-label { display:none; }
+.source-tab {
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  min-width:0;
+  flex:0 0 100%;
+  scroll-snap-align:start;
+  padding:4px 8px;
+  font-weight:550;
+  border-radius:4px;
+  background:transparent;
+  color:#526584;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.source-tab span { display:block; min-width:0; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
+@container (min-width:280px) { .source-tab { flex-basis:calc((100% - 3px) / 2); } }
+@container (min-width:420px) { .source-tab { flex-basis:calc((100% - 6px) / 3); } }
+@container (min-width:560px) { .source-tab { flex-basis:calc((100% - 9px) / 4); } }
+@container (min-width:740px) { .source-tab { flex-basis:calc((100% - 12px) / 5); } }
+.source-tab:hover { background:#dae6fa; }
+.source-tab[aria-pressed=true] { background:#fff; color:#1e54b6; box-shadow:inset 0 -2px #346ddd; }
+.view-bar .split-run { height:24px; font-size:11px; padding:0 8px; margin-right:5px; }
+.view-bar .split-run[hidden] { display:none; }
 .is-split .figure-pane,
 .remote-active .figure-pane {
   grid-template-rows: 32px minmax(0, 1fr);
@@ -106,6 +143,9 @@
   flex: none;
 }
 .view-label span {
+  display:block;
+  min-width:0;
+  flex:1 1 auto;
   white-space: nowrap;
   text-overflow: ellipsis;
   overflow: hidden;
@@ -165,19 +205,22 @@
 }
 .window-view {
   height: 100%;
-  grid-template: 44px minmax(0, 1fr) / minmax(0, 1fr) auto;
+  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) auto;
 }
 .window-view .view-bar {
   grid-column: 1 / -1;
   gap: 12px;
   padding: 0 12px;
-  overflow-x: auto;
-  scrollbar-width: thin;
+  min-height:44px;
 }
 .window-view .view-label {
+  display:flex;
+  align-items:center;
+  overflow:hidden;
   font-size: 13px;
-  min-width: 95px;
+  min-width: 0;
 }
+.window-view .view-label > svg { flex:none; }
 .window-view .btn,
 .view-tools {
   flex: none;
@@ -188,7 +231,7 @@
   gap: 3px;
 }
 .window-inspector {
-  width: clamp(262px, 26vw, 320px);
+  width: clamp(310px, 27vw, 352px);
   background: #fff;
   border-left: 1px solid var(--border);
   min-height: 0;
@@ -208,14 +251,40 @@
   white-space: nowrap;
   pointer-events: none;
 }
-@media (max-width: 620px) {
-  .window-view .window-inspector {
-    position: absolute;
-    right: 0;
-    top: 44px;
-    bottom: 0;
-    box-shadow: var(--shadow);
+@media (max-width: 860px) {
+  .window-view .view-bar {
+    display:grid;
+    grid-template-columns:minmax(0,1fr) auto;
+    gap:4px;
+    padding:6px 10px;
   }
+  .window-view .view-tools {
+    grid-area:2 / 1 / 3 / -1;
+    justify-content:center;
+    flex-wrap:wrap;
+    gap:2px;
+  }
+  .window-view .view-tools .icon-btn { width:clamp(22px,6vw,30px); height:27px; }
+  .window-view .view-bar .btn { height:28px; font-size:11.5px; }
+}
+@media (max-width: 670px) {
+  .window-view {
+    grid-template: auto minmax(0,1fr) auto / minmax(0,1fr);
+  }
+  .window-view .window-inspector {
+    position:static;
+    grid-column:1;
+    width:100%;
+    max-height:min(38vh, 310px);
+    border-left:none;
+    border-top:1px solid var(--border);
+  }
+  .window-view .window-props-title { padding:7px 14px; }
+  .window-view .view-tools .icon-btn { width:calc((100% - 28px)/14); max-width:29px; }
+}
+@media (max-width: 420px) {
+  .window-view .view-bar { padding-inline:5px; }
+  .window-view .view-bar .btn span { display:none; }
 }
 
 .camera-orientation {
@@ -259,11 +328,20 @@
   color: #1749b5;
   border-color: #9bb6ed;
 }
-.camera-allow {
-  justify-self: start;
-  font-size: 11px;
-  padding: 0 0 4px;
+.camera-head .camera-action {
+  background: #f5f7fb;
+  border: 1px solid #d4deeb;
+  color: #3d567a;
+  height: 27px;
+  font-size: 11.5px;
+  padding: 0 9px;
 }
+.camera-head .camera-action[aria-pressed=true] {
+  color: white;
+  background: #2357c7;
+  border-color: #2357c7;
+}
+.camera-head:has(.camera-mode) .camera-action span { display: none; }
 .orbit-preview {
   position: absolute;
   overflow: hidden;

@@ -26,7 +26,8 @@
   <header class="topbar">
     <div class="brand"><img alt="" src="/static/mark.svg"><span>PyFigEdit</span></div>
     <button id="file-menu" class="btn quiet file-trigger" aria-haspopup="menu">File<i data-glyph="chevron-down" data-size="14"></i></button>
-    <button id="quick-examples" class="btn quiet" title="Examples and Code transfer" aria-haspopup="dialog"><i data-glyph="layout-template" data-size="15"></i>Examples</button>
+    <button id="split-axes" class="btn quiet" title="Split by axes" aria-label="Split by axes" aria-haspopup="dialog" disabled><i data-glyph="panels-top-left" data-size="15"></i><span>Split by axes</span></button>
+    <button id="split-history" class="btn quiet" aria-label="Rejoin split" aria-haspopup="menu" hidden><i data-glyph="undo-2" data-size="15"></i><span>Rejoin</span><i data-glyph="chevron-down" data-size="12"></i></button>
     <span class="divider"></span>
     <div class="title-wrap" id="rename-tab" hidden>
       <input id="doc-name" class="doc-name" maxlength="140" value="Untitled" aria-label="Project name" title="Rename project" spellcheck="false">
@@ -54,6 +55,7 @@
     <section id="center" class="center">
       <div class="toolbar" aria-label="Figure tools">
         <button id="toggle-left" class="icon-btn toggle-left" aria-label="Toggle layers" title="Layers  [" aria-pressed="true"><i data-glyph="panel-left"></i></button>
+        <div id="linked-actions" hidden></div>
         <div id="tool-buttons" class="tool-cluster editor-only"></div>
         <button id="select-kind" class="icon-btn editor-only" title="Select text or panels" aria-label="Select by type"><i data-glyph="chevron-down" data-size="13"></i></button>
         <button id="add-panel" class="btn secondary" title="Place a figure on the page" hidden><i data-glyph="plus" data-size="14"></i><span>Add panel</span></button>

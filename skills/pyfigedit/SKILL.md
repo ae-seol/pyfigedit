@@ -9,6 +9,9 @@ Use `python scripts/pyfig.py` relative to this skill directory. Use the absolute
 
 ## Draw or convert
 
+- Before converting, check whether the supplied file is a wrapper, a generated drawing, a saved projection, or an embedded image. Trace the immediate drawing call and input shapes. For 3D, keep the XYZ arrays, vector components and camera before projection. Use `freeze(..., require_3d=True)` or pass the expected 3D panel IDs. Check that each converted panel rotates and replays with its original data.
+- For suspected flattened 3D panels, follow the supplied local drawing helpers by default. When unambiguous pre-projection arrays and camera settings are available, convert directly from that stage and check the named panels. Keep ordinary 2D figures on the normal path. Avoid repeating analysis, running unreviewed code or searching unrelated files. If the source is incomplete, identify the flat panels and missing inputs and offer a deeper conversion. Never infer missing depth from the artwork. Preserve the user's originals.
+
 - Look for an existing result, Figure or project first. Use the target figure in the current conversation. Preserve the user's original analysis and manual presentation changes. Keep work local unless asked to share it.
 - When drawing a scientific figure, separate preprocessing from plotting. Keep final results, units and stable panel and series IDs. Assign a panel gid and a dotted series gid. For a simple new trace adapt [the XY example](assets/plot.py).
 - For a requested conversion, deliver `figure.py` with one public `make_figure(database)` and `results.sqlite`. Follow [the conversion guide](references/authoring.md). Use `python scripts/pyfig.py freeze plot.py --entry plot --data summary.npz --out paper-edit` against trusted inputs. Omit unused flags. The output folder must be new. Prefer `pyfigedit.freeze(fig, out="paper-edit")` if the Figure already exists or repeating the analysis would be costly.

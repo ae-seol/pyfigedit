@@ -37,6 +37,8 @@ def range_info(ax):
             description.update(
                 base=transform.base, linthresh=transform.linthresh, linscale=transform.linscale
             )
+        if scale == "asinh":
+            description["linearWidth"] = float(axis.get_transform().linear_width)
         if converter is not None:
             module = type(converter).__module__
             if module.startswith("matplotlib.dates") or "date" in type(converter).__name__.lower():
