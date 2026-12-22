@@ -27,3 +27,7 @@ Use `python scripts/pyfig.py assemble A B --reviewed --out paper.pyfig.zip --wid
 2. Call the local plugin's `open_figure` with absolute `source` and `files` paths. A sibling `results.sqlite` is detected for `figure.py`. Set `trusted=true` for a verified renderer you just produced. Existing projects and results ZIPs open for review. Without the plugin, `python scripts/pyfig.py link /path/to/figure.py --trusted` launches the verified renderer and returns JSON.
 3. Provide the **complete private URL** including its fragment in a clickable Markdown link to the user. Do not write it into files, commits or shared reports. A tabbed project shows saved previews. Use Run linked figures only after reviewing the source tabs. Double-click a placed panel to open its source.
 4. Keep guidance short. Save writes a project with tabs, inputs and history. Export offers artwork or Function + DB. File → Quit editor stops the server. For a file-only request leave the browser closed.
+
+## Updates
+
+Only when the user requests installation or an update, follow the [current installation steps](https://github.com/ae-seol/pyfigedit/blob/main/AGENTS.md). Review the [latest installer](https://raw.githubusercontent.com/ae-seol/pyfigedit/main/install.py) in a fresh temporary folder. Run `python install.py --codex` there, then `python install.py --codex --check`. Let the installer compare commits and reuse the registered checkout even if the version number is unchanged. Preserve local edits. Do not update while drawing or opening a figure.

@@ -16,15 +16,19 @@ The installer uses the [Codex plugin format](https://developers.openai.com/plugi
 
 ## Updates
 
-Save your work and use **File → Quit editor**. Send the same request above. The installer uses the Codex skill receipt to locate the registered installation even if you chose a different folder name. Version 0.4.0 already wrote this receipt. Use the latest installer for the first upgrade from 0.4.0.
+Save your work, choose **File → Quit editor**, then send `Install https://github.com/ae-seol/pyfigedit` in Codex again. Codex gets the [current installer](https://raw.githubusercontent.com/ae-seol/pyfigedit/main/install.py) from the official `main` branch. The installer finds the existing checkout through the skill's installation record, even if you chose a different folder name.
 
-The installer checks the official main branch and fast-forwards a clean checkout. It keeps your virtual environment, personal projects, fonts and settings. For a registered source ZIP it compares the original files with the corresponding Git tag before attaching the repository history. If a tracked file or installed skill has local edits, it stops. Keep your edits separately and review the changes before retrying.
+The installer compares Git commits, so it picks up changes even when the release number stays the same. It updates the editor, skill and plugin in place and checks all three. If the checkout is current and the checks pass, it skips reinstallation. Opening the editor does not fetch updates.
 
-The installer then checks Python dependencies, the skill and the plugin registration. When the installed commit is current and checks pass, it skips reinstallation. Opening the editor does not fetch updates. Use the following commands inside an existing checkout for a local installation pinned to those files or for a check without fetching.
+Your projects, fonts, settings and virtual environment stay in place. For a registered source ZIP, the installer checks the original files against their Git tag before attaching repository history. Local source or skill edits stop the update so you can review them.
+
+### Local checks
+
+Inside an existing checkout, use `--check` to verify the installation without fetching updates. Use `--local` only when you want to install the files in that checkout as they are.
 
 ~~~sh
-python install.py --codex --local
 python install.py --codex --check
+python install.py --codex --local
 ~~~
 
 ## Example conversation

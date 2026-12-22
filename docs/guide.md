@@ -1,6 +1,6 @@
 # PyFigEdit guide
 
-[한국어](guide.ko.md) · [Download the examples](https://github.com/ae-seol/pyfigedit/releases/download/v0.4.1/PyFigEdit-examples-24.zip)
+[한국어](guide.ko.md) · [Latest release and examples](https://github.com/ae-seol/pyfigedit/releases/latest)
 
 Edit Matplotlib figures visually. Check the plotted data. Get a Python function back.
 
@@ -10,16 +10,16 @@ PyFigEdit opens a local browser editor. Its **Export → Function + DB** option 
 
 ## Install from this repository
 
-For both first install and updates, give Codex the [one-line request](../README.md). Save your work and quit the editor before updating. If you already have the official Git checkout from version 0.4.1 or later, you can also run these commands from it.
+For both installation and updates, give Codex the [one-line request](../README.md). Save your work and quit the editor before updating. To do it manually, download and review the [current installer](https://raw.githubusercontent.com/ae-seol/pyfigedit/main/install.py) in a temporary folder, then run these commands there.
 
 ```sh
 python install.py --codex
 python install.py --codex --check
 ```
 
-The installer creates `.venv` here, installs the editor in editable mode, installs the `pyfigedit` skill, and registers the local `pyfigedit@pyfigedit-local` plugin with the Codex CLI. Use a new Codex chat. Restart Codex if its tool list is stale. Keep the checkout in place.
+The installer creates or updates a dedicated checkout, installs the editor in its `.venv`, installs the `pyfigedit` skill, and registers the local `pyfigedit@pyfigedit-local` plugin with the Codex CLI. Use a new Codex chat. Restart Codex if its tool list is stale. Keep the checkout in place. You can discard the temporary download.
 
-For the Python editor alone, run `python install.py`. To add just the skill, use `python install.py --skill`. On systems where the Python command is `python3`, use that spelling throughout. Windows also has `Setup.cmd` and `PyFigEdit.cmd`. The prebuilt frontend needs no Node installation at runtime.
+For the Python editor alone, run `python install.py` from the full source folder. To add just the skill, use `python install.py --skill` there. On systems where the Python command is `python3`, use that spelling throughout. Windows also has `Setup.cmd` and `PyFigEdit.cmd`. The prebuilt frontend needs no Node installation at runtime.
 
 Requires Python 3.10 or later, a compatible Matplotlib 3.10 or 3.11 wheel and a browser. The plugin requires a Codex CLI with `plugin add` and `plugin marketplace add`. [Codex setup and troubleshooting](codex-skill.md) includes the CLI fallback.
 

@@ -135,7 +135,7 @@ def run_installer(root, *, check=False):
     cmd = [sys.executable, "-X", "utf8", str(root / "install.py"), "--codex"]
     if check:
         cmd.append("--check")
-    # Pass the re-entry guard only to this child. Version 0.4.0 has no --local flag.
+    # Pass the re-entry guard only to this child. Older installers may lack --local.
     env = {**os.environ, "_PYFIGEDIT_INSTALL_ROOT": str(root)}
     subprocess.run(cmd, cwd=root, check=True, env=env)
 

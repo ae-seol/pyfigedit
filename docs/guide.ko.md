@@ -1,6 +1,6 @@
 # PyFigEdit 사용 안내
 
-[처음으로](../README.ko.md) · [English](guide.md) · [예제 ZIP](https://github.com/ae-seol/pyfigedit/releases/download/v0.4.1/PyFigEdit-examples-24.zip)
+[처음으로](../README.ko.md) · [English](guide.md) · [최신 릴리스와 예제](https://github.com/ae-seol/pyfigedit/releases/latest)
 
 ## 저장된 그림에서 시작하기
 
@@ -46,7 +46,7 @@ python launch.py examples/page/figure-1.pyfig.zip
 
 ## 다른 예제 둘러보기
 
-**File → Examples**에서 바로 열거나, [예제 묶음](https://github.com/ae-seol/pyfigedit/releases/download/v0.4.1/PyFigEdit-examples-24.zip)의 바깥쪽 ZIP만 풀고 개별 `.pyfig.zip`을 여세요.
+**File → Examples**에서 바로 열어 보세요. [최신 릴리스](https://github.com/ae-seol/pyfigedit/releases/latest)에서 예제 묶음을 따로 받았다면 바깥쪽 ZIP만 풀고 개별 `.pyfig.zip`을 여세요.
 
 | 예제 | 해 볼 일 |
 | --- | --- |
@@ -89,10 +89,10 @@ fig.savefig("paper.pdf")
 Install https://github.com/ae-seol/pyfigedit
 ~~~
 
-- 처음에는 Codex 홈의 `tools/pyfigedit` 폴더에 설치합니다. 이미 0.4.0 이상을 Codex와 함께 설치했다면 스킬의 설치 기록을 확인하고 원래 위치에서 업데이트합니다. 기존 설치 폴더 이름은 달라도 됩니다.
-- 공식 저장소의 main을 확인하고 편집기, 플러그인, 스킬을 함께 검사합니다. 같은 버전과 설치 상태가 확인되면 재설치를 건너뜁니다. 개인 프로젝트와 글꼴, 설정은 유지합니다.
+- Codex는 공식 저장소 `main`의 [최신 설치 프로그램](https://raw.githubusercontent.com/ae-seol/pyfigedit/main/install.py)을 사용합니다. 처음에는 Codex 홈의 `tools/pyfigedit`에 설치하고, 이미 설치했다면 스킬의 설치 기록에서 원래 폴더를 찾습니다.
+- 설치 프로그램은 Git 커밋을 비교하므로 릴리스 번호가 같아도 새 변경 사항을 반영합니다. 편집기와 플러그인, 스킬이 최신 상태이고 검사를 통과하면 재설치를 건너뜁니다. 편집기를 열 때는 업데이트를 확인하지 않습니다.
 - 등록된 소스 ZIP은 기존 파일이 공개한 버전과 일치할 때 Git으로 관리하도록 전환합니다. 소스나 스킬을 직접 수정했다면 업데이트를 중단합니다. 수정본을 따로 보관하고 변경 사항을 확인하세요.
-- 저장소 폴더에서 직접 실행할 때는 `python install.py --codex` 명령을 사용하세요. 0.4.0의 설치 프로그램에는 업데이트 기능이 없으므로 첫 업데이트에는 위 문장을 사용하세요. 편집기를 실행할 때는 업데이트를 확인하지 않습니다.
+- 직접 업데이트하려면 위의 설치 프로그램을 임시 폴더에 받아 검토한 뒤 그곳에서 `python install.py --codex`를 실행하세요. 기존 설치 폴더에서 `python install.py --codex --check`를 실행하면 업데이트 없이 설치 상태만 검사합니다.
 
 새 대화에서 “방금 만든 그림을 PyFigEdit으로 열어 줘”라고 요청하세요. 도구가 보이지 않으면 Codex를 다시 시작하세요. 설치한 폴더는 그대로 두세요.
 
