@@ -420,3 +420,4 @@
   white-space: nowrap;
   color: #9ba7b6;
 }
+.pfe-layers-data-hint[hidden] { display: none; }

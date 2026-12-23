@@ -15,6 +15,7 @@ import shutil
 import tempfile
 import threading
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PureWindowsPath
 
 SCHEMA = "pyfigedit/1"
@@ -64,6 +65,41 @@ PAGE_SOURCE = """def make_figure():
 MAX_BYTES = 512 * 1024**2
 MAX_TEXT = 12 * 1024**2
 MAX_FILES = 128
+_EXTRACTORS = ThreadPoolExecutor(max_workers=2, thread_name_prefix="pyfigedit-input")
+_BACKGROUND_SIZE = 2 * 1024**2
+
+
+class PackedInput:
+    """A validated ZIP member. Only raw file bytes are processed off the UI path."""
+
+    def __init__(self, raw, entry):
+        self.raw = raw
+        self.entry = entry
+
+    def __len__(self):
+        return self.entry.file_size
+
+    def unpack(self, dest):
+        # No user path is extracted. The workspace owns dest and checks the file
+        # count and total uncompressed size before scheduling this operation.
+        with zipfile.ZipFile(io.BytesIO(self.raw)) as archive:
+            with archive.open(self.entry) as source, dest.open("wb") as output:
+                shutil.copyfileobj(source, output, 1024**2)
+                if output.tell() != len(self):
+                    raise ValueError("Incomplete ZIP input.")
+
+
+def read_member(archive, raw, name, *, background):
+    entry = archive.getinfo(name)
+    if background and entry.file_size >= _BACKGROUND_SIZE and isinstance(raw, bytes):
+        if entry.flag_bits & 1 or entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            return archive.read(entry)
+        # Reject a bad local header before creating the tab. Reading to EOF in
+        # the worker also checks the CRC before Run, Save or data access.
+        with archive.open(entry):
+            pass
+        return PackedInput(raw, entry)
+    return archive.read(entry)
 MODES = {"auto", "path", "array", "table", "json", "archive", "image"}
 
 
@@ -416,12 +452,40 @@ class Workspace:
         self._lock = threading.RLock()
         self._entries = {}
         self._missing = {}
+        self._pending = {}
         self.staging = self.root / "data"
         self.staging.mkdir()
 
     def close(self):
         with self._lock:
+            self._finish(discard=True)
             self._tmp.cleanup()
+
+    @staticmethod
+    def _discard_jobs(jobs):
+        for job in jobs.values():
+            if not job.cancel():
+                job.exception()  # wait for the writer before deleting its directory
+        jobs.clear()
+
+    def _finish(self, name=None, *, discard=False):
+        """Synchronize before reading, replacing or removing any staged data."""
+        if discard:
+            if name is None:
+                self._discard_jobs(self._pending)
+            elif name in self._pending:
+                self._discard_jobs({name: self._pending.pop(name)})
+            return
+        for key in list(self._pending) if name is None else [name]:
+            job = self._pending.get(key)
+            if job is None:
+                continue
+            try:
+                job.result()
+            except Exception as exc:
+                # Leave the failed job in place so retries cannot use a partial file.
+                raise ValueError(f"Cannot unpack {key}: {exc}") from exc
+            del self._pending[key]
 
     def entries(self) -> list:
         with self._lock:
@@ -460,9 +524,14 @@ class Workspace:
             ):
                 raise ValueError(f"Duplicate variable name. {variable}")
             dest = self.staging / name
-            tmp = self.root / "upload.part"
-            tmp.write_bytes(content)
-            os.replace(tmp, dest)
+            if isinstance(content, PackedInput):
+                self._finish(name, discard=True)
+                self._pending[name] = _EXTRACTORS.submit(content.unpack, dest)
+            else:
+                tmp = self.root / "upload.part"
+                tmp.write_bytes(content)
+                self._finish(name, discard=True)
+                os.replace(tmp, dest)
             self._entries[name] = dict(name=name, size=len(content), mode=mode, variable=variable)
             self._missing.pop(name, None)
 
@@ -471,12 +540,14 @@ class Workspace:
             name = safe_name(name)
             if name not in self._entries:
                 raise ValueError("File not found.")
+            self._finish(name)
             self.stage(name, (self.staging / name).read_bytes(), mode, variable)
 
     def discard(self, name):
         with self._lock:
             name = safe_name(name)
             if name in self._entries:
+                self._finish(name, discard=True)
                 (self.staging / name).unlink(missing_ok=True)
                 del self._entries[name]
 
@@ -484,6 +555,7 @@ class Workspace:
         with self._lock:
             if safe_name(name) not in self._entries:
                 raise ValueError("Staged file missing.")
+            self._finish(name)
             return (self.staging / name).read_bytes()
 
     def replace(self, files, metadata=None):
@@ -492,15 +564,19 @@ class Workspace:
         with self._lock:
             previous, items, missing = self.staging, self._entries, self._missing
             candidate = Path(tempfile.mkdtemp(dir=self.root, prefix="data-"))
+            pending, self._pending = self._pending, {}
             self.staging, self._entries, self._missing = candidate, {}, {}
             try:
                 for name, content in files.items():
                     info = metadata.get(name, {})
                     self.stage(name, content, info.get("mode", "auto"), info.get("variable", ""))
             except Exception:
+                self._finish(discard=True)
+                self._pending = pending
                 self.staging, self._entries, self._missing = previous, items, missing
                 self._drop(candidate)
                 raise
+            self._discard_jobs(pending)
             self._drop(previous)
             self._missing = {
                 name: dict(info) for name, info in metadata.items() if name not in files
@@ -508,6 +584,7 @@ class Workspace:
 
     def snapshot(self):
         with self._lock:
+            self._finish()
             directory = Path(tempfile.mkdtemp(dir=self.root, prefix="run-"))
             try:
                 for name in self._entries:
@@ -535,6 +612,7 @@ class Workspace:
                 raise ValueError("Project exceeds 12 MiB. Store arrays in separate files.")
             if not include_files:
                 return meta
+            self._finish()
             image = _project_preview(preview, resize=True)
             if image and len(meta) + len(image) + 64 <= MAX_TEXT:
                 meta = json.dumps(
@@ -556,7 +634,7 @@ class Workspace:
         return valid, self.missing_names()
 
     @staticmethod
-    def unpack_project(raw, *, include_preview=False):
+    def unpack_project(raw, *, include_preview=False, background=False):
         """Parse project bytes for both browser and command-line entry points."""
         has_archive = raw.startswith(b"PK")
         files = {}
@@ -575,6 +653,7 @@ class Workspace:
                     or z.getinfo("project.json").file_size > MAX_TEXT
                 ):
                     raise ValueError("Missing or oversized project settings.")
+                payload = raw
                 raw = z.read("project.json")
                 for info in infos:
                     if info.filename == "project.json":
@@ -582,7 +661,7 @@ class Workspace:
                     if not info.filename.startswith("data/"):
                         raise ValueError("Unknown project entries.")
                     name = safe_name(info.filename[5:])
-                    files[name] = z.read(info)
+                    files[name] = read_member(z, payload, info.filename, background=background)
         if len(raw) > MAX_TEXT:
             raise ValueError("Project settings too large.")
         doc = load_json(raw)

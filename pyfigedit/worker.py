@@ -161,7 +161,7 @@ class Runner:
             FigureCanvasAgg(fig)
             baseline = coordinates(fig)
             if transfer == "capture":
-                self._pair = capture(fig, measure_only=True)
+                self._pair = capture(fig, measure_only=True, transient=True)
             else:
                 FigureEngine._set_resolution(fig, width)
                 fig.canvas.draw()

@@ -817,6 +817,13 @@
   font-size: 12px;
   padding-inline: 7px;
 }
+#split-axes:enabled {
+  background: #eaf1ff;
+  border-color: #b9ceff;
+  color: #184cb8;
+  font-weight: 600;
+}
+#split-axes:enabled:hover { background: #dbe8ff; border-color: #729ff6; }
 #split-history { font-size:12px; gap:4px; padding-inline:6px; color:#234f94; }
 #split-history[hidden], #split-axes[hidden] { display:none; }
 .file-tab .tab-window-count {

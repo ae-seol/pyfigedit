@@ -506,7 +506,9 @@ function controls() {
   $('run').hidden = !!doc.sheet;
   $('linked-actions').inert = busy || booting || switching;
   $('fit-labels').disabled = busy || rendering || switching;
-  const separable = doc.sheet ? pageItems().length > 0 : splitTargets().length > 1;
+  const axesCount = splitTargets().length;
+  const byObject = !doc.sheet && axesCount === 1 && canSplitObjects();
+  const separable = doc.sheet ? pageItems().length > 0 : axesCount > 1 || byObject;
   const split = currentSplit();
   const rejoin = $('split-history');
   rejoin.hidden = !split && !tabRows.some(t=>t.id===activeTab && t.redoSplit);
@@ -516,9 +518,13 @@ function controls() {
   rejoin.setAttribute('aria-label', caption);
   rejoin.title = split ? 'Return to one figure or undo the split' : 'Restore the last split and its edits';
   $('split-axes').hidden = !!split;
-  $('split-axes').disabled = !!split || busy || booting || switching || !session || !separable;
+  $('split-axes').disabled = !!split || busy || booting || switching || converting || !session || !separable;
+  const splitCaption = byObject ? 'Split objects' : 'Split by axes';
+  $('split-axes').querySelector('span').textContent = splitCaption;
+  $('split-axes').setAttribute('aria-label', splitCaption);
   $('split-axes').title = doc.sheet ? 'Open linked sources beside the page' :
-    separable ? 'Group panels, titles and colorbars' : 'Split requires two or more main axes';
+    byObject ? 'Edit individual curves or legends in linked tabs' :
+    separable ? 'Edit smaller groups of axes beside the full page' : 'Select a figure with multiple axes or objects';
   $('save-scope').hidden = false;
   const mixed = separateReference();
   const multiple = tabRows.length > 1;
@@ -2385,7 +2391,22 @@ async function openFiles(all, place = false) {
       }
       const oldIds = new Set(tabRows.map((t) => t.id));
       const route = picture(file) ? 'tabs/image?name=' + encodeURIComponent(file.name) : 'tabs/open';
-      const data = await api(route, file, { raw: true });
+      const large = file.size >= 2 * 1024 ** 2;
+      if (large) {
+        running = true;
+        controls();
+        loading(true, 'Opening file', file.name + ' · ' + (file.size / 1024 ** 2).toFixed(1) + ' MiB', false);
+      }
+      let data;
+      try {
+        data = await api(route, file, { raw: true });
+      } finally {
+        if (large) {
+          running = false;
+          loading(false);
+          controls();
+        }
+      }
       if (
         data.project?.name === 'Results' &&
         /\.zip$/i.test(file.name) &&
@@ -3103,7 +3124,7 @@ $('plot-input').onchange = safe((event) => {
 $('export').onclick = safe(exportFigure);
 $('help').onclick = () => helpDialog(config);
 $('file-menu').onclick = filesMenu;
-$('split-axes').onclick = safe(() => splitAxes());
+$('split-axes').onclick = safe(() => splitAxes(false, canSplitObjects()));
 $('split-history').onclick = safe(splitMenu);
 $('open-source').onclick = () => $('open-input').click();
 $('open-input').onchange = safe((e) => {

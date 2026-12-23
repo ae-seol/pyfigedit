@@ -60,7 +60,11 @@ def _line_identity(line):
     import hashlib
 
     label = str(line.get_label())
-    peers = [other for other in line.axes.lines if _native(other)]
+    if line.axes is None:
+        # A direct fig.lines append need not set the reverse Figure reference.
+        peers = _figure_lines(line.figure) if line.figure is not None else [line]
+    else:
+        peers = [other for other in line.axes.lines if _native(other)]
     if len(peers) < 2 or (
         label
         and not label.startswith("_")
@@ -85,6 +89,18 @@ def _axes(fig):
 
 def _native(obj):
     return not hasattr(obj, "_pfe_new_props") and not hasattr(obj, "_pfe_overlay_owner")
+
+
+def _figure_lines(fig):
+    """Match both add_artist(Line2D) and fig.lines in a stable, shared order."""
+    seen = set()
+    lines = []
+    for obj in (*fig.lines, *fig.artists):
+        if (isinstance(obj, Line2D) and obj.axes is None and not hasattr(obj, "get_data_3d")
+                and _native(obj) and id(obj) not in seen):
+            lines.append(obj)
+            seen.add(id(obj))
+    return lines
 
 
 def _by_gid(fig, gid):
@@ -156,7 +172,8 @@ def _child(owner, child):
     if child == "righttitle":
         return owner._right_title
     groups = {
-        "line": lambda: [x for x in owner.lines if _native(x)],
+        "line": lambda: _figure_lines(owner) if isinstance(owner, Figure)
+        else [x for x in owner.lines if _native(x)],
         "scatter": lambda: [
             x for x in owner.collections if isinstance(x, PathCollection) and _native(x)
         ],
@@ -599,6 +616,10 @@ def _edit_text(fig, obj, p):
 
 
 def _edit_line(fig, obj, p):
+    if "dx" in p or "dy" in p:
+        if obj.axes is not None:
+            raise ValueError("Data coordinates are locked. Move the axes instead.")
+        _offset_text(fig, obj, p)
     if "label" in p and obj.axes is not None:
         for group in obj.axes.containers:
             if isinstance(group, ErrorbarContainer) and group.lines[0] is obj:
@@ -620,6 +641,7 @@ def _edit_line(fig, obj, p):
             "markevery",
             "markerfacecolor",
             "markeredgecolor",
+            "markeredgewidth",
             "alpha",
             "visible",
             "zorder",
@@ -1246,6 +1268,7 @@ def _copy_legend_style(dest, source, p, markerscale):
             "markersize",
             "markerfacecolor",
             "markeredgecolor",
+            "markeredgewidth",
             "alpha",
             "visible",
         }

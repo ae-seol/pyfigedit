@@ -561,6 +561,7 @@ function definitions(node) {
     ];
   if (kind === 'line')
     return [
+      ...(node.move === 'offset' ? [section('position', 'Position', offsets)] : []),
       ...(node.typeName === 'Measurements' ? [section('errors','Uncertainty',[errorTypes])] : []),
       section('line', 'Line', [
         color('color', 'Color'),
@@ -577,6 +578,7 @@ function definitions(node) {
         }),
         color('markerfacecolor', 'Fill'),
         color('markeredgecolor', 'Border'),
+        num('markeredgewidth', 'Border width', 'pt', 0.05, { min: 0 }),
       ]),
       section('appearance', 'Show', [text('label', 'Legend label'), opacity, ...visibility]),
       vectorOutput,
@@ -2859,7 +2861,7 @@ export function createInspector(host, callbacks = {}) {
       nodes.length > 1
         ? 'Edit common properties'
         : nodes[0].typeName || labels[nodes[0].kind] || nodes[0].kind;
-    const isData = nodes.some((node) => dataKinds.has(node.kind)),
+    const isData = nodes.some((node) => dataKinds.has(node.kind) && !node.move),
       isLocked = nodes.some((node) => (state.locked || []).includes(node.id));
     selectionTag.hidden = !isData && !isLocked;
     selectionTag.lastElementChild.textContent = isLocked ? 'Position locked' : 'Data locked';

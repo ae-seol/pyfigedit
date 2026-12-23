@@ -5,11 +5,12 @@ import { $, el, button, modal, checkbox, field, setPressed, stem, copyText } fro
 export function splitAxesDialog(scene, doc, ids, expand, capacity, objectMode=false) {
   return modal(objectMode ? 'Split objects' : 'Split by axes', (body, actions, done) => {
     body.classList.add('axes-split');
-    const axes = scene.nodes.filter(n => ids.includes(n.id));
+    const included = new Set(ids);
+    const axes = scene.nodes.filter(n => included.has(n.id));
     const texts = scene.nodes.filter(n => n.parent === 'fig' && ['note','text'].includes(n.kind) &&
       n.props.visible !== false && n.props.text && n.box);
     const byId = new Map(scene.nodes.map(n=>[n.id,n]));
-    const titles = scene.nodes.filter(n=>ids.includes(n.parent) && n.kind==='title' &&
+    const titles = scene.nodes.filter(n=>included.has(n.parent) && n.kind==='title' &&
       n.props.visible !== false && n.props.text && n.box);
     const bars = scene.nodes.filter(n=>n.kind==='colorbar' && n.box && n.props.visible !== false);
     const home = new Map(titles.map(n=>[n.id,n.parent]));
@@ -20,12 +21,14 @@ export function splitAxesDialog(scene, doc, ids, expand, capacity, objectMode=fa
       home.set(bar.id,owner || [...axes].sort((a,b)=>dist(a.box)-dist(b.box))[0]?.id);
     }
     const extras = [...texts,...titles,...bars];
-    const series = scene.nodes.filter(n => ids.includes(n.parent) && !n.id.startsWith('new:') &&
+    const measurements = new Set(scene.nodes.filter(n=>n.typeName==='Measurements').map(n=>n.errorSeries));
+    const series = scene.nodes.filter(n => included.has(n.parent) && !n.id.startsWith('new:') &&
       ['line','scatter','bar','patch','image','legend','text','annotation'].includes(n.kind) &&
-      (!n.errorSeries || n.typeName === 'Measurements' || !scene.nodes.some(o=>o.errorSeries===n.errorSeries && o.typeName==='Measurements')));
+      (!n.errorSeries || n.typeName === 'Measurements' || !measurements.has(n.errorSeries)));
     const objects = [...axes, ...extras, ...series.filter(n=>n.kind==='legend' && n.box)];
+    const titleByAxis = new Map(titles.map(n => [n.parent, n.props.text]));
     const names = new Map([...objects,...series].map(n => [n.id, doc.names[n.id] || n.props.text ||
-      scene.nodes.find(c => c.parent === n.id && c.kind === 'title' && c.props.text)?.props.text || n.name || n.id]));
+      titleByAxis.get(n.id) || n.name || n.id]));
     const selected = new Set(), excluded = new Set(), onPage = new Set();
     const group = (keys, layers=[]) => ({
       ids: keys, layers, texts: [], name: (keys.length ? keys : layers).map(k => names.get(k)).join(' + ').slice(0,100)
@@ -87,7 +90,11 @@ export function splitAxesDialog(scene, doc, ids, expand, capacity, objectMode=fa
       else if (byId.get(id)?.kind !== 'colorbar') onPage.add(id);
     }
     function addRemaining() {
-      for (const id of ids) if (!locked(id) && !excluded.has(id)) groups.push(group([id]));
+      const remaining = ids.filter(id => !locked(id) && !excluded.has(id));
+      const slots = capacity - groups.length;
+      if (slots <= 0 || !remaining.length) return;
+      const size = Math.ceil(remaining.length / slots);
+      for (let i=0; i<remaining.length; i+=size) groups.push(group(remaining.slice(i,i+size)));
       for (const g of doc.groups || []) {
         const keys = expand([g.id]);
         const owner = groups.find(item => item.ids.some(k=>keys.includes(k)));
@@ -140,7 +147,10 @@ export function splitAxesDialog(scene, doc, ids, expand, capacity, objectMode=fa
         if (selected.size) options.append(button('Exclude','btn quiet',omit));
         options.append(button('Back','btn quiet',finishSelection));
       }
-      hint.textContent = groups.length > capacity ? 'Choose up to ' + capacity + ' groups.' : 'Drag to group';
+      hint.textContent = capacity < 1 ? 'Close tabs to make room for a page and a source.' :
+        groups.length > capacity ? 'Choose up to ' + capacity + ' groups.' :
+        objectMode ? 'Pick objects for a tab. Keep the remaining plot in another tab.' :
+        'Drag to group axes or split automatically. Edit each tab beside the page.';
       submit.disabled = choosing || !!selected.size || !groups.length || groups.length > capacity ||
         (objectMode && !groups.some(g=>g.layers.length));
     }
@@ -152,8 +162,14 @@ export function splitAxesDialog(scene, doc, ids, expand, capacity, objectMode=fa
       add.disabled = ids.every(locked) && series.every(n=>locked(n.id));
       preview.replaceChildren(img,band);
       list.replaceChildren();
-      if (choosing && ids.some(id=>!locked(id)) && ids.length>1)
-        list.append(button('One tab per remaining axes','btn quiet split-remaining',addRemaining,'grid-2x2'));
+      const remaining = ids.filter(id => !locked(id) && !excluded.has(id)).length;
+      const slots = capacity - groups.length;
+      if (remaining && slots > 0 && ids.length > 1) {
+        const groupSize = Math.ceil(remaining / slots);
+        const label = groupSize > 1 ? 'Group remaining axes into ' + Math.ceil(remaining/groupSize) + ' tabs' :
+          !choosing && !groups.length ? 'One tab per axis' : 'One tab per remaining axes';
+        list.append(button(label,'btn quiet split-remaining',addRemaining,'grid-2x2'));
+      }
       for (const n of objects) {
         const isText = !ids.includes(n.id);
         const g = groupOf(n.id);

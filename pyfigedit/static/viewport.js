@@ -423,9 +423,13 @@ export function createViewport(host, callbacks = {}) {
       if (!Number.isFinite(distance)) continue;
       const b = rect(node.box),
         area = b[2] * b[3];
+      // A hand-drawn key can be a marker placed directly on a separate stroke.
+      const markerHit = node.kind === 'line' && node.move === 'offset' &&
+        node.props.linestyle === 'none' && markerRadius > 0 && distance <= markerRadius + 1;
       const priority =
         TEXT_KINDS.has(node.kind) || node.kind === 'legend' || node.kind === 'ticks'
           ? 4
+          : markerHit ? 3.75
           : node.move === 'data' && ['vline', 'hline'].includes(node.kind)
             ? 3.5
             : node.paths?.length || node.points?.length

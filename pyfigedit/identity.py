@@ -179,7 +179,7 @@ def portable_guard(expected, roots):
             check(key, f"_kind({resolve(key)}) != {normalized!r}")
             continue
         root, _, leaf = key.partition("/" if key.startswith("gid:") else ":")
-        if leaf and (root.startswith("ax") or len(identity) > 2):
+        if leaf and root != "fig" and (root.startswith("ax") or len(identity) > 2):
             parent = identity[2] if len(identity) > 2 else ""
             check(root, f"str({resolve(root)}.get_label() or '') != {parent!r}")
         if kind == "axes" and root.startswith("ax"):

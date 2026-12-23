@@ -285,15 +285,15 @@ def edit(
         from .documents import unpack_book, result_input
 
         raw = path.read_bytes()
-        book = unpack_book(raw)
+        book = unpack_book(raw, background=True)
         if book:
             doc, staged, metadata, _ = book[1][book[0]]
         else:
-            pair = result_input(raw)
+            pair = result_input(raw, background=True)
             if pair:
                 doc, staged, metadata = pair
             else:
-                doc, staged, metadata, view = Workspace.unpack_project(raw, include_preview=True)
+                doc, staged, metadata, view = Workspace.unpack_project(raw, include_preview=True, background=True)
         # A saved project may include Python from another author. Require an
         # explicit Run gesture, including when invoked via Windows drag/drop.
         auto = False

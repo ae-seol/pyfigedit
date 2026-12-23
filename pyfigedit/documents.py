@@ -10,11 +10,12 @@ import re
 import secrets
 import tempfile
 import threading
+from copy import deepcopy
 from pathlib import Path
 from zipfile import ZIP_STORED, ZipFile
 
 from .studio import Studio
-from .workspace import MAX_BYTES, MAX_TEXT, Workspace, demo, load_json, project
+from .workspace import MAX_BYTES, MAX_TEXT, Workspace, demo, load_json, project, read_member
 
 BOOK = "pyfigedit/tabs/1"
 MAX_TABS = 32
@@ -45,7 +46,32 @@ def versions(doc):
             yield row["edits"]
 
 
-def unpack_book(raw):
+def _valid_piece(row):
+    """Check geometry used by merge before registering any reopened split tabs."""
+    def numeric(values, length):
+        return isinstance(values, list) and len(values) == length and all(
+            type(value) in (int, float) and -1e9 < value < 1e9 for value in values
+        )
+
+    if not isinstance(row, dict) or not numeric(row.get("bounds"), 4):
+        return False
+    if min(row["bounds"][2:]) <= 0:
+        return False
+    if not all(isinstance(row.get(k), dict) for k in ("aliases", "layout", "boxes", "labels")):
+        return False
+    aliases = row["aliases"]
+    symbols = row.get("symbols", {})
+    return (
+        all(isinstance(value, str) for value in aliases.values())
+        and len(set(aliases.values())) == len(aliases)
+        and isinstance(row["layout"].get("edits"), dict)
+        and all(key in aliases and numeric(box, 4) for key, box in row["boxes"].items())
+        and isinstance(symbols, dict)
+        and all(key in aliases and numeric(center, 2) for key, center in symbols.items())
+    )
+
+
+def unpack_book(raw, *, background=False):
     """Decode validated, bounded nested per-tab archives. No Python is run."""
     if len(raw) > MAX_BOOK:
         raise ValueError("Project archive is too large.")
@@ -86,7 +112,7 @@ def unpack_book(raw):
                 total += sum(i.file_size for i in child.infolist())
             if total > MAX_BOOK:
                 raise ValueError("Expanded project exceeds 525 MiB.")
-            doc, files, meta = Workspace.unpack_project(part)
+            doc, files, meta = Workspace.unpack_project(part, background=background)
             view = None
             if f"views/{key}.png" in entries:
                 png = z.read(f"views/{key}.png")
@@ -125,16 +151,7 @@ def unpack_book(raw):
                 or claimed.intersection([origin, *sources])
                 or not isinstance(split.get("pieces"), list)
                 or len(sources) != len(split["pieces"])
-                or not all(
-                    isinstance(row, dict)
-                    and all(
-                        isinstance(row.get(k), dict)
-                        for k in ("aliases", "layout", "boxes", "labels")
-                    )
-                    and isinstance(row.get("bounds"), list)
-                    and len(row["bounds"]) == 4
-                    for row in split["pieces"]
-                )
+                or not all(_valid_piece(row) for row in split["pieces"])
             ):
                 raise ValueError("Invalid split sources.")
             claimed.update([origin, *sources])
@@ -178,7 +195,7 @@ def image_input(name, raw):
     )
 
 
-def result_input(raw):
+def result_input(raw, *, background=False):
     if not raw.startswith(b"PK"):
         return None
     with ZipFile(io.BytesIO(raw)) as z:
@@ -201,7 +218,8 @@ def result_input(raw):
                 "entry": "make_figure",
             }
         )
-        return doc, {"results.sqlite": z.read("results.sqlite")}, {}
+        data = read_member(z, raw, "results.sqlite", background=background)
+        return doc, {"results.sqlite": data}, {}
 
 
 class Documents:
@@ -364,6 +382,7 @@ class Documents:
         }
         with studio._lock:
             active = studio._check(session)
+            revision = studio.revision
             if active.document.get("sheet"):
                 raise ValueError("Select a source figure first.")
             if not layers and sum(
@@ -417,6 +436,12 @@ class Documents:
             None,
         )
         with self.lock:
+            if (self.tabs.get(studio.tab_id) is not studio or studio.active is not active
+                    or studio.revision != revision or any(
+                        key in self.tabs and studio.tab_id in [p["origin"], *p["sources"]]
+                        for key, p in self.splits.items()
+                    )):
+                raise ValueError("The source changed while splitting. Review it and try again.")
             before = set(self.tabs)
             page = self._import("page", records, split_checks=checks)
             # A new split replaces this figure's redo branch, including any
@@ -434,9 +459,11 @@ class Documents:
             self.splits[page] = {
                 "origin": studio.tab_id,
                 "sources": sources,
-                "pieces": data["groups"],
+                # A source or page can mutate its draft in place. Keep independent
+                # baselines so merge can still see title, group and style changes.
+                "pieces": deepcopy(data["groups"]),
                 "linked": plan["linked"],
-                "pageEdits": data["page"],
+                "pageEdits": deepcopy(data["page"]),
                 "labels": data["labels"],
                 "sourceHashes": [
                     _source_signature(self.tabs[k].info) for k in [studio.tab_id, *sources]
@@ -585,7 +612,7 @@ class Documents:
                 self._pair_views.pop(next(iter(self._pair_views)))
 
     def load(self, raw):
-        pair = result_input(raw)
+        pair = result_input(raw, background=True)
         if pair:
             with self.lock:
                 view = (
@@ -593,9 +620,9 @@ class Documents:
                 )
             key = self._import("plot", {"plot": (*pair, view)})
             return self.state(key)
-        book = unpack_book(raw)
+        book = unpack_book(raw, background=True)
         if book is None:
-            book = ("plot", {"plot": Workspace.unpack_project(raw, include_preview=True)})
+            book = ("plot", {"plot": Workspace.unpack_project(raw, include_preview=True, background=True)})
         key = self._import(*book)
         return self.state(key)
 

@@ -224,6 +224,15 @@ class Studio:
             "module_dir": self.module_dir if doc["filename"] == self._input_file else "",
         }
 
+    def _prepare_renderer(self):
+        worker = Worker(self.workspace.root, self.timeout, rendering=True)
+        try:
+            directory, files = self.workspace.snapshot()
+        except BaseException:
+            worker.close()
+            raise
+        return worker, directory, files
+
     def _transfer(self, *, replay=False):
         """One-shot conversion in a fresh interpreter, with no interactive session."""
         from .transport import transfer_contract
@@ -234,10 +243,8 @@ class Studio:
                 None if replay else self.capture(result["session"])
             )
         self._editable()
-        directory, files = self.workspace.snapshot()
-        worker = None
+        worker, directory, files = self._prepare_renderer()
         try:
-            worker = Worker(self.workspace.root, self.timeout)
             result = worker.call(
                 "start",
                 **self._worker_inputs(self.info, directory, files),
@@ -246,8 +253,7 @@ class Studio:
             )
             return transfer_contract(result["scene"]), None if replay else worker.call("capture", edits={})
         finally:
-            if worker:
-                worker.close()
+            worker.close()
             self.workspace._drop(directory)
 
     def run(self, doc=None, width=1500):
@@ -260,12 +266,8 @@ class Studio:
                 doc = self.info
             self.auto = False
             doc = project(doc)
-            directory, files = self.workspace.snapshot()
-            try:
-                self._candidate = worker = Worker(self.workspace.root, self.timeout)
-            except Exception:
-                self.workspace._drop(directory)
-                raise
+            worker, directory, files = self._prepare_renderer()
+            self._candidate = worker
         try:
             mounted = {}
             previews = (

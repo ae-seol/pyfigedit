@@ -7,15 +7,23 @@ description: Draw scientific plots and paper figures from summary data, convert 
 
 Use `python scripts/pyfig.py` relative to this skill directory. Use the absolute script path when working in a research directory. `check` reports the installation. For a project-specific analysis environment use the editor package from that environment or set `PYFIGEDIT_ROOT` to the checkout.
 
-## Draw or convert
+## Convert once
 
-- Before converting, check whether the supplied file is a wrapper, a generated drawing, a saved projection, or an embedded image. Trace the immediate drawing call and input shapes. For 3D, keep the XYZ arrays, vector components and camera before projection. Use `freeze(..., require_3d=True)` or pass the expected 3D panel IDs. Check that each converted panel rotates and replays with its original data.
-- For suspected flattened 3D panels, follow the supplied local drawing helpers by default. When unambiguous pre-projection arrays and camera settings are available, convert directly from that stage and check the named panels. Keep ordinary 2D figures on the normal path. Avoid repeating analysis, running unreviewed code or searching unrelated files. If the source is incomplete, identify the flat panels and missing inputs and offer a deeper conversion. Never infer missing depth from the artwork. Preserve the user's originals.
+Use the requested figure, its plotting source and final data. Keep files local and preserve the originals. For a routine transfer take the first matching route below, even at high reasoning effort.
 
-- Look for an existing result, Figure or project first. Use the target figure in the current conversation. Preserve the user's original analysis and manual presentation changes. Keep work local unless asked to share it.
-- When drawing a scientific figure, separate preprocessing from plotting. Keep final results, units and stable panel and series IDs. Assign a panel gid and a dotted series gid. For a simple new trace adapt [the XY example](assets/plot.py).
-- For a requested conversion, deliver `figure.py` with one public `make_figure(database)` and `results.sqlite`. Follow [the conversion guide](references/authoring.md). Use `python scripts/pyfig.py freeze plot.py --entry plot --data summary.npz --out paper-edit` against trusted inputs. Omit unused flags. The output folder must be new. Prefer `pyfigedit.freeze(fig, out="paper-edit")` if the Figure already exists or repeating the analysis would be costly.
-- Check panel names, coordinates, masks, uncertainty, units, limits and legends against the source. Check the final appearance. If capture cannot handle an object, use the manual adapter in the guide and name any differences. A bitmap alone can open as one layer. It cannot supply exact measured data.
+1. **Already editable** — reuse an active link, a saved project, a results ZIP or an existing `figure.py` and `results.sqlite`. Open it directly. A standalone image opens as one layer.
+2. **Live Matplotlib figure** — run `pyfigedit.freeze(fig, out="paper-edit")` once in the existing interpreter. Use a new output folder.
+3. **Trusted plotting code** — run `python scripts/pyfig.py freeze plot.py --entry plot --data summary.npz --out paper-edit` once. Omit unused flags. Use existing results and inspect only the drawing call and required inputs. Avoid rerunning analysis or unreviewed Python.
+
+**Depth when needed** — for either conversion above, if 3D is requested or the source contains native 3D plots, keep XYZ, vector components and cameras. Add `--require-3d` or pass `require_3d=["panel_id"]` in Python. Only if a panel is flattened, trace its immediate drawing helper to the arrays before projection. When the data is missing, say which input is needed. Never invent depth from pixels.
+
+The converter already replays the function and checks data integrity. On success, return the paths or open the editor as requested and stop. Skip extra screenshots, repeated renders, test exports, visual comparisons and alternate databases unless requested or needed to resolve a specific error. Consult the [conversion guide](references/authoring.md) only for a failed conversion, a custom adapter or an explicit audit.
+
+For large figures, open the original once. Suggest **Split by axes → One tab per axis** to edit smaller views alongside the page. Split only on request. **Merge** brings supported edits back to the original.
+
+## Draw a new figure
+
+Separate processing from drawing. Keep final results, units and stable panel and series IDs. Assign a panel gid and a dotted series gid. For a new trace adapt the [XY example](assets/plot.py).
 
 ## Assemble a page
 

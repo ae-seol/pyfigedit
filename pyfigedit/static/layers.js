@@ -66,6 +66,7 @@ const ICONS = {
   inset: 'frame',
 };
 const DATA = new Set(['line', 'scatter', 'image', 'bar', 'patch']);
+const fixedData = (node) => DATA.has(node.kind) && !node.move;
 const TEXT = new Set(['title', 'xlabel', 'ylabel', 'zlabel', 'text', 'annotation', 'note', 'pointlabel']);
 const ORDER = {
   group: 0,
@@ -440,7 +441,7 @@ export function createLayers(host, callbacks = {}) {
   function glyph(node) {
     const wrap = el(
       'span',
-      `pfe-layer-glyph${DATA.has(node.kind) ? ' is-data' : ''}${node.kind === 'vline' ? ' is-vertical' : ''}`
+      `pfe-layer-glyph${fixedData(node) ? ' is-data' : ''}${node.kind === 'vline' ? ' is-vertical' : ''}`
     );
     const color = safeColor(node.props?.color || node.props?.facecolor);
     if (node.errorSeries && ['Error bars', 'Error cap'].includes(node.typeName)) {
@@ -527,7 +528,7 @@ export function createLayers(host, callbacks = {}) {
       );
       if ((node.kind === 'bar' || node.kind === 'patch') && node.props?.facecolor) wrap.style.color = color;
     }
-    if (DATA.has(node.kind)) {
+    if (fixedData(node)) {
       const pin = el('span', 'pfe-layer-data-pin');
       pin.append(icon('anchor', 7));
       wrap.append(pin);
@@ -703,7 +704,7 @@ export function createLayers(host, callbacks = {}) {
       row.setAttribute('role', 'treeitem');
       row.setAttribute(
         'aria-label',
-        `${node.label}, ${node.typeName}${DATA.has(node.kind) ? ', data locked' : ''}${isLocked ? ', locked' : ''}${!isVisible ? ', hidden' : ''}${inheritedHidden ? ', parent hidden' : ''}`
+        `${node.label}, ${node.typeName}${fixedData(node) ? ', data locked' : ''}${isLocked ? ', locked' : ''}${!isVisible ? ', hidden' : ''}${inheritedHidden ? ', parent hidden' : ''}`
       );
       row.setAttribute('aria-level', node.depth + 1);
       row.setAttribute('aria-posinset', node.position);
@@ -752,7 +753,7 @@ export function createLayers(host, callbacks = {}) {
           ? isLocked
             ? 'Unlock object'
             : 'Lock position'
-          : DATA.has(node.kind)
+          : fixedData(node)
             ? 'Data coordinates are fixed'
             : 'This object cannot move',
         `pfe-layer-action${isLocked ? ' is-on' : ''}${!movable ? ' is-fixed' : ''}`,
@@ -837,6 +838,9 @@ export function createLayers(host, callbacks = {}) {
       (id) => tree.groups.has(id) || tree.native.get(id)?.legendParts?.length
     );
     summary.textContent = state.selection.length ? `${state.selection.length} selected` : '';
+    hint.hidden = !!state.selection.length && !state.selection.some((id) =>
+      memberIds(id).some((k) => tree.native.has(k) && fixedData(tree.native.get(k)))
+    );
     renderTree();
   }
   function setState(patch) {

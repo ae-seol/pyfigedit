@@ -43,6 +43,10 @@ Hold the middle mouse button to activate **Pan (H)** even over objects, handles 
 
 ### Edit a large figure in parts
 
+Choose **Split by axes → One tab per axis** for a quick split. When there are more axes than available tabs, the automatic option groups them to fit. On a single plot with multiple objects, use **Split objects**. The editor opens the first source beside the linked page. Other sources render when you visit them.
+
+For a custom legend built from separate `Line2D` objects in figure coordinates, click a stroke near its end or a marker at its center. Use **Marker → Border width** or **Position** for precise edits. Shift-click to move multiple objects together. These edits leave the plotted data in place. A regular Matplotlib legend retains its own controls.
+
 1. Choose **Split by axes**. Start with **Tabs (0)** and drag from the preview margin around axes, titles, colorbars or legends. Use **+** to select individual objects or give each remaining axes its own tab. For individual series or legends on a single axes, choose **Open as windowed view** in Layers.
 2. Include a floating title in a selection or drag it onto a panel or tab. Unassigned text stays on the page. Click × next to a label to return it to the page. **Reset groups** clears the group assignments.
 3. **Create page and tabs** keeps the original, opens source tabs on the left and shows a linked page in the original layout on the right. Scroll the tab strip with the wheel. Each new source runs on first use. For a blank page turn off **Keep page layout**. On an existing page **Split by axes** opens the linked sources beside the page.

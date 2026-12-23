@@ -85,6 +85,26 @@ def _floating_label(fig, text, crop):
     }
 
 
+def _route_figure_lines(records, axes, groups, renderer):
+    """Keep hand-drawn keys with their nearest source axes, exactly once."""
+    owners = {key: i for i, group in enumerate(groups) for key in group["ids"]}
+    routed = [[] for _ in groups]
+    for key, kind, obj, parent, _ in records:
+        if parent != "fig" or kind != "line":
+            continue
+        box = obj.get_window_extent(renderer)
+        x, y = (box.x0 + box.x1) / 2, (box.y0 + box.y1) / 2
+
+        def distance(axis_id):
+            rect = axes[axis_id].bbox
+            return max(rect.x0 - x, x - rect.x1, 0)**2 + max(rect.y0 - y, y - rect.y1, 0)**2
+
+        owner = min(axes, key=distance)
+        if owner in owners:
+            routed[owners[owner]].append((key, obj, box))
+    return routed
+
+
 def split(engine, doc, plan):
     from matplotlib.transforms import Bbox
     from PIL import Image
@@ -102,11 +122,8 @@ def split(engine, doc, plan):
         for key, props in doc["edits"].items()
         if not key.startswith("new:")
     }
-    editable = {
-        key
-        for key, kind, *_ in artists._index_records(fig)
-        if kind in ("figure", "axes", "colorbar")
-    }
+    records = artists._index_records(fig)
+    editable = {key for key, kind, *_ in records if kind in ("figure", "axes", "colorbar")}
     moves = {key: p for key, p in positions.items() if key in editable and p}
     if moves:
         issues = artists.apply_edits(fig, moves)
@@ -114,7 +131,6 @@ def split(engine, doc, plan):
             raise ValueError(issues[0])
     engine._set_resolution(fig, engine._cache[1])
     fig.draw_without_rendering()
-    records = artists._index_records(fig)
     axes = {key: ax for key, kind, ax, parent, _ in records if kind == "axes" and parent == "fig"}
     kinds = ("line", "scatter", "bar", "image", "patch", "legend", "text", "annotation")
     layers = {
@@ -139,15 +155,20 @@ def split(engine, doc, plan):
     if (not ids and not routing) or set(ids) - axes.keys():
         raise ValueError("Select top-level axes in the current source.")
     current = engine._frame
+    current_records = artists._index_records(current)
+    objects = {k: obj for k, _, obj, _, _ in current_records}
     floating = {
         key: obj
-        for key, kind, obj, parent, _ in artists._index_records(current)
+        for key, kind, obj, parent, _ in current_records
         if (parent == "fig" and kind in ("text", "note")) or key in detached
     }
     text_ids = plan["pageTexts"] + [k for g in plan["groups"] for k in g["texts"]]
     if set(text_ids) - floating.keys() or len(set(text_ids)) != len(text_ids):
         raise ValueError("Assign each floating title to one destination.")
     renderer = fig.canvas.get_renderer()
+    symbols = _route_figure_lines(records, axes, plan["groups"], renderer)
+    native = set(_axes(fig))
+    tight_boxes = {}
     nodes = {n["id"]: n for n in engine._nodes}
     # Keep measurement lines, caps and uncertainty intervals together.
     for k, dest in list(routing.items()):
@@ -186,7 +207,6 @@ def split(engine, doc, plan):
             hidden_objects = {layers[k][0] for k in omit}
             selected = [axes[k] for k in chosen]
             related = list(selected)
-            native = set(_axes(fig))
             for owner in related:
                 related.extend(c for c in owner.child_axes if c in native and c not in related)
             scales = [
@@ -197,10 +217,12 @@ def split(engine, doc, plan):
             ]
             if plan.get("routeBars"):
                 scales = [a for key, a in scales_by_id.items() if key in group["scales"]]
-            bounds = []
+            bounds = [box for _, _, box in symbols[i]]
             for a in related + scales:
                 bounds.append(a.bbox)
-                tight = a.get_tightbbox(renderer)
+                if a not in tight_boxes:
+                    tight_boxes[a] = a.get_tightbbox(renderer)
+                tight = tight_boxes[a]
                 if tight is not None:
                     bounds.append(tight)
             bounds.extend(
@@ -214,6 +236,11 @@ def split(engine, doc, plan):
             if not (0 < crop.width <= 10 and 0 < crop.height <= 10):
                 raise ValueError("Check off-page labels before splitting.")
             aliases = _members(records, related, scales)
+            anchors = {}
+            for j, (key, _, box) in enumerate(symbols[i]):
+                aliases[key] = f"fig:line{j}" if key.startswith("fig:line") else key
+                anchors[key] = [(box.x0 + box.x1) / (2 * fig.bbox.width),
+                                1 - (box.y0 + box.y1) / (2 * fig.bbox.height)]
             for key in omit:
                 aliases.pop(key, None)
             if omit:
@@ -256,7 +283,9 @@ def split(engine, doc, plan):
                 pair = capture(
                     fig,
                     preserve_ids=True,
-                    panel_view=(selected, crop, scales, hidden_objects, {axes[k] for k in context}),
+                    transient=True,
+                    panel_view=(selected, crop, scales, hidden_objects, {axes[k] for k in context},
+                                [line for _, line, _ in symbols[i]]),
                 )
             finally:
                 for cb in unset:
@@ -272,8 +301,8 @@ def split(engine, doc, plan):
                 thumb.clear()
             else:
                 current.patch.draw(thumb)
-            objects = artists.artist_map(current)
             items = [objects[k] for k in chosen + group["texts"] if k not in context]
+            items.extend(objects[k] for k, _, _ in symbols[i])
             for k, d in routing.items():
                 if d == i and layers[k][1] in context:
                     obj = objects[k]
@@ -328,6 +357,7 @@ def split(engine, doc, plan):
                     "name": str(label)[:100],
                     "bounds": [float(v) for v in (crop.x0, 1 - crop.y1, crop.width, crop.height)],
                     "aliases": aliases,
+                    "symbols": anchors,
                     "boxes": {
                         key: [nodes[key]["props"][prop] for prop in ("x", "y", "w", "h")]
                         for key in aliases
@@ -498,8 +528,14 @@ def merge_layout(original, page, sources, plan):
         apply_part(
             sources[tab], row["layout"], reverse, row["labels"], bounds, target, row["boxes"]
         )
+        if target != bounds:
+            for key, (cx, cy) in row.get("symbols", {}).items():
+                p = edits.setdefault(key, {})
+                for dim, name, center in ((0, "dx", cx), (1, "dy", cy)):
+                    delta = (center - bounds[dim]) * target[dim+2] / bounds[dim+2]
+                    p[name] = p.get(name, 0) + target[dim] + delta - center
         if (place and not place.get("visible", True)) or (not place and plan["linked"]):
-            for k in set(row["boxes"]) | set(row["labels"].values()):
+            for k in set(row["boxes"]) | set(row["labels"].values()) | set(row.get("symbols", {})):
                 edits.setdefault(k, {})["visible"] = False
     unit = [0, 0, 1, 1]
     apply_part(page, {"edits": plan["pageEdits"]}, {}, plan["labels"], unit, unit, {}, True)

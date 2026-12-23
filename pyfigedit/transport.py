@@ -16,7 +16,7 @@ import tempfile
 from contextlib import closing
 from io import BytesIO
 from pathlib import Path
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 import numpy as np
 
@@ -827,6 +827,43 @@ def _point_rows(db, panel, key, fields):
     db.executemany("INSERT INTO plot_points VALUES(?,?,?,?,?,?)", rows())
 
 
+def _capture_figure_lines(fig, lines, db, panel, emit, unique, preserve_ids, crop):
+    """Store swatch coordinates separately from data traces, even on a cropped tab."""
+    if not lines:
+        return
+    from matplotlib.path import Path as MarkerPath
+
+    emit("from matplotlib.lines import Line2D")
+    emit("from matplotlib.transforms import Affine2D")
+    for i, line in enumerate(lines):
+        transform = getattr(line, "_pfe_transform", line.get_transform())
+        if transform is not fig.transFigure and not hasattr(line, "_pfe_figure_map"):
+            raise ValueError("Use figure coordinates for figure-level lines.")
+        if isinstance(line.get_marker(), MarkerPath):
+            raise ValueError("A custom figure marker needs a drawing adapter.")
+        key = unique(line.get_gid(), f"figure_line_{i + 1}")
+        gid = line.get_gid() if preserve_ids else key
+        db.execute("INSERT INTO series_info VALUES(?,?,?,?,?,?,?)",
+                   (panel, key, key, "FigureLine", "", "", ""))
+        _put(db, panel, key, x=line.get_xdata(orig=False), y=line.get_ydata(orig=False))
+        options = dict(
+            **_artist_style(line), **_marker_style(line), gid=gid, color=line.get_color(),
+            linestyle=line.get_linestyle(), linewidth=line.get_linewidth(), marker=line.get_marker(),
+            drawstyle=line.get_drawstyle(), solid_capstyle=line.get_solid_capstyle(),
+            dash_capstyle=line.get_dash_capstyle(), clip_on=line.get_clip_on(),
+        )
+        left, bottom, width, height = getattr(line, "_pfe_figure_map", (0, 0, 1, 1))
+        if crop is not None:
+            left, bottom = left + crop.x0 * width, bottom + crop.y0 * height
+            width, height = width * crop.width, height * crop.height
+        emit(f"s = data_1[{key!r}]")
+        emit(f"symbol = Line2D(s['x'], s['y'], {_kw(**options)})")
+        emit(f"symbol._pfe_figure_map = {_lit((left, bottom, width, height))}")
+        emit(f"symbol.set_transform(Affine2D().translate({-left!r}, {-bottom!r})"
+             f".scale({1 / width!r}, {1 / height!r}) + fig.transFigure)")
+        emit("fig.add_artist(symbol)")
+
+
 def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, measure_only=False):
     """Generate explicit native drawing statements. Analysis code never enters the output."""
     import matplotlib as mpl
@@ -842,7 +879,7 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
     from matplotlib.patches import Ellipse, PathPatch, Polygon, Rectangle, StepPatch
     from matplotlib.ticker import FixedFormatter, FixedLocator, FuncFormatter
 
-    from .artist_runtime import _units, _legends
+    from .artist_runtime import _units, _legends, _figure_lines
     from matplotlib.legend import Legend
 
     # Layout and transforms are needed, the source raster is not. Avoid
@@ -875,7 +912,12 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                 raise ValueError("Use an adapter for a transformed or non-rectilinear inset.")
             parents[child] = axis, tuple(locator._bounds)
             axes.append(child)
-    if not axes or fig.subfigs or (panel_view is None and (fig.artists or fig.images or fig.patches or fig.lines)):
+    symbols = _figure_lines(fig) if panel_view is None else (
+        panel_view[5] if len(panel_view) > 5 else []
+    )
+    if not axes or fig.subfigs or (panel_view is None and (
+        fig.images or fig.patches or any(obj not in symbols for obj in (*fig.artists, *fig.lines))
+    )):
         raise ValueError("Use an adapter for this figure layout. No partial export was written.")
     _schema(db)
     if points:
@@ -1601,6 +1643,8 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
         emit("    x, y, w, h = panel.get_position(original=True).bounds")
         emit("    panel.set_position([(x-left)/width, (y-bottom)/height, w/width, h/height])")
         emit("fig.set_size_inches(fig.get_size_inches() * [width, height], forward=False)")
+    _capture_figure_lines(fig, symbols, db, keys[0], emit, unique, preserve_ids,
+                          crop if panel_view is not None else None)
     for j, text in enumerate(fig.texts if panel_view is None else ()):
         emit(
             _text(
@@ -1729,7 +1773,8 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
     return source
 
 
-def capture(fig, edits=None, *, preserve_ids=False, points=False, panel_view=None, measure_only=False):
+def capture(fig, edits=None, *, preserve_ids=False, points=False, panel_view=None, measure_only=False,
+            transient=False):
     """Build a two-member archive from an already computed Figure."""
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "results.sqlite"
@@ -1780,7 +1825,8 @@ def capture(fig, edits=None, *, preserve_ids=False, points=False, panel_view=Non
         if path.stat().st_size > MAX_BYTES or len(source.encode()) > MAX_TEXT:
             raise ValueError("Result exceeds the project size limit.")
         buf = BytesIO()
-        with ZipFile(buf, "w", ZIP_DEFLATED, compresslevel=1) as archive:
+        # Internal pairs are unpacked immediately. Only compress user downloads.
+        with ZipFile(buf, "w", ZIP_STORED if transient else ZIP_DEFLATED, compresslevel=1) as archive:
             archive.writestr("figure.py", source)
             archive.write(path, "results.sqlite")
         return buf.getvalue()
@@ -1868,7 +1914,7 @@ def _capture_live_figure(source):
     FigureCanvasAgg(fig)
     baseline = coordinates(fig)
     expected = {"views": native_views(fig), "notice": projection_notice(fig)}
-    raw = capture(fig, measure_only=True)
+    raw = capture(fig, measure_only=True, transient=True)
     expected["digest"] = verify_coordinates(fig, baseline)["digest"]
     return expected, raw
 

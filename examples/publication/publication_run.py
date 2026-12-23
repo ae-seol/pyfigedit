@@ -378,6 +378,16 @@ def make_figure(database='results.sqlite', gain=1.0):
             def _colorbar_axis(bar):
                 return bar.ax.yaxis if bar.orientation == 'vertical' else bar.ax.xaxis
 
+            def _figure_lines(fig):
+                """Match both add_artist(Line2D) and fig.lines in a stable, shared order."""
+                seen = set()
+                lines = []
+                for obj in (*fig.lines, *fig.artists):
+                    if isinstance(obj, Line2D) and obj.axes is None and (not hasattr(obj, 'get_data_3d')) and _native(obj) and (id(obj) not in seen):
+                        lines.append(obj)
+                        seen.add(id(obj))
+                return lines
+
             def _legends(owner):
                 """Keep the primary legend at index zero for existing project IDs."""
                 if isinstance(owner, Figure):
@@ -397,7 +407,7 @@ def make_figure(database='results.sqlite', gain=1.0):
                     return owner._left_title
                 if child == 'righttitle':
                     return owner._right_title
-                groups = {'line': lambda: [x for x in owner.lines if _native(x)], 'scatter': lambda: [x for x in owner.collections if isinstance(x, PathCollection) and _native(x)], 'image': lambda: [x for x in owner.images if _native(x)], 'mesh': lambda: [x for x in owner.collections if isinstance(x, QuadMesh) and _native(x)], 'bar': lambda: [x for x in owner.containers if isinstance(x, BarContainer) and _native(x)], 'patch': lambda: [x for x in owner.patches if not any((x in b.patches for b in owner.containers if isinstance(b, BarContainer))) and _native(x)], 'collection': lambda: [x for x in owner.collections if not isinstance(x, (PathCollection, QuadMesh)) and _native(x)], 'text': lambda: [x for x in owner.texts if _native(x)], 'legend': lambda: _legends(owner)}
+                groups = {'line': lambda: _figure_lines(owner) if isinstance(owner, Figure) else [x for x in owner.lines if _native(x)], 'scatter': lambda: [x for x in owner.collections if isinstance(x, PathCollection) and _native(x)], 'image': lambda: [x for x in owner.images if _native(x)], 'mesh': lambda: [x for x in owner.collections if isinstance(x, QuadMesh) and _native(x)], 'bar': lambda: [x for x in owner.containers if isinstance(x, BarContainer) and _native(x)], 'patch': lambda: [x for x in owner.patches if not any((x in b.patches for b in owner.containers if isinstance(b, BarContainer))) and _native(x)], 'collection': lambda: [x for x in owner.collections if not isinstance(x, (PathCollection, QuadMesh)) and _native(x)], 'text': lambda: [x for x in owner.texts if _native(x)], 'legend': lambda: _legends(owner)}
                 for prefix, get_items in groups.items():
                     if child.startswith(prefix) and child[len(prefix):].isdigit():
                         return get_items()[int(child[len(prefix):])]

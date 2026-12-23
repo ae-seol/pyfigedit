@@ -21,7 +21,7 @@ class WorkerError(RuntimeError):
 
 
 class Worker:
-    def __init__(self, root, timeout=120):
+    def __init__(self, root, timeout=120, *, rendering=False):
         self.session = secrets.token_urlsafe(14)
         self.timeout = timeout
         self._lock = threading.Lock()
@@ -35,7 +35,10 @@ class Worker:
         if python.name.lower() == "pythonw.exe" and python.with_name("python.exe").exists():
             python = python.with_name("python.exe")
         package = Path(__file__).resolve().parent.parent
-        command = f"import sys;sys.path.insert(0,{str(package)!r});from pyfigedit.worker import main;main()"
+        # Import the renderer while the parent finishes staging large inputs.
+        # No user code or data is sent until the checked snapshot is ready.
+        preload = "import pyfigedit.engine;" if rendering else ""
+        command = f"import sys;sys.path.insert(0,{str(package)!r});{preload}from pyfigedit.worker import main;main()"
         self._process = subprocess.Popen(
             [str(python), "-u", "-c", command],
             cwd=root,

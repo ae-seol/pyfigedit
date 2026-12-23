@@ -7,6 +7,8 @@
 **Edit AI-generated plots by hand. Export Python code that reproduces your edits.**<br>
 PyFigEdit is an interactive Matplotlib figure editor and Codex plugin. Start with a Python script or Jupyter notebook, adjust curves and axes with your mouse, rotate 3D plots, and assemble multi-panel figures for publication.
 
+**Large figure?** Choose **Split by axes → One tab per axis** to edit one panel at a time with the full page beside it. Group related axes in one tab, then use **Merge** to bring the edits back to the original.
+
 **Install or update with Codex**
 
 ~~~text
@@ -32,7 +34,7 @@ Ask Codex in the project where you created `figure.png`, or attach the plotting 
 
 ![PyFigEdit open in a browser with a time trace and an energy–time map on one page](docs/images/pyfigedit-page.png)
 
-**Edit it your way.** Click a curve to style it, drag a legend or double-click a panel to open its source.
+**Edit it your way.** Click a curve to style it, drag a legend or double-click a panel to open its source. For hand-drawn legend keys, click a line end or the marker at its center.
 
 Try one of the 24 plots in **File → Examples**. Start with **Traces** for 2D or **Wave interference** for 3D.
 

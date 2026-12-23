@@ -85,4 +85,4 @@ If the results are already in a clean SQLite schema, prefer a drawing function w
 
 ## Verify
 
-Run the output in a fresh folder containing only the pair. Confirm there is exactly one top-level def and no raw-data access, network client, fitting or simulation. Compare every series with the original output, including masks, transformed or log axes, labels, legend order, bounds, inset relationships and color scales. Verify both visible appearance and numerical fidelity. Use a second compatible DB when available. If either comparison fails, repair the adapter or identify the remaining difference. Do not silently rerun expensive analysis to obtain a reference.
+A successful `freeze` already includes a clean replay, numerical checks and native 3D camera checks. Stop there for a routine conversion. If an explicit audit is requested or a custom adapter bypasses the converter, compare the affected coordinates, masks, units and axes against the supplied source. Investigate specific warnings and report any remaining difference. Do not rerun expensive analysis to obtain a reference.

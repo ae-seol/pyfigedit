@@ -99,6 +99,8 @@ _PROPS = {
         "dy",
     },
     "line": {
+        "dx",
+        "dy",
         "label",
         "color",
         "linewidth",
@@ -108,6 +110,7 @@ _PROPS = {
         "markevery",
         "markerfacecolor",
         "markeredgecolor",
+        "markeredgewidth",
         "alpha",
         "visible",
         "zorder",
@@ -369,6 +372,8 @@ def _authored_objects(fig):
 def _records(fig):
     """Yield structural ID, kind, artist, parent structural ID, name."""
     yield "fig", "figure", fig, None, "Figure"
+    for index, line in enumerate(rt._figure_lines(fig)):
+        yield f"fig:line{index}", "line", line, "fig", _name(line, f"Line {index + 1}")
     for index, text in enumerate(x for x in fig.texts if rt._native(x)):
         yield (
             f"fig:text{index}",
@@ -630,6 +635,11 @@ def _tick_bounds(axis, renderer):
 
 def _extent(fig, obj, renderer, points=None, tick_boxes=None):
     try:
+        if isinstance(obj, rt.Line2D) and obj.axes is None:
+            box = obj.get_window_extent(renderer)
+            stroke = (obj.get_markeredgewidth() if obj.get_linestyle() in ("None", "none", "", " ")
+                      else obj.get_linewidth())
+            return box.padded(max(0.5, renderer.points_to_pixels(stroke) / 2))
         if isinstance(obj, BarContainer):
             boxes = [x.get_window_extent(renderer) for x in obj.patches if x.get_visible()]
             return Bbox.union(boxes) if boxes else Bbox.from_bounds(0, 0, 0, 0)
@@ -936,10 +946,13 @@ def _props(fig, kind, obj):
             "markersize": float(obj.get_markersize()),
             "markerfacecolor": _color(obj.get_markerfacecolor()),
             "markeredgecolor": _color(obj.get_markeredgecolor()),
+            "markeredgewidth": float(obj.get_markeredgewidth()),
             "alpha": _alpha(obj),
             "visible": bool(obj.get_visible()),
             "zorder": float(obj.get_zorder()),
         }
+        if obj.axes is None:
+            p["dx"], p["dy"] = getattr(obj, "_pfe_offset", (0.0, 0.0))
         if isinstance(marker, str) or marker is None:
             p["marker"] = "none" if marker in (None, "None", "none", "", " ") else marker
         every = obj.get_markevery()
@@ -1417,6 +1430,9 @@ def describe(fig, *, records=None, only=None):
             node["name"], node["typeName"], node["errorSeries"], props["label"] = errors[id(obj)]
             if node["typeName"] in ("Error bars", "Measurements"):
                 props["errorStyle"] = getattr(obj, "_pfe_error_style", "source")
+        elif kind == "line" and obj.axes is None:
+            node["move"] = "offset"
+            node["typeName"] = "Figure marker" if props["linestyle"] == "none" else "Figure line"
         elif kind == "line" and obj.axes.name == "rectilinear":
             for dim in ("x", "y"):
                 if obj.get_transform() is not getattr(obj.axes, "get_" + dim + "axis_transform")():
@@ -1480,8 +1496,8 @@ def describe(fig, *, records=None, only=None):
             node["moveAxis"] = "y" if props["axis"] == "x" else "x"
         if kind == "line":
             node["paths"] = _paths(fig, obj)
-            protected = obj.get_transform() is not obj.axes.transData
-            for container in obj.axes.containers:
+            protected = obj.axes is None or obj.get_transform() is not obj.axes.transData
+            for container in getattr(obj.axes, "containers", ()):
                 if isinstance(container, ErrorbarContainer):
                     main, caps, _ = container.lines
                     protected |= obj is main or any(obj is cap for cap in caps)
@@ -1596,6 +1612,7 @@ def _validate(p, kind):
                 "h",
                 "size",
                 "markersize",
+                "markeredgewidth",
                 "linewidth",
                 "spinewidth",
                 "gridwidth",
@@ -2043,6 +2060,8 @@ def _selector(key):
         return f"_resolve(fig, {key!r})", {"_resolve"}
     index = int(number)
     if child == "line":
+        if root == "fig":
+            return f"_figure_lines(fig)[{index}]", {"_figure_lines"}
         return f"[item for item in {owner}.lines if _native(item)][{index}]", helpers | {"_native"}
     if child == "image":
         return f"[item for item in {owner}.images if _native(item)][{index}]", helpers | {"_native"}
