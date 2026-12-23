@@ -219,8 +219,30 @@ def _history_preview(value):
     return None
 
 
+def _history_step(row):
+    """Only presentation edits belong in history. Never include code, inputs or paths."""
+    if not isinstance(row, dict):
+        raise ValueError("Invalid history entry.")
+    allowed = ("edits", "groups", "locked", "names", "preset", "palette", "customColors", "name")
+    state = project({k: row[k] for k in allowed if k in row})
+    return {"label": str(row.get("label", "Edit"))[:160], **{k: state[k] for k in allowed}}
+
+
+def _checkpoints(rows):
+    """Explicit checkpoints keep their own previews, outside both rolling limits."""
+    if not isinstance(rows, list):
+        raise ValueError("Invalid checkpoints.")
+    result = []
+    for row in rows:
+        step = _history_step(row)
+        preview = _history_preview(row.get("thumbnail"))
+        if not preview:
+            raise ValueError("Missing or invalid checkpoint preview.")
+        result.append({**step, "thumbnail": preview})
+    return result
+
+
 def _history(raw):
-    """Only presentation edits belong in undo history. Do not store old code, inputs or paths."""
     if not isinstance(raw, dict) or set(raw) - {"undo", "redo"}:
         raise ValueError("Invalid edit history.")
     items = {}
@@ -231,22 +253,7 @@ def _history(raw):
             raise ValueError("Invalid history length.")
         items[name] = []
         for row in values:
-            if not isinstance(row, dict):
-                raise ValueError("Invalid history entry.")
-            allowed = (
-                "edits",
-                "groups",
-                "locked",
-                "names",
-                "preset",
-                "palette",
-                "customColors",
-                "name",
-            )
-            state = project({k: row[k] for k in allowed if k in row})
-            items[name].append(
-                {"label": str(row.get("label", "Edit"))[:160], **{k: state[k] for k in allowed}}
-            )
+            items[name].append(_history_step(row))
             if remaining and row.get("thumbnail"):
                 preview = _history_preview(row["thumbnail"])
                 if preview:
@@ -323,6 +330,7 @@ def project(raw: dict) -> dict:
     return {
         "schema": SCHEMA,
         **({"history": _history(raw["history"])} if "history" in raw else {}),
+        **({"checkpoints": _checkpoints(raw["checkpoints"])} if "checkpoints" in raw else {}),
         **({"sheet": True} if raw.get("sheet") is True else {}),
         **(
             {

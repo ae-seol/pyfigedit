@@ -73,7 +73,8 @@ For deeper conversion, obtain XYZ tracks or positions and UVW vectors before pro
 
 The [editable project](../examples/page/figure-1.pyfig.zip) includes the source tabs. Compare your edit with the [saved PDF](../examples/page/figure-1.pdf). **+** starts a blank page. Drag in another figure tab, choose a thumbnail, or use **Add panel**.
 
-- **Save all tabs** saves the project, staged files and each tab’s history. To share one figure, right-click its tab and choose **Save this tab**.
+- **Ctrl+S** (Cmd+S on Mac) pins the current tab’s layout and preview in **History → Pinned**. The preview stays pinned even after 100 more edits. Choose the preview to restore the layout.
+- **Save all tabs** downloads the project, staged files, edit history and pinned checkpoints. To share one figure, press **Ctrl+Shift+S** or choose **Save this tab**. Save before closing to keep your checkpoints.
 - **Export** produces final artwork or a ZIP with the combined Python function and SQLite results. Use Preflight beside the grayscale control to preview a one- or two-column article with a caption.
 - Drag across objects to select them. Ctrl/Cmd-drag starts a selection inside a plot. Use the menu beside the pointer to select only panel labels or only panels. Nudge with arrows (0.1 mm), Ctrl/Cmd+arrows (0.01 mm) or Shift+arrows (1 mm).
 

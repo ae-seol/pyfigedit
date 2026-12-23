@@ -197,6 +197,11 @@ export function arrangePanels(items, width, mode = 'grid', fixedHeight = null) {
 
 // Reuse the decoded canvas image. Only the small JPEG survives a tab switch.
 export async function historyPreview(image) {
+  if (typeof image === 'string') {
+    const frame = new Image();
+    frame.src = image;
+    image = frame;
+  }
   if (!image?.src) return '';
   const url = image.src;
   try {
@@ -211,15 +216,53 @@ export async function historyPreview(image) {
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
-    const src = canvas.toDataURL('image/jpeg', 0.78);
-    return src.startsWith('data:image/jpeg;base64,') && src.length <= 24576 ? src : '';
+    for (const quality of [0.78, 0.58, 0.38]) {
+      const src = canvas.toDataURL('image/jpeg', quality);
+      if (src.startsWith('data:image/jpeg;base64,') && src.length <= 24576) return src;
+    }
+    return '';
   } catch {
     // Fast successive edits may replace an image before the browser decodes it.
     return '';
   }
 }
 
-export function historyRows(host, states, labels, current, thumbnails, choose) {
+const pinnedSections = new WeakMap();
+
+function pinnedRows(actions) {
+  const { checkpoints, pin, restore, remove } = actions;
+  if (pinnedSections.has(checkpoints)) return pinnedSections.get(checkpoints);
+  const section = el('section', 'checkpoint-section');
+  pinnedSections.set(checkpoints, section);
+  const heading = el('div', 'checkpoint-heading');
+  const add = button('Pin checkpoint', 'btn quiet checkpoint-add', pin, 'plus', 14);
+  add.title = 'Pin the current layout and preview · Ctrl+S';
+  heading.append(el('strong', '', 'Pinned (' + checkpoints.length + ')'), add);
+  section.append(heading);
+  if (!checkpoints.length) {
+    section.append(el('p', 'checkpoint-hint', 'Ctrl+S keeps a preview here. Save the project to keep it after closing.'));
+    return section;
+  }
+  const list = el('div', 'checkpoint-list');
+  for (const point of [...checkpoints].reverse()) {
+    const row = el('div', 'checkpoint-row');
+    const open = button(point.label, 'checkpoint-restore', () => restore(point));
+    open.title = 'Restore this layout on the current data · ' + point.label;
+    const [name, time] = point.label.split(' · ');
+    if (time) open.querySelector('span').replaceChildren(name, el('small', '', time));
+    const preview = el('img', 'history-preview');
+    preview.alt = '';
+    preview.src = point.thumbnail;
+    open.prepend(preview);
+    const drop = button('Remove ' + point.label, 'icon-btn', () => remove(point), 'trash-2', 14);
+    row.append(open, drop);
+    list.append(row);
+  }
+  section.append(list);
+  return section;
+}
+
+export function historyRows(host, states, labels, current, thumbnails, choose, actions) {
   const head = el('div', 'history-heading');
   head.append(el('strong', '', 'Edit history'), el('span', '', String(states.length - 1)));
   const list = el('div', 'history-list');
@@ -260,7 +303,12 @@ export function historyRows(host, states, labels, current, thumbnails, choose) {
     row.disabled = index === current;
     list.append(row);
   });
-  host.replaceChildren(head, list);
+  const pins = pinnedRows(actions);
+  if (host.firstElementChild !== pins) host.replaceChildren(pins, head, list);
+  else {
+    host.querySelector('.history-heading').replaceWith(head);
+    host.querySelector('.history-list').replaceWith(list);
+  }
   list.children[current]?.scrollIntoView({ block: 'nearest' });
 }
 

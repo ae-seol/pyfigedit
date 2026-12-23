@@ -41,6 +41,8 @@ def references(edits):
 
 def versions(doc):
     yield doc["edits"]
+    for checkpoint in doc.get("checkpoints", ()):
+        yield checkpoint["edits"]
     for stack in doc.get("history", {}).values():
         for row in stack:
             yield row["edits"]
@@ -293,6 +295,9 @@ class Documents:
                     "sheet": bool(s.info.get("sheet")),
                     "transfer": getattr(s, "transfer_example", False),
                     "thumb": self.thumbnail(k, s),
+                    **({"checkpointSources": list(dict.fromkeys(
+                        source for pin in s.info["checkpoints"] for source in references(pin["edits"])
+                    ))} if s.info.get("sheet") and s.info.get("checkpoints") else {}),
                     **by_page.get(k, {}),
                     **({"redoSplit": restored[k]} if k in restored else {}),
                 }

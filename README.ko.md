@@ -42,7 +42,7 @@ Install https://github.com/ae-seol/pyfigedit
 
 Codex가 [PyFigEdit 스킬](skills/pyfigedit/SKILL.md)을 사용해 그래프를 그리는 함수(`figure.py`)와 그래프에 쓰인 수치(`results.sqlite`)를 추출합니다. PyFigEdit은 두 파일을 ZIP으로 묶고, 브라우저에서 곡선과 축, 범례를 하나씩 편집할 수 있도록 그림을 다시 그립니다.
 
-**Save**로 탭과 편집 이력을 `.pyfig.zip` 프로젝트에 저장하세요. **Export**에서 PDF, SVG, PNG를 선택하거나 **Function + DB**로 수정한 코드와 데이터를 함께 받을 수 있습니다.
+**Ctrl+S**를 누르면 파일 다운로드 없이 현재 탭의 편집 상태와 미리보기가 **History → Pinned**에 고정됩니다. 다음에 다시 열 때도 보려면 **Save**로 `.pyfig.zip` 프로젝트를 저장하세요. **Export**에서는 PDF·SVG·PNG나 **Function + DB**를 선택할 수 있습니다.
 
 <a name="codex-없이-실행"></a>
 

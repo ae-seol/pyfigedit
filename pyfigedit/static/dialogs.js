@@ -752,7 +752,7 @@ export function helpDialog(config) {
       );
       topic(
         'Save and export',
-        'Save includes history, inputs and code. With a Code transfer example beside your own work, Ctrl+S saves the active tab and its linked sources. Otherwise it saves all tabs. Use Save options to choose either scope. History keeps up to eight previews per tab. Export writes artwork or a function with data.'
+        'Ctrl+S pins the current layout and preview in History without downloading a file. Pinned checkpoints stay separate from the last 100 edits and eight recent previews. Use Save to keep checkpoints in a project after closing. Ctrl+Shift+S downloads the active tab and its linked sources. Export writes artwork or a function with data.'
       );
       topic(
         'Paper preview',
@@ -771,7 +771,9 @@ export function helpDialog(config) {
       const shortcuts = topic('Shortcuts', '');
       const table = el('div', 'shortcut-list');
       for (const [text, key] of [
-        ['Open · Save · Export', 'Ctrl O / S / E'],
+        ['Open · Export', 'Ctrl O / Ctrl E'],
+        ['Pin checkpoint', 'Ctrl S'],
+        ['Save this tab', 'Ctrl Shift S'],
         ['Source · Run', 'Ctrl K / Enter'],
         ['Select · Pan · Text', 'V · H · T'],
         ['Group · Ungroup', 'Ctrl G / Ctrl Shift G'],

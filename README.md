@@ -42,7 +42,7 @@ Try one of the 24 plots in **File → Examples**. Start with **Traces** for 2D o
 
 Codex uses the [PyFigEdit skill](skills/pyfigedit/SKILL.md) to extract the plotting function (`figure.py`) and the plotted values (`results.sqlite`). PyFigEdit packs them into a ZIP and uses the two files to rebuild the figure as editable objects in your browser.
 
-**Save** keeps your tabs and edit history in a `.pyfig.zip` project. **Export** creates a PDF, SVG or PNG. Choose **Function + DB** to get the updated code and data together.
+**Ctrl+S** pins the current layout and preview in **History** without a download. Use **Save** to keep them in a `.pyfig.zip` project. **Export** creates a PDF, SVG or PNG, or gives you the edited code and data through **Function + DB**.
 
 <a name="run-it-without-codex"></a>
 

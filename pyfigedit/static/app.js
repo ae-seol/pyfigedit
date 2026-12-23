@@ -126,6 +126,9 @@ let running = false,
 let undo = [],
   redo = [],
   thumbnails = new Map(),
+  checkpoints = [],
+  savedCheckpoints = checkpoints,
+  pinJob = null,
   lastGood = null,
   revision = 0,
   previewRev = 0,
@@ -216,6 +219,7 @@ const expand = (ids) => members(doc, scene, ids);
 const validSelected = () => expand(selection);
 const dirty = () =>
   unsavedDraft ||
+  checkpoints !== savedCheckpoints ||
   !same(paperState, savedPaper) ||
   (savedDoc !== doc &&
     !same({ ...meta(savedDoc), edits: savedDoc.edits }, { ...meta(doc), edits: doc.edits }));
@@ -449,7 +453,7 @@ const dock = createDock({
   plotFile: safe((name) => importPlot(null, name)),
   canPlot: numericFile,
   run: safe(run),
-  save: safe(() => save()),
+  save: safe(pinCheckpoint),
   isPage: () => Boolean(doc.sheet),
   changed: (flag, unsaved) => {
     sourceDirty = flag;
@@ -470,6 +474,7 @@ const dock = createDock({
 
 function markDirty() {
   $('dirty-mark').hidden = !dirty();
+  $('history').title = 'Pin checkpoint · Ctrl+S' + (checkpoints.length ? ' · ' + checkpoints.length + ' pinned' : '');
   document.title =
     doc.name + ' · ' + (document.documentElement.dataset.appTitle || 'PyFigEdit') + ' · ' + location.port;
   const tabs = listedTabs();
@@ -488,15 +493,13 @@ function separateReference() {
   return tabRows.some((t) => t.transfer) && tabRows.some((t) => !t.transfer);
 }
 function saveChoices() {
-  const mixed = separateReference();
-  const single = ['save', 'Save this tab', safe(() => save(false)), mixed ? 'Ctrl S' : 'Ctrl Shift S'];
+  const single = ['save', 'Save this tab', safe(() => save(false)), 'Ctrl Shift S'];
   const all = [
     'save',
     'Save all tabs (' + tabRows.length + ')',
     safe(() => save(true)),
-    mixed ? null : 'Ctrl S',
   ];
-  return tabRows.length > 1 ? [single, all] : [['save', 'Save project', safe(() => save(false)), 'Ctrl S']];
+  return tabRows.length > 1 ? [single, all] : [['save', 'Save project', safe(() => save(false)), 'Ctrl Shift S']];
 }
 function controls() {
   defaultTools.firstElementChild.hidden = !Object.keys(config.defaults?.style || {}).length;
@@ -544,7 +547,7 @@ function controls() {
         : 'Save this tab only. Use Save options to include other tabs'
       : multiple
         ? 'Save all ' + tabRows.length + ' tabs and history'
-        : 'Save editable project and history') + ' · Ctrl+S';
+        : 'Save editable project and history') + (mixed || !multiple ? ' · Ctrl+Shift+S' : '');
   $('save-scope').disabled = busy || booting || switching;
   $('preflight').disabled = busy || !active;
   $('new-page').disabled = busy || booting || switching;
@@ -1082,6 +1085,49 @@ function patch(values, label = 'Change properties') {
 function historyItem(item, images) {
   return { label: item.label, ...meta(item.doc), edits: item.doc.edits, thumbnail: images.get(item.doc) };
 }
+// Manual checkpoints belong to the tab, independently of undo, redo and the
+// eight-entry preview cache. Capture the committed image, never a hover preview.
+function pinCheckpoint() {
+  if (pinJob) return pinJob;
+  if (running || writing || switching || converting || closed || !hasScene())
+    return toast('Wait for the figure to finish rendering before pinning a checkpoint.');
+  pinJob = addCheckpoint().finally(() => { pinJob = null; });
+  return pinJob;
+}
+async function addCheckpoint() {
+  const tab = activeTab, token = session;
+  await settle();
+  if (tab !== activeTab || token !== session || !hasScene() || closed) return;
+  const state = structuredClone({ ...meta(doc), edits: doc.edits });
+  const thumbnail = await historyPreview(scene.image);
+  if (!thumbnail) throw Error('Could not capture a preview. Try pinning again.');
+  if (tab !== activeTab || token !== session || closed) return;
+  const lastNumber = Number(/^Checkpoint (\d+)/.exec(checkpoints.at(-1)?.label)?.[1]) || 0;
+  const label = 'Checkpoint ' + (lastNumber + 1) + ' · ' + new Date().toLocaleTimeString();
+  checkpoints = [...checkpoints, { ...state, label, thumbnail }];
+  repeatingNudge = false;
+  markDirty();
+  if (showSide === 'history') drawHistory();
+  toast('Pinned with preview · Save project to keep after closing', 'ok',
+    { label: 'History', action: () => setSide('history') });
+}
+async function restoreCheckpoint(row) {
+  if (!hasScene() || running || writing || switching) return;
+  await settle();
+  if (!checkpoints.includes(row)) return;
+  change({ ...doc, ...structuredClone(meta(row)), edits: structuredClone(row.edits) }, 'Restore · ' + row.label, []);
+}
+async function removeCheckpoint(row) {
+  if (running || writing || switching || !checkpoints.includes(row)) return;
+  if (!(await ask('Remove checkpoint?', row.label + ' and its preview will be removed from this tab.', 'Remove', true)))
+    return;
+  if (!checkpoints.includes(row)) return;
+  checkpoints = checkpoints.filter((p) => p !== row);
+  if (checkpoints.length === savedCheckpoints.length && checkpoints.every((p, i) => p === savedCheckpoints[i]))
+    checkpoints = savedCheckpoints;
+  markDirty();
+  drawHistory();
+}
 function rememberThumbnail(key, src, images) {
   if (!src) return;
   images.delete(key);
@@ -1100,7 +1146,8 @@ function captureThumbnail() {
 }
 function drawHistory() {
   const states = [...undo, snapshot(), ...[...redo].reverse()];
-  const labels = ['Initial figure', ...undo.map((s) => s.label), ...[...redo].reverse().map((s) => s.label)];
+  const first = undo.length + redo.length >= 100 ? 'Oldest available edit' : 'Initial figure';
+  const labels = [first, ...undo.map((s) => s.label), ...[...redo].reverse().map((s) => s.label)];
   const current = undo.length;
   historyRows(
     $('history-panel'),
@@ -1120,7 +1167,8 @@ function drawHistory() {
         .reverse();
       restore(states[next]);
       queueCommit('Restore · ' + labels[next]);
-    })
+    }),
+    { checkpoints, pin: safe(pinCheckpoint), restore: safe(restoreCheckpoint), remove: safe(removeCheckpoint) }
   );
 }
 $('history').onclick = () => setSide(showSide === 'history' ? 'properties' : 'history');
@@ -1791,8 +1839,9 @@ function adopt(result, { fresh = false, wasDirty = false } = {}) {
   selection = fresh ? [] : oldSelection.filter((id) => valid.has(id) && !(result.stale || []).includes(id));
   drill = null;
   const history = doc.history;
-  if (history) {
-    const { history: saved, ...clean } = doc;
+  if (fresh) checkpoints = savedCheckpoints = doc.checkpoints || [];
+  if (history || doc.checkpoints) {
+    const { history: saved, checkpoints: pinned, ...clean } = doc;
     doc = clean;
   }
   const oldThumbnails = thumbnails;
@@ -1930,6 +1979,8 @@ function collectTab() {
     undo,
     redo,
     thumbnails,
+    checkpoints,
+    savedCheckpoints,
     lastGood,
     showSide,
     grayProof,
@@ -1971,6 +2022,7 @@ function parkedProject(item) {
     const pack = (step) => historyItem(step, item.thumbnails);
     project.history = { undo: item.undo.map(pack), redo: item.redo.map(pack) };
   }
+  if (item.checkpoints.length) project.checkpoints = item.checkpoints;
   return project;
 }
 function pageVersion(page = doc) {
@@ -2019,6 +2071,7 @@ function refreshVisiblePages() {
   }
 }
 async function switchTab(key, data = null, arrange = null) {
+  if (pinJob) await pinJob;
   if (key === activeTab && !data && !arrange && !views.external) return;
   if (running || writing || closed || switching || converting) return;
   switching = true;
@@ -2064,6 +2117,8 @@ async function switchTab(key, data = null, arrange = null) {
         undo,
         redo,
         thumbnails,
+        checkpoints,
+        savedCheckpoints,
         lastGood,
         showSide,
         savedPaper,
@@ -2135,6 +2190,7 @@ async function closeSplit(merge) {
   try {
     await settle();
     const closedIds=[...split.splitSources,split.id];
+    if (checkpointUsesSource(closedIds)) return;
     if (merge && closedIds.some(id=>id===activeTab ? sourceDirty || unsavedDraft :
         parked.get(id)?.sourceDirty || parked.get(id)?.unsavedDraft))
       throw Error('Run or save the source drafts before merging.');
@@ -2246,11 +2302,24 @@ async function newTab(kind, example) {
   await switchTab(data.tab, data);
   if (kind === 'blank') dock.focus();
 }
+function checkpointUsesSource(closing) {
+  for (const tab of tabRows) {
+    if (closing.includes(tab.id)) continue;
+    const pins = tab.id === activeTab ? checkpoints : parked.get(tab.id)?.checkpoints;
+    const linked = pins
+      ? pins.some((p) => pageItems(p.edits).some((item) => closing.includes(item.source)))
+      : tab.checkpointSources?.some((id) => closing.includes(id));
+    if (!linked) continue;
+    toast('A pinned checkpoint in ' + tab.name + ' still uses this source. Remove that checkpoint first.');
+    return true;
+  }
+  return false;
+}
 async function closeTab(key) {
   if (running || switching || writing || booting) return;
   await settle();
   const row = listedTabs().find((t) => t.id === key);
-  if (!row) return;
+  if (!row || checkpointUsesSource([key])) return;
   if (row?.dirty && !(await ask('Close ' + row.name + '?', 'Discard its unsaved changes?', 'Discard', true)))
     return;
   const last = tabRows.length === 1;
@@ -2843,6 +2912,8 @@ function linkedTabs(state) {
   const linked = new Set([activeTab]);
   for (const item of [state, ...undo, ...redo])
     for (const placement of pageItems(item.doc.edits)) linked.add(placement.source);
+  for (const pin of state.checkpoints)
+    for (const placement of pageItems(pin.edits)) linked.add(placement.source);
   return linked;
 }
 async function saveAs() {
@@ -2852,6 +2923,7 @@ async function saveAs() {
   if (options) await save(options.all, options.name);
 }
 async function save(all = !separateReference(), filename = '') {
+  if (pinJob) await pinJob;
   if (running || writing || switching || closed) return;
   await settle();
   const state = collectTab();
@@ -2897,12 +2969,14 @@ async function save(all = !separateReference(), filename = '') {
       if (lastGood) lastGood.doc = doc;
     }
     savedDoc = doc;
+    savedCheckpoints = checkpoints;
     savedPaper = paperState;
     dock.markSaved(checkpoint);
     for (const row of rows) {
       const other = parked.get(row.id);
       if (other) {
         other.savedDoc = other.doc;
+        other.savedCheckpoints = other.checkpoints;
         other.dirty = false;
         other.savedPaper = other.paper;
         other.dock.savedDraft = other.dock.draft;
@@ -3044,6 +3118,7 @@ function filesMenu() {
     ['chart-no-axes-combined', 'Plot data…', () => $('plot-input').click()],
     ['layout-template', 'Examples', safe(examples)],
     null,
+    ['plus', 'Pin checkpoint', safe(pinCheckpoint), 'Ctrl S', !hasScene() || running || writing],
     ...saveChoices(),
     ['file-down', 'Save as…', safe(saveAs)],
     ['x', 'Close all tabs…', safe(closeAllTabs)],
@@ -3299,7 +3374,7 @@ function shortcuts(event) {
   const textField = event.target.closest?.('textarea,input,select,[contenteditable=true],.cm-editor');
   if (mod && k === 's') {
     event.preventDefault();
-    safe(() => save(!event.shiftKey && !separateReference()))();
+    if (!event.repeat) safe(event.shiftKey ? () => save(false) : pinCheckpoint)();
     return;
   }
   if (!textField && mod && event.shiftKey && k === 'a' && hasScene()) {
