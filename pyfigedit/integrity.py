@@ -242,6 +242,89 @@ def verify_coordinates(fig, baseline, *, records=None):
     return {"checked": len(current), "algorithm": "sha256", "digest": signature}
 
 
+class DenseLineData:
+    """Compare every byte of a uniform line ensemble on a style-only redraw.
+
+    The digest belongs to the last fully verified frame. Only reuse it when
+    axes, artists, IDs, dtypes, shapes and both coordinate buffers still match.
+    Any structural or numerical difference takes the normal verification path.
+    """
+
+    @staticmethod
+    def _pack(lines, length):
+        parts = []
+        for line in lines:
+            for values in (line.get_xdata(orig=False), line.get_ydata(orig=False)):
+                if (
+                    type(values) is not np.ndarray
+                    or values.shape != (length,)
+                    or values.dtype != np.float64
+                ):
+                    return None
+                parts.append(values.tobytes())
+        return b"".join(parts)
+
+    @classmethod
+    def capture(cls, fig, integrity):
+        from matplotlib.axes import Axes
+        from matplotlib.lines import Line2D
+
+        count = integrity["checked"]
+        if count < 1000 or count > 100_000:
+            return None
+        result = cls()
+        result.blocks = []
+        remaining = 12 * 1024**2
+        for ax in fig.axes:
+            if (
+                type(ax) is not Axes
+                or ax.child_axes
+                or ax.containers
+                or not ax._children
+                or any(type(o) is not Line2D for o in ax._children)
+            ):
+                return None
+            lines = tuple(ax._children)
+            length = len(lines[0].get_xdata(orig=False))
+            remaining -= length * len(lines) * 16
+            if not length or remaining < 0:
+                return None
+            data = cls._pack(lines, length)
+            if data is None:
+                return None
+            result.blocks.append(
+                (
+                    ax,
+                    ax.get_gid(),
+                    lines,
+                    tuple(o.get_gid() for o in lines),
+                    length,
+                    data,
+                )
+            )
+            count -= len(lines)
+        result.integrity = integrity.copy()
+        return result if count == 0 else None
+
+    def matches(self, fig):
+        if fig.lines or fig.artists or len(fig.axes) != len(self.blocks):
+            return False
+        for ax, (owner, gid, lines, ids, length, original) in zip(
+            fig.axes, self.blocks
+        ):
+            if (
+                ax is not owner
+                or ax.get_gid() != gid
+                or ax.child_axes
+                or ax.containers
+                or tuple(ax._children) != lines
+                or any(o.get_gid() != k for o, k in zip(lines, ids))
+                or self._pack(lines, length) != original
+            ):
+                return False
+        return True
+
+
 def page_integrity(base, placements, sources):
     """Bind each displayed panel to its own source digest, including duplicates."""
     signature = hashlib.sha256(base["digest"].encode("ascii"))

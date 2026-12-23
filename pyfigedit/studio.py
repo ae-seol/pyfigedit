@@ -224,8 +224,9 @@ class Studio:
             "module_dir": self.module_dir if doc["filename"] == self._input_file else "",
         }
 
-    def _prepare_renderer(self):
-        worker = Worker(self.workspace.root, self.timeout, rendering=True)
+    def _prepare_renderer(self, worker=None):
+        if worker is None:
+            worker = Worker(self.workspace.root, self.timeout, rendering=True)
         try:
             directory, files = self.workspace.snapshot()
         except BaseException:
@@ -233,7 +234,7 @@ class Studio:
             raise
         return worker, directory, files
 
-    def _transfer(self, *, replay=False):
+    def _transfer(self, *, replay=False, verifier=None):
         """One-shot conversion in a fresh interpreter, with no interactive session."""
         from .transport import transfer_contract
 
@@ -243,7 +244,7 @@ class Studio:
                 None if replay else self.capture(result["session"])
             )
         self._editable()
-        worker, directory, files = self._prepare_renderer()
+        worker, directory, files = self._prepare_renderer(verifier)
         try:
             result = worker.call(
                 "start",
@@ -287,7 +288,24 @@ class Studio:
                         or len(scene.get("nativeViews", ())) != self.split_check["native3D"]):
                     raise ValueError("Split panel replay changed its data or dimensionality.")
             doc["edits"] = result.pop("edits")
-            doc["anchors"] = result.pop("anchors")
+            anchors = result.pop("anchors")
+            previous = doc["anchors"]
+            # Old projects kept one set of anchors for all their history.
+            # Preserve the pinned object's identity before replacing the map.
+            for row in doc.get("checkpoints", ()):
+                if "anchors" not in row:
+                    row["anchors"] = {
+                        k: previous[k] for k in layout_targets(row) if k in previous
+                    }
+            if doc.get("history"):
+                from .identity import stale_ids
+
+                for side, steps in doc["history"].items():
+                    valid = [s for s in steps if not stale_ids(previous, anchors, layout_targets(s))]
+                    if len(valid) != len(steps):
+                        result["warnings"].append(f"Skipped {len(steps)-len(valid)} unmatched {side} steps.")
+                        doc["history"][side] = valid
+            doc["anchors"] = anchors
             self._prune(doc, result)
             with self._lock:
                 if self.closed or self._candidate is not worker or worker.closed:
@@ -551,7 +569,7 @@ class Studio:
     def pick3d(self, session, panel, point, scale):
         with self._lock:
             active = self._check(session)
-            return active.worker.call("pick3d", panel=panel, point=point, scale=scale)
+        return active.worker.call("pick3d", panel=panel, point=point, scale=scale)
 
     def orbit(self, session, panel, version):
         if not isinstance(panel, str) or type(version) is not int:
@@ -582,7 +600,7 @@ class Studio:
         tiles = None
         if current.document.get("sheet") and self.documents:
             tiles = self.documents.detail_tiles(current, box, min(width,24000))
-        return current.worker.call("detail", box=box, width=width, tiles=tiles)
+        return current.worker.call("detail", box=box, width=width, tiles=tiles, optional_detail=True)
 
     def measure(self, session):
         with self._lock:

@@ -1,6 +1,7 @@
 """Retain draw order and native Agg pixels for fixed multi-panel figures."""
 
 import base64
+import re
 import struct
 import zlib
 from contextlib import contextmanager
@@ -9,6 +10,7 @@ import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.collections import LineCollection, PathCollection, PolyCollection
 from matplotlib.figure import Figure
+from matplotlib.layout_engine import ConstrainedLayoutEngine, PlaceHolderLayoutEngine, TightLayoutEngine
 from matplotlib.legend import Legend
 from matplotlib.lines import Line2D
 from matplotlib.offsetbox import DrawingArea, TextArea
@@ -19,6 +21,7 @@ from PIL import Image
 
 from . import artist_runtime as rt
 from . import artists
+from .markers import marker_batches
 from .segments import SegmentPaths, clip_region
 
 
@@ -65,9 +68,31 @@ class ScreenPNG:
 class PanelRender:
     """Cache only disposable screen pixels. Never used by print or code generation."""
 
+    @staticmethod
+    def candidate(fig):
+        axes = fig.axes
+        layout = fig.get_layout_engine()
+        if layout is not None and type(layout) is not PlaceHolderLayoutEngine:
+            # The first draw computes the layout. Later reuse is restricted
+            # to clipped line styles that cannot move ticks or decorations.
+            return (
+                type(layout) in (ConstrainedLayoutEngine, TightLayoutEngine)
+                and any(len(ax.lines) for ax in axes)
+                and all(type(ax) is Axes and ax.get_legend() is None
+                        and not ax.child_axes and not hasattr(ax, "_colorbar") for ax in axes)
+            )
+        if len(axes) >= 6 or getattr(fig, "_pfe_split_view", False):
+            return True
+        # A single panel can contain thousands of independently styled lines.
+        # A fixed grid also benefits from reusing the other panels on edits.
+        return all(type(ax) is Axes for ax in axes) and (
+            len(axes) >= 2 or any(len(ax.lines) for ax in axes)
+        )
+
     def __init__(self, fig, native_values):
         self.fig = fig
         self.native_values = native_values
+        self.automatic = type(fig.get_layout_engine()) in (ConstrainedLayoutEngine, TightLayoutEngine)
         self.layers = {}
         self.cost = 0
         self.records = {rec[0]: rec for rec in artists._index_records(fig)}
@@ -96,13 +121,14 @@ class PanelRender:
         self.png = ScreenPNG()
         self.edits = None
         self.image = None
+        self.line_data = None
+        self.marker_blocks = {}
 
     @classmethod
     def create(cls, fig, edits, native_values):
         if (
-            (len(fig.axes) < 6 and not getattr(fig, "_pfe_split_view", False))
+            not cls.candidate(fig)
             or type(fig) is not Figure
-            or fig.get_layout_engine() is not None
             or fig.legends
             or fig.subfigs
             or fig.images
@@ -130,8 +156,7 @@ class PanelRender:
                 k.startswith("new:")
                 and p.get("kind") not in ("inset", "legend")
                 and not (
-                    getattr(fig, "_pfe_split_view", False)
-                    and p.get("kind") == "note"
+                    p.get("kind") == "note"
                     and "panel" not in p
                 )
                 for k, p in edits.items()
@@ -153,6 +178,24 @@ class PanelRender:
             old = before.get(key, {})
             if old == props:
                 continue
+            # RGB setters retain the source alpha. An earlier 'none' or
+            # explicit RGBA can change it. Replay from the source in that
+            # case, and when a scatter marker may have changed its border.
+            if any(k in old and old[k] != props.get(k)
+                   and not re.fullmatch(r"#[0-9a-fA-F]{6}", str(old[k]))
+                   for k in ("color", "markerfacecolor", "markeredgecolor",
+                             "facecolor", "edgecolor")):
+                return None
+            if "marker" in old and old["marker"] != props.get("marker"):
+                return None
+            if self.automatic:
+                line = self.mapping.get(key)
+                if (type(line) is not Line2D or not line.get_clip_on()
+                        or line.get_clip_box() is None or line.get_path_effects()
+                        or not np.array_equal(line.get_clip_box().extents, line.axes.bbox.extents)
+                        or not props.keys() <= {"color", "alpha", "markerfacecolor",
+                                                "markeredgecolor", "linewidth", "linestyle", "markersize"}):
+                    return None
             if key.startswith("new:") and isinstance(self.mapping.get(key), Legend):
                 if not old.keys() <= props.keys() or any(
                     old.get(field) != value
@@ -202,6 +245,22 @@ class PanelRender:
                 ):
                     return None
                 allowed = {"x", "y", "w", "h"}
+                limits = {"xmin", "xmax", "ymin", "ymax"}
+                if props.keys() & limits:
+                    # Shared axes, annotations and custom callbacks can move
+                    # work into other panels. Replay those as a complete unit.
+                    if (
+                        item.child_axes or item.containers
+                        or any(type(child) is not Line2D for child in item._children)
+                        or any(k.startswith("new:") for k in after)
+                        or any(
+                            item.callbacks.callbacks.get(axis + "lim_changed")
+                            or len(getattr(item, f"get_shared_{axis}_axes")().get_siblings(item)) != 1
+                            for axis in ("x", "y")
+                        )
+                    ):
+                        return None
+                    allowed |= limits
             elif type(item) is Axes3D:
                 allowed = {"azimuth", "elevation", "roll", "projection"}
                 if item in self.spatial_boxes and key not in self.initial_positions:
@@ -308,6 +367,11 @@ class PanelRender:
                 series.append((item, props))
             if type(item) is not Line2D:
                 self.line_only = False
+            elif item.axes in self.marker_blocks:
+                self.marker_blocks[item.axes].invalidate(item)
+        if not self.line_only:
+            for ax in dirty:
+                self.marker_blocks.pop(ax, None)
         if series:
             rt._sync_legends(self.legends, series)
         # Insets own private copies of the source artists. Replace only those
@@ -342,7 +406,8 @@ class PanelRender:
             if np.array_equal(target, before):
                 target[:] = after
                 return
-        (draw or item.draw)(renderer)
+        with marker_batches(item):
+            (draw or item.draw)(renderer)
 
     def masked(self, ids):
         """Leave the hidden object and its owning panel to Matplotlib."""
@@ -371,7 +436,10 @@ class PanelRender:
                             self.cost -= self.layers.pop(axis)[1].nbytes * 2
         saved = {}
         self.repainted = False
+        layout = self.fig.get_layout_engine()
         try:
+            if self.automatic and dirty and not temporary:
+                self.fig._layout_engine = None
             if not temporary and dirty and self.line_only:
                 for ax in dirty:
                     legend = ax.get_legend()
@@ -401,6 +469,7 @@ class PanelRender:
                 item.draw = paint
             yield
         finally:
+            self.fig._layout_engine = layout
             for item, original in saved.items():
                 if original is None:
                     del item.draw
@@ -421,7 +490,47 @@ class PanelRender:
         legend.legendPatch.draw(renderer)
         paint(legend._legend_box)
 
+    @staticmethod
+    def _footprint(item, draw, renderer, pixels):
+        # A dense panel's data can cost much more to draw than the actual
+        # frame. For plain clipped lines the entire clip rectangle is a safe
+        # upper bound. Still measure all ticks, spines and titles on transparent
+        # pixels. The real draw below always uses the original artists.
+        if (
+            type(item) is Axes
+            and len(item._children) >= 32
+            and item.get_legend() is None
+            and not item.child_axes
+            and "get_children" not in vars(item)
+            and all(
+                type(line) is Line2D
+                and "draw" not in vars(line)
+                and line.get_clip_on()
+                and line.get_clip_box() is not None
+                and np.array_equal(line.get_clip_box().extents, item.bbox.extents)
+                and not line.get_agg_filter()
+                and not line.get_path_effects()
+                for line in item._children
+            )
+        ):
+            children = item.get_children()
+            frame = [child for child in children if type(child) is not Line2D]
+            item.get_children = lambda: frame.copy()
+            try:
+                draw(renderer)
+            finally:
+                del item.get_children
+            region = clip_region(item.bbox, pixels)
+            if region is not None:
+                pixels[region][:, :, 3] = 255
+        else:
+            draw(renderer)
+
     def _paint(self, item, draw, renderer, dirty):
+        # A single ordinary axis has no neighbouring panel to reuse.
+        if type(item) is Axes and len(self.fig.axes) == 1 and len(item.lines) < 64:
+            self.repainted = True
+            return draw(renderer)
         pixels = np.asarray(renderer.buffer_rgba())
         old = self.layers.get(item)
         if old and not dirty:
@@ -445,9 +554,11 @@ class PanelRender:
             if old:
                 self.cost -= old[1].nbytes * 2
                 del self.layers[item]
-            return draw(renderer)
+            with marker_batches(item, self.marker_blocks):
+                return draw(renderer)
         if self.cost > 48 * 1024**2:
-            return draw(renderer)
+            with marker_batches(item, self.marker_blocks):
+                return draw(renderer)
         if old:
             self.cost -= old[1].nbytes * 2
             region, mask = old[0], old[3]
@@ -477,7 +588,7 @@ class PanelRender:
             # moves beneath it. Measure the footprint on transparent pixels.
             background = pixels.copy()
             renderer.clear()
-            draw(renderer)
+            self._footprint(item, draw, renderer, pixels)
             image = Image.frombuffer(
                 "RGBA", (pixels.shape[1], pixels.shape[0]), pixels, "raw", "RGBA", 0, 1
             )
@@ -486,6 +597,7 @@ class PanelRender:
             mask = pixels[region][:, :, 3:] != 0
             pixels[:] = background
         before = pixels[region].copy()
-        draw(renderer)
+        with marker_batches(item, self.marker_blocks):
+            draw(renderer)
         self.layers[item] = region, before, pixels[region].copy(), mask
         self.cost += before.nbytes * 2

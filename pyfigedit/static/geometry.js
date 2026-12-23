@@ -6,16 +6,16 @@ export function rect(box) {
   return [w < 0 ? x + w : x, h < 0 ? y + h : y, Math.abs(w), Math.abs(h)];
 }
 export function union(boxes) {
-  const values = boxes.filter(Boolean).map(rect);
-  if (!values.length) return null;
-  const x = Math.min(...values.map((b) => b[0]));
-  const y = Math.min(...values.map((b) => b[1]));
-  return [
-    x,
-    y,
-    Math.max(...values.map((b) => b[0] + b[2])) - x,
-    Math.max(...values.map((b) => b[1] + b[3])) - y,
-  ];
+  let x = Infinity, y = Infinity, right = -Infinity, bottom = -Infinity;
+  for (const box of boxes) {
+    if (!box) continue;
+    const [a, b, w, h] = rect(box);
+    x = Math.min(x, a);
+    y = Math.min(y, b);
+    right = Math.max(right, a + w);
+    bottom = Math.max(bottom, b + h);
+  }
+  return x === Infinity ? null : [x, y, right - x, bottom - y];
 }
 export function contains(box, point, padding = [0, 0]) {
   const [x, y, w, h] = rect(box);
@@ -183,7 +183,7 @@ export function owningPanel(id, nodes) {
   return null;
 }
 
-export function resolveDataPanel(point, selection, groups, nodes) {
+export function resolveDataPanel(point, selection, groups, nodes, candidates = nodes.values()) {
   const drawable = (node) => {
     if (!node?.box || node.box[2] <= EPSILON || node.box[3] <= EPSILON || !contains(node.box, point))
       return false;
@@ -202,22 +202,18 @@ export function resolveDataPanel(point, selection, groups, nodes) {
   }
   // Explicit panel choice handles twinx. Otherwise later, higher-zorder native
   // axes win; a parent axes stays the default over an incidental inset.
-  const panels = [...nodes.values()]
-    .map((node, index) => ({ node, index }))
-    .filter(({ node }) => node.kind === 'axes' && drawable(node));
-  panels.sort(
-    (a, b) =>
-      (Number(b.node.props?.zorder ?? b.node.zorder) || 0) -
-        (Number(a.node.props?.zorder ?? a.node.zorder) || 0) || b.index - a.index
-  );
-  if (panels.length) return panels[0].node;
-  return (
-    [...nodes.values()]
-      .reverse()
-      .find(
-        (node) => node.kind === 'inset' && owningPanel(node.id, nodes)?.id === node.id && drawable(node)
-      ) || null
-  );
+  let best = null, bestZ = -Infinity, inset = null;
+  for (const node of candidates) {
+    if (node.kind === 'axes' && drawable(node)) {
+      const z = Number(node.props?.zorder ?? node.zorder) || 0;
+      if (z >= bestZ) {
+        best = node;
+        bestZ = z;
+      }
+    } else if (node.kind === 'inset' && owningPanel(node.id, nodes)?.id === node.id && drawable(node))
+      inset = node;
+  }
+  return best || inset;
 }
 
 export function dataGestureEnd(tool, start, point, panelBox, screenScale, constrain = false) {

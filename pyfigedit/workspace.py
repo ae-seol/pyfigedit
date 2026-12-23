@@ -238,6 +238,8 @@ def _checkpoints(rows):
         preview = _history_preview(row.get("thumbnail"))
         if not preview:
             raise ValueError("Missing or invalid checkpoint preview.")
+        if "anchors" in row:
+            step["anchors"] = project({"anchors": row["anchors"]})["anchors"]
         result.append({**step, "thumbnail": preview})
     return result
 
@@ -615,7 +617,11 @@ class Workspace:
         with self._lock:
             valid = project(obj)
             valid["files"] = self.entries() + list(self._missing.values())
-            meta = json.dumps(valid, indent=2, ensure_ascii=False, allow_nan=False).encode("utf-8")
+            # Dense undo steps can spend several MiB on indentation alone.
+            # Use the same JSON schema without dropping any history or pins.
+            compact = bool(valid.get("history") or valid.get("checkpoints"))
+            fmt = {"separators": (",", ":")} if compact else {"indent": 2}
+            meta = json.dumps(valid, ensure_ascii=False, allow_nan=False, **fmt).encode("utf-8")
             if len(meta) > MAX_TEXT:
                 raise ValueError("Project exceeds 12 MiB. Store arrays in separate files.")
             if not include_files:
@@ -624,7 +630,7 @@ class Workspace:
             image = _project_preview(preview, resize=True)
             if image and len(meta) + len(image) + 64 <= MAX_TEXT:
                 meta = json.dumps(
-                    {**valid, "preview": image}, indent=2, ensure_ascii=False, allow_nan=False
+                    {**valid, "preview": image}, ensure_ascii=False, allow_nan=False, **fmt
                 ).encode("utf8")
             with io.BytesIO() as b:
                 with zipfile.ZipFile(

@@ -1,10 +1,24 @@
 """Preserve data-axis calibrations in trusted, process-local snapshots only."""
 
+import gc
 from contextlib import contextmanager
 from copy import deepcopy
 from copyreg import dispatch_table
 from io import BytesIO
 from pickle import HIGHEST_PROTOCOL, Pickler
+
+
+@contextmanager
+def defer_collection(enabled):
+    """Avoid scanning a growing worker graph during bulk allocation."""
+    resume = enabled and gc.isenabled()
+    if resume:
+        gc.disable()
+    try:
+        yield
+    finally:
+        if resume:
+            gc.enable()
 
 
 @contextmanager

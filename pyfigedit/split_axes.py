@@ -116,7 +116,25 @@ def split(engine, doc, plan):
     from .artist_runtime import _axes
     from .transport import capture
 
-    fig = engine._restore()
+    # The first, unedited fixed 2D frame already has the native positions,
+    # ticks and transforms at the requested DPI. Keep it read-only. Title
+    # detachment, routed layers, colorbar detachment and edited layouts still
+    # require the independent, disposable copy below.
+    screen = engine._screen
+    reuse = (
+        screen is not None
+        and screen.fig is engine._retained
+        and screen.fig.get_layout_engine() is None
+        and screen.edits == engine._cache[0] == doc["edits"] == {}
+        and not plan.get("detached")
+        and not plan.get("excludedLayers")
+        and not any(g.get("layers") for g in plan["groups"])
+        and all(
+            ax.name == "rectilinear" and not ax.child_axes and not hasattr(ax, "_colorbar")
+            for ax in screen.fig.axes
+        )
+    )
+    fig = screen.fig if reuse else engine._restore()
     if getattr(fig, "_pyfigedit_panels", None):
         raise ValueError("Open a source figure to split its axes.")
     # Measure native layout after applying the user's page and panel positions.
@@ -125,15 +143,16 @@ def split(engine, doc, plan):
         for key, props in doc["edits"].items()
         if not key.startswith("new:")
     }
-    records = artists._index_records(fig)
+    records = list(screen.records.values()) if reuse else artists._index_records(fig)
     editable = {key for key, kind, *_ in records if kind in ("figure", "axes", "colorbar")}
     moves = {key: p for key, p in positions.items() if key in editable and p}
     if moves:
         issues = artists.apply_edits(fig, moves)
         if issues:
             raise ValueError(issues[0])
-    engine._set_resolution(fig, engine._cache[1])
-    fig.draw_without_rendering()
+    if not reuse:
+        engine._set_resolution(fig, engine._cache[1])
+        fig.draw_without_rendering()
     axes = {key: ax for key, kind, ax, parent, _ in records if kind == "axes" and parent == "fig"}
     kinds = ("line", "scatter", "bar", "image", "patch", "legend", "text", "annotation")
     layers = {
@@ -159,7 +178,7 @@ def split(engine, doc, plan):
     if (not ids and not routing) or set(ids) - axes.keys():
         raise ValueError("Select top-level axes in the current source.")
     current = engine._frame
-    current_records = artists._index_records(current)
+    current_records = records if reuse else artists._index_records(current)
     objects = {k: obj for k, _, obj, _, _ in current_records}
     floating = {
         key: obj
@@ -195,9 +214,6 @@ def split(engine, doc, plan):
         page["fig"] = {k: nodes["fig"]["props"][k] for k in ("width", "height")}
         if plan.get("linked"):
             page["fig"]["facecolor"] = nodes["fig"]["props"]["facecolor"]
-            # Non-contiguous groups can overlap in their bounding boxes.
-            # Only the actual axes and labels should cover another group.
-            fig.patch.set_facecolor("none")
     info = []
     output = io.BytesIO()
     with ZipFile(output, "w", ZIP_STORED) as z:
@@ -295,6 +311,9 @@ def split(engine, doc, plan):
                     fig,
                     preserve_ids=True,
                     transient=True,
+                    # Linked groups can overlap. Emit a transparent background
+                    # in the child code without touching the live figure patch.
+                    transparent=bool(plan.get("linked")),
                     panel_view=(selected, crop, scales, hidden_objects, {axes[k] for k in context},
                                 [line for _, line, _ in symbols[i]],
                                 [legend for _, legend, _ in legends[i]]),

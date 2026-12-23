@@ -336,9 +336,12 @@ const viewportEvents = {
     else if (innerWidth > 720 && $('studio').classList.contains('hide-right')) panel('right', true);
   },
   onOpenPanel: safe(switchTab),
-  onLayers: (ids) => api('layers', { session, ids }),
-  onDetail: (box, width) => {
-    if (session && !running && !writing && !commitJob)
+  onLayers: (ids) => {
+    if (session && !running && !writing && !pump && !commitJob)
+      return api('layers', { session, ids });
+  },
+  onDetail: (box, width, source) => {
+    if (source === scene && session && !running && !writing && !pump && !commitJob && !previewJob)
       return api('detail', { session, box, width }, { blob: true });
   },
   onSelect: select,
@@ -1085,6 +1088,18 @@ function patch(values, label = 'Change properties') {
 function historyItem(item, images) {
   return { label: item.label, ...meta(item.doc), edits: item.doc.edits, thumbnail: images.get(item.doc) };
 }
+function historyTargets(state) {
+  const refs = new Set([...Object.keys(state.edits), ...state.locked, ...Object.keys(state.names)]);
+  for (const props of Object.values(state.edits)) {
+    if (props.panel) refs.add(props.panel);
+    if (props.legendSource) refs.add(props.legendSource);
+  }
+  for (const group of state.groups) for (const id of group.children) refs.add(id);
+  return [...refs].filter(id => !/^(new|group):/.test(id));
+}
+function checkpointAnchors(state, catalog = {}) {
+  return Object.fromEntries(historyTargets(state).filter(id => catalog[id]).map(id => [id, catalog[id]]));
+}
 // Manual checkpoints belong to the tab, independently of undo, redo and the
 // eight-entry preview cache. Capture the committed image, never a hover preview.
 function pinCheckpoint() {
@@ -1098,7 +1113,7 @@ async function addCheckpoint() {
   const tab = activeTab, token = session;
   await settle();
   if (tab !== activeTab || token !== session || !hasScene() || closed) return;
-  const state = structuredClone({ ...meta(doc), edits: doc.edits });
+  const state = structuredClone({ ...meta(doc), edits: doc.edits, anchors: checkpointAnchors(doc, doc.anchors) });
   const thumbnail = await historyPreview(scene.image);
   if (!thumbnail) throw Error('Could not capture a preview. Try pinning again.');
   if (tab !== activeTab || token !== session || closed) return;
@@ -1115,7 +1130,21 @@ async function restoreCheckpoint(row) {
   if (!hasScene() || running || writing || switching) return;
   await settle();
   if (!checkpoints.includes(row)) return;
-  change({ ...doc, ...structuredClone(meta(row)), edits: structuredClone(row.edits) }, 'Restore · ' + row.label, []);
+  const original = session, rev = revision, tab = activeTab;
+  const layout = {
+    schema: 'pyfigedit-layout/1', ...meta(row), edits: row.edits, anchors: row.anchors || {},
+  };
+  const { settings, stale } = await api('layout/open', { session, layout });
+  if (tab !== activeTab || session !== original || rev !== revision || running || writing ||
+      switching || !checkpoints.includes(row)) return;
+  if (stale.length) {
+    dock.log('Checkpoint targets changed', stale.join('\n'), 'warn');
+    toast('The figure changed. Checkpoint kept. No edits applied.', '', {
+      label: 'Show log', action: () => dock.show('log'),
+    });
+    return;
+  }
+  change({ ...doc, ...settings, name: row.name }, 'Restore · ' + row.label, []);
 }
 async function removeCheckpoint(row) {
   if (running || writing || switching || !checkpoints.includes(row)) return;
@@ -1827,6 +1856,12 @@ function adopt(result, { fresh = false, wasDirty = false } = {}) {
     !fresh && doc.source === result.project.source && dock.keep() && !result.stale?.length
       ? { undo, redo }
       : null;
+  if (previous) {
+    const compatible = step => historyTargets(step.doc).every(id =>
+      !doc.anchors?.[id] || same(doc.anchors[id], result.project.anchors?.[id]));
+    previous.undo = undo.filter(compatible);
+    previous.redo = redo.filter(compatible);
+  }
   const oldSelection = selection;
   session = result.session || '';
   doc = result.project;
@@ -1839,7 +1874,8 @@ function adopt(result, { fresh = false, wasDirty = false } = {}) {
   selection = fresh ? [] : oldSelection.filter((id) => valid.has(id) && !(result.stale || []).includes(id));
   drill = null;
   const history = doc.history;
-  if (fresh) checkpoints = savedCheckpoints = doc.checkpoints || [];
+  if (fresh) checkpoints = savedCheckpoints = (doc.checkpoints || []).map(row =>
+    row.anchors ? row : { ...row, anchors: checkpointAnchors(row, doc.anchors) });
   if (history || doc.checkpoints) {
     const { history: saved, checkpoints: pinned, ...clean } = doc;
     doc = clean;
@@ -2209,6 +2245,7 @@ async function closeSplit(merge) {
       if (!same(doc.edits,merged.edits) || !same(meta(doc),meta(merged))) return;
     }
     const data=await api('tabs/split-action',{page:split.id,action:'fold'});
+    forgetHistorySources(closedIds);
     for (const key of closedIds) views.forget(key);
     tabRows=data.tabs;
     pendingPlacement=null;
@@ -2315,6 +2352,18 @@ function checkpointUsesSource(closing) {
   }
   return false;
 }
+function forgetHistorySources(ids) {
+  const closedIds = new Set(ids);
+  const valid = step => !Object.values(step.doc.edits).some(
+    e => e.kind === 'panel' && closedIds.has(e.sourceTab));
+  for (const [key, item] of parked) {
+    if (closedIds.has(key)) continue; // Folded tabs retain their own Redo split history.
+    item.undo = item.undo.filter(valid);
+    item.redo = item.redo.filter(valid);
+  }
+  undo = undo.filter(valid);
+  redo = redo.filter(valid);
+}
 async function closeTab(key) {
   if (running || switching || writing || booting) return;
   await settle();
@@ -2336,14 +2385,7 @@ async function closeTab(key) {
   parked.delete(key);
   tabRows = data.tabs;
   // History from which a source was explicitly closed cannot resurrect it.
-  const valid = (step) =>
-    !Object.values(step.doc.edits).some((e) => e.kind === 'panel' && e.sourceTab === key);
-  for (const item of parked.values()) {
-    item.undo = item.undo.filter(valid);
-    item.redo = item.redo.filter(valid);
-  }
-  undo = undo.filter(valid);
-  redo = redo.filter(valid);
+  forgetHistorySources([key]);
   if (pendingPlacement?.sources.includes(key) || pendingPlacement?.page === key) pendingPlacement = null;
   sync();
   if (last) rememberStarter();

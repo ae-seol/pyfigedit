@@ -13,7 +13,9 @@ import json
 import linecache
 import os
 import pickle
+import queue
 import sys
+import threading
 import time
 import traceback
 import warnings
@@ -144,6 +146,8 @@ class Runner:
         # that depend on its selection metadata and the regular edit engine.
         transfer = kw.get("transfer")
         from .native3d import projection_notice
+        from .markers import compact_worker_lines, figure_markers
+        from .snapshot import defer_collection
 
         notice = projection_notice(result.fig, doc["source"]) if transfer != "replay" else ""
         self.projection_notice = notice
@@ -164,10 +168,15 @@ class Runner:
                 self._pair = capture(fig, measure_only=True, transient=True)
             else:
                 FigureEngine._set_resolution(fig, width)
-                fig.canvas.draw()
+                with figure_markers(fig):
+                    fig.canvas.draw()
             return {"scene": {"integrity": verify_coordinates(fig, baseline),
                               "nativeViews": native_views(fig), "projectionNotice": notice}}
-        self.engine = FigureEngine(result.fig)
+        bulk = any(len(ax.lines) >= 1000 for ax in result.fig.axes)
+        with defer_collection(bulk):
+            if bulk:
+                compact_worker_lines(result.fig)
+            self.engine = FigureEngine(result.fig, take_ownership=True)
         self.split_view = bool(getattr(result.fig, "_pfe_split_view", False))
         if kw.get("panels"):
             self.engine.set_panels(kw["panels"])
@@ -180,7 +189,8 @@ class Runner:
         stale.extend(stale_placements(edits, stale, anchors))
         for key in stale:
             edits.pop(key, None)
-        rendered = self.engine.render(edits, width=width)
+        with defer_collection(bulk):
+            rendered = self.engine.render(edits, width=width)
         if self.split_view or len(rendered["scene"]["nodes"]) >= 100:
             self.frame += 1
             rendered["scene"] = {**rendered["scene"], "frame": self.frame}
@@ -247,7 +257,16 @@ class Runner:
             scene = result["scene"] = {**result["scene"], "frame": self.frame}
             if old and base == self.frame - 1 and len(old[2]["nodes"]) == len(scene["nodes"]):
                 previous = old[2]
-                updates = [b for a, b in zip(previous["nodes"], scene["nodes"]) if a is not b]
+                # A full replay can reconstruct the same large paths. Only
+                # send a delta if the base still has the same IDs in order.
+                pairs = zip(previous["nodes"], scene["nodes"])
+                if all(a["id"] == b["id"] for a, b in pairs):
+                    updates = [
+                        b for a, b in zip(previous["nodes"], scene["nodes"])
+                        if a is not b and a != b
+                    ]
+                else:
+                    return result
                 if len(updates) < len(scene["nodes"]):
                     del scene["nodes"], scene["bindings"]
                     result["updates"] = [_pack_geometry(node) for node in updates]
@@ -388,6 +407,27 @@ def missing_input(exc, folder=None):
         return ""
 
 
+def _commands(wire):
+    """Read cancellation while Agg is drawing. Only the main thread touches figures."""
+    inbox = queue.SimpleQueue()
+
+    def receive():
+        stop = None
+        try:
+            for line in wire:
+                if line == b"cancel-detail\n":
+                    if stop is not None:
+                        stop.set()
+                    continue
+                stop = threading.Event()
+                inbox.put((line, stop))
+        finally:
+            inbox.put(None)
+
+    threading.Thread(target=receive, name="pyfigedit-input", daemon=True).start()
+    return iter(inbox.get, None)
+
+
 def main():
     wire_in = os.fdopen(os.dup(sys.stdin.fileno()), "rb")
     wire_out = os.fdopen(os.dup(sys.stdout.fileno()), "wb")
@@ -395,12 +435,14 @@ def main():
         os.dup2(empty.fileno(), sys.stdin.fileno())
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
     runner = Runner()
-    for line in wire_in:
+    for line, stop in _commands(wire_in):
         console = Tail()
         binary = b""
         collect = False
         try:
             cmd = json.loads(line)
+            if cmd["action"] == "detail":
+                cmd["params"]["stop"] = stop.is_set
             with (
                 contextlib.redirect_stdout(console),
                 contextlib.redirect_stderr(console),

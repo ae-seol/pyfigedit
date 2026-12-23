@@ -120,6 +120,7 @@ export function createViewport(host, callbacks = {}) {
   let nodes = new Map(),
     groups = new Map(),
     groupParents = new Map();
+  let indexedNodes, hitRows = [], dataPanels = [], children = new Map();
   let width = Math.max(1, host.clientWidth),
     height = Math.max(1, host.clientHeight);
   let view = { zoom: 1, x: 0, y: 0, fit: true };
@@ -141,55 +142,95 @@ export function createViewport(host, callbacks = {}) {
     mask = null;
   const cleanup = [];
   let detailTimer, detailJob, detailImage, detailRevision = 0;
+  // Keep just the two most recent decoded crops of this exact scene.
+  // A large monitor can exhaust the pixel budget with one crop.
+  const details = [];
+  function showDetail(img) {
+    if (img === detailImage) return;
+    detailImage?.remove();
+    detailImage = img;
+    if (img) paper.append(img);
+  }
   function clearDetail() {
     if (!callbacks.onDetail) return;
     detailRevision++;
     owner.clearTimeout(detailTimer);
-    if (detailImage) {
-      owner.URL.revokeObjectURL(detailImage.src);
-      detailImage.remove();
-      detailImage = null;
-    }
+    showDetail(null);
+    for (const tile of details) owner.URL.revokeObjectURL(tile.img.src);
+    details.length = 0;
   }
-  function queueDetail() {
+  function reuseDetail(visible, target) {
+    const [x, y, w, h] = visible;
+    const i = details.findIndex(({ box: [a, b, u, v], resolution }) =>
+      a <= x + 1e-9 && b <= y + 1e-9 && a + u >= x + w - 1e-9 &&
+      b + v >= y + h - 1e-9 && resolution >= target - 1
+    );
+    if (i < 0) return false;
+    if (i) details.unshift(details.splice(i, 1)[0]);
+    showDetail(details[0].img);
+    return true;
+  }
+  function queueDetail(retries = 1) {
     if (!callbacks.onDetail) return;
-    clearDetail();
-    if (!state.scene?.image || state.scene.preview || gesture || destroyed) return;
+    const version = ++detailRevision;
+    owner.clearTimeout(detailTimer);
+    if (!state.scene?.image || state.scene.preview || gesture || awaitingScene || destroyed) return;
     const ratio = Math.min(3, owner.devicePixelRatio || 1);
-    if (view.zoom * ratio <= 1.04) return;
+    if (view.zoom * ratio <= 1.04) return showDetail(null);
     const [sw, sh] = scale();
-    const left = Math.max(0, -view.x - 40), top = Math.max(0, -view.y - 40);
-    const w = Math.min(sw, width - view.x + 40) - left;
-    const h = Math.min(sh, height - view.y + 40) - top;
-    if (w < 2 || h < 2) return;
-    const box = [left / sw, top / sh, w / sw, h / sh];
-    const version = detailRevision;
+    const crop = pad => {
+      const left = Math.max(0, -view.x - pad), top = Math.max(0, -view.y - pad);
+      return [left / sw, top / sh, (Math.min(sw, width - view.x + pad) - left) / sw,
+        (Math.min(sh, height - view.y + pad) - top) / sh];
+    };
+    const visible = crop(0), target = sw * ratio;
+    if (visible[2] * sw < 2 || visible[3] * sh < 2) return showDetail(null);
+    if (reuseDetail(visible, target)) return;
+    // The previous crop moves with the paper until its replacement has
+    // decoded. Overscan also covers small pans without another Agg render.
+    const box = crop(80);
     detailTimer = owner.setTimeout(async () => {
-      if (detailJob) await detailJob.catch(() => {});
-      if (version !== detailRevision || gesture || destroyed) return;
-      let url;
-      try {
-        detailJob = Promise.resolve(callbacks.onDetail(box, Math.ceil(sw * ratio * 1.15)));
-        const blob = await detailJob;
-        if (!blob || version !== detailRevision) return;
-        const img = document.createElement('img');
-        img.className = 'pfe-vp-detail';
-        img.alt = '';
-        img.draggable = false;
-        img.src = url = owner.URL.createObjectURL(blob);
-        await img.decode();
-        if (version !== detailRevision || gesture || destroyed) return;
-        for (const [i, prop] of ['left', 'top', 'width', 'height'].entries())
-          img.style[prop] = box[i] * 100 + '%';
-        detailImage = img;
-        paper.append(img);
-        url = null;
-      } catch {
-        // The base frame remains usable after a canceled or unsupported detail draw.
-      } finally {
-        if (url) owner.URL.revokeObjectURL(url);
+      if (detailJob) await detailJob;
+      if (version !== detailRevision || gesture || destroyed || reuseDetail(visible, target)) return;
+      detailJob = loadDetail(box, Math.ceil(target * 1.2), state.scene, version, retries);
+      await detailJob;
+      detailJob = null;
+    }, 180);
+  }
+  async function loadDetail(box, resolution, scene, version, retries) {
+    let url;
+    try {
+      const blob = await callbacks.onDetail(box, resolution, scene);
+      if (state.scene !== scene || destroyed) return;
+      if (!blob || blob.size === 0) {
+        if (retries && version === detailRevision && !gesture) queueDetail(retries - 1);
+        return;
       }
-    }, 240);
+      const img = document.createElement('img');
+      img.className = 'pfe-vp-detail';
+      img.alt = '';
+      img.draggable = false;
+      img.src = url = owner.URL.createObjectURL(blob);
+      await img.decode();
+      if (state.scene !== scene || destroyed || (version !== detailRevision && detailImage)) return;
+      for (const [i, prop] of ['left', 'top', 'width', 'height'].entries())
+        img.style[prop] = box[i] * 100 + '%';
+      const pixels = img.naturalWidth * img.naturalHeight;
+      // The server caps high-DPI crops. An identical request cannot
+      // improve a capped tile, even if its physical pixel ratio is lower.
+      details.unshift({ img, box, pixels, resolution });
+      if (version === detailRevision && !gesture) showDetail(img);
+      while (details.length > 2 || (details.length > 1 && details[0].pixels + details[1].pixels > 12000000)) {
+        const old = details.pop();
+        if (old.img === detailImage) showDetail(null);
+        owner.URL.revokeObjectURL(old.img.src);
+      }
+      url = null;
+    } catch {
+      // The base frame remains usable after a canceled or unsupported detail draw.
+    } finally {
+      if (url) owner.URL.revokeObjectURL(url);
+    }
   }
   const listen = (target, name, handler, options) => {
     target.addEventListener(name, handler, options);
@@ -271,10 +312,42 @@ export function createViewport(host, callbacks = {}) {
     requestDraw();
   }
   function updateMaps() {
-    nodes = new Map((state.scene?.nodes || []).map((node) => [node.id, node]));
+    // Preview images and selection changes normally share the same geometry.
+    // Keep scale-independent bounds so panning needs no new spatial index.
+    if (indexedNodes !== state.scene?.nodes) {
+      indexedNodes = state.scene?.nodes;
+      nodes = new Map();
+      children = new Map();
+      hitRows = [];
+      dataPanels = [];
+      for (const node of indexedNodes || []) {
+        nodes.set(node.id, node);
+        if (node.parent) {
+          if (!children.has(node.parent)) children.set(node.parent, []);
+          children.get(node.parent).push(node.id);
+        }
+        if (node.kind === 'axes' || node.kind === 'inset') dataPanels.push(node);
+        if (!node.box || node.kind === 'figure') continue;
+        const [x, y, w, h] = rect(node.box);
+        const marker = node.kind === 'scatter'
+          ? Math.sqrt(Math.max(0, Number(node.props?.size) || 0))
+          : node.props?.marker && node.props.marker !== 'none' ? Number(node.props.markersize) || 0 : 0;
+        hitRows.push({ node, x, y, right: x + w, bottom: y + h, marker,
+          stroke: Math.max(marker, Number(node.props?.linewidth) || 0) });
+      }
+    }
     groups = normalizeGroups(state.groups);
     groupParents = new Map();
     for (const group of groups.values()) for (const id of group.children) groupParents.set(id, group.id);
+  }
+  const dataPanelAt = point => resolveDataPanel(point, state.selection, groups, nodes, dataPanels);
+  function descendants(id, result = new Set()) {
+    for (const child of children.get(id) || []) {
+      if (result.has(child)) continue;
+      result.add(child);
+      descendants(child, result);
+    }
+    return result;
   }
   function promote(id) {
     let result = id,
@@ -385,9 +458,17 @@ export function createViewport(host, callbacks = {}) {
   }
   function hitAt(point) {
     if (!state.scene) return null;
-    const s = scale(),
-      candidates = [];
-    for (const node of nodes.values()) {
+    const s = scale(), fig = nodes.get('fig')?.props;
+    const halfPoint = (Number(fig?.width) > 0
+      ? (s[0] * 25.4) / (Number(fig.width) * 72)
+      : ((Number(fig?.dpi) || 100) / 72) * view.zoom) / 2;
+    let best = null;
+    for (const row of hitRows) {
+      const tolerance = Math.max(5, row.stroke * halfPoint + 3);
+      const px = tolerance / s[0], py = tolerance / s[1];
+      if (point[0] < row.x - px || point[0] > row.right + px ||
+          point[1] < row.y - py || point[1] > row.bottom + py) continue;
+      const node = row.node;
       if (!selectable(node)) continue;
       if (
         node.kind === 'ticks' &&
@@ -395,25 +476,8 @@ export function createViewport(host, callbacks = {}) {
         !node.labelBoxes.some((b) => contains(b, point, [2 / s[0], 2 / s[1]]))
       )
         continue;
-      const id = promote(node.id);
-      if (!id) continue;
-      const pageWidth = Number(nodes.get('fig')?.props?.width);
-      const pointScale =
-        pageWidth > 0
-          ? (s[0] * 25.4) / (pageWidth * 72)
-          : ((Number(nodes.get('fig')?.props?.dpi) || 100) / 72) * view.zoom;
-      const markerRadius =
-        node.kind === 'scatter'
-          ? (Math.sqrt(Math.max(0, Number(node.props?.size) || 0)) * pointScale) / 2
-          : node.props?.marker && node.props.marker !== 'none'
-            ? ((Number(node.props.markersize) || 0) * pointScale) / 2
-            : 0;
-      let distance = hitDistance(
-        node,
-        point,
-        s,
-        Math.max(5, ((Number(node.props?.linewidth) || 0) * pointScale) / 2 + 3, markerRadius + 3)
-      );
+      const markerRadius = row.marker * halfPoint;
+      let distance = hitDistance(node, point, s, tolerance);
       if (
         !Number.isFinite(distance) &&
         TEXT_KINDS.has(node.kind) &&
@@ -421,6 +485,8 @@ export function createViewport(host, callbacks = {}) {
       )
         distance = 3;
       if (!Number.isFinite(distance)) continue;
+      const id = promote(node.id);
+      if (!id) continue;
       const b = rect(node.box),
         area = b[2] * b[3];
       // A hand-drawn key can be a marker placed directly on a separate stroke.
@@ -437,10 +503,12 @@ export function createViewport(host, callbacks = {}) {
               : node.kind === 'axes' || node.kind === 'colorbar' || node.kind === 'inset'
                 ? 1
                 : 2;
-      candidates.push({ id, node, distance, area, priority });
+      if (!best || priority > best.priority ||
+          (priority === best.priority && (distance < best.distance ||
+            (distance === best.distance && area < best.area))))
+        best = { id, distance, area, priority };
     }
-    candidates.sort((a, b) => b.priority - a.priority || a.distance - b.distance || a.area - b.area);
-    return candidates[0]?.id || null;
+    return best?.id || null;
   }
   function eligibleIds() {
     return [
@@ -938,6 +1006,7 @@ export function createViewport(host, callbacks = {}) {
       ]);
       if (gesture !== activeGesture || destroyed) return;
       clearGhosts();
+      showDetail(null);
       mask = background;
       mask.className = 'pfe-vp-mask';
       paper.append(mask);
@@ -957,18 +1026,8 @@ export function createViewport(host, callbacks = {}) {
   function visualBox(node) {
     const boxes = [node.box];
     if (isPanel(node)) {
-      for (const child of nodes.values()) {
-        let parent = child.parent,
-          seen = new Set();
-        while (parent && !seen.has(parent)) {
-          seen.add(parent);
-          if (parent === node.id) {
-            if (child.props?.visible !== false) boxes.push(getBox(child.id));
-            break;
-          }
-          parent = nodes.get(parent)?.parent;
-        }
-      }
+      for (const id of descendants(node.id))
+        if (nodes.get(id)?.props?.visible !== false) boxes.push(getBox(id));
     }
     return union(boxes);
   }
@@ -976,7 +1035,9 @@ export function createViewport(host, callbacks = {}) {
     clearGhosts();
     if (!imageReady) return;
     const activeGesture = gesture;
-    if (callbacks.onLayers && activeGesture && !activeGesture.continuation) {
+    // Separating layers redraws the full background. On very dense plots
+    // let the local raster follow the pointer and reserve Agg for the commit.
+    if (callbacks.onLayers && activeGesture && !activeGesture.continuation && nodes.size < 2000) {
       const request = () => {
         if (gesture === activeGesture) nativeLayers(moving, activeGesture);
       };
@@ -997,16 +1058,25 @@ export function createViewport(host, callbacks = {}) {
       if (right <= x || bottom <= y) continue;
       const canvas = document.createElement('canvas');
       canvas.className = 'pfe-vp-ghost';
-      canvas.width = Math.max(1, Math.ceil((right - x) * iw));
-      canvas.height = Math.max(1, Math.ceil((bottom - y) * ih));
+      // Prefer a decoded high-DPI crop when it contains the whole object.
+      // Bound the temporary raster independently of the figure zoom.
+      const tile = moving.length === 1 && details.find(({ img, box: [a, b, w, h] }) =>
+        img === detailImage && a <= x && b <= y && a + w >= right && b + h >= bottom);
+      const [a, b, w, h] = tile ? tile.box : [0, 0, 1, 1];
+      const sx = tile ? tile.img.naturalWidth / w : iw;
+      const sy = tile ? tile.img.naturalHeight / h : ih;
+      const cw = (right - x) * sx, ch = (bottom - y) * sy;
+      const factor = Math.min(1, Math.sqrt(4000000 / (cw * ch)));
+      canvas.width = Math.max(1, Math.ceil(cw * factor));
+      canvas.height = Math.max(1, Math.ceil(ch * factor));
       const context = canvas.getContext('2d');
       if (!context) continue;
       context.drawImage(
-        image,
-        x * iw,
-        y * ih,
-        (right - x) * iw,
-        (bottom - y) * ih,
+        tile ? tile.img : image,
+        (x - a) * sx,
+        (y - b) * sy,
+        cw,
+        ch,
         0,
         0,
         canvas.width,
@@ -1035,18 +1105,7 @@ export function createViewport(host, callbacks = {}) {
   function snapCandidates(ids) {
     const excluded = new Set(expandIds(ids, groups, nodes));
     // Child artist geometry follows an axes move and cannot snap to its old location.
-    for (const node of nodes.values()) {
-      let parent = node.parent,
-        seen = new Set();
-      while (parent && !seen.has(parent)) {
-        if (excluded.has(parent)) {
-          excluded.add(node.id);
-          break;
-        }
-        seen.add(parent);
-        parent = nodes.get(parent)?.parent;
-      }
-    }
+    for (const id of [...excluded]) descendants(id, excluded);
     // A group competes as one snap candidate. Its internal edges would
     // otherwise pull the moving group away from the intended outer edge.
     const grouped = [];
@@ -1085,7 +1144,12 @@ export function createViewport(host, callbacks = {}) {
     g.delta = delta;
   }
   function capture(event, data) {
-    if (data.type !== 'pan') clearDetail();
+    // Keep the current raster under a click, pan or local drag ghost.
+    // A native drag mask or a new scene replaces it when ready.
+    if (callbacks.onDetail) {
+      detailRevision++;
+      owner.clearTimeout(detailTimer);
+    }
     gesture = { pointerId: event.pointerId, startScreen: localPoint(event), moved: false, ...data };
     try {
       host.setPointerCapture(event.pointerId);
@@ -1160,7 +1224,7 @@ export function createViewport(host, callbacks = {}) {
       }
     }
     if (DATA_TOOLS.has(state.tool)) {
-      const panel = resolveDataPanel(world, state.selection, groups, nodes);
+      const panel = dataPanelAt(world);
       if (!panel) {
         emit('onStatus', 'Start inside a data panel');
         event.preventDefault();
@@ -1422,15 +1486,13 @@ export function createViewport(host, callbacks = {}) {
     const p = localPoint(event),
       world = figurePoint(p);
     if (!gesture) {
-      const pointerPanel = callbacks.onPointer
-        ? resolveDataPanel(world, state.selection, groups, nodes)
-        : null;
+      const pointerPanel = callbacks.onPointer || DATA_TOOLS.has(state.tool) ? dataPanelAt(world) : null;
       emit(
         'onPointer',
         contains([0, 0, 1, 1], world) ? { x: world[0], y: world[1], panel: pointerPanel?.id || null } : null
       );
       if (DATA_TOOLS.has(state.tool) && !space) {
-        const panel = resolveDataPanel(world, state.selection, groups, nodes);
+        const panel = pointerPanel;
         dataHover = panel ? { panel: panel.id, point: world } : null;
         hover = null;
         host.dataset.cursor = panel ? (state.tool === 'rangePan' ? 'pan' : 'draw') : 'locked';
@@ -2047,6 +2109,7 @@ export function createViewport(host, callbacks = {}) {
       oldTool = state.tool;
     state = { ...state, ...patch };
     if (state.scene !== oldScene) {
+      clearDetail();
       const continuing = gesture?.continuation && state.scene && oldScene &&
         state.scene.width === oldScene.width && state.scene.height === oldScene.height &&
         gesture.moving.every(n => state.scene.nodes.some(next => next.id === n.id));
@@ -2143,7 +2206,7 @@ export function createViewport(host, callbacks = {}) {
       const multiplier = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? height : 1;
       if (event.altKey && !event.ctrlKey && !event.metaKey && callbacks.onDataWheel) {
         const point = figurePoint(localPoint(event));
-        const panel = resolveDataPanel(point, state.selection, groups, nodes);
+        const panel = dataPanelAt(point);
         if (!panel) return;
         const dims = state.tool === 'rangeX' ? 'x' : state.tool === 'rangeY' ? 'y' : 'xy';
         const step = event.deltaY || event.deltaX;

@@ -1130,6 +1130,8 @@ def _legend_sources(fig):
     pairs = []
     for owner in [fig] + _axes(fig):
         legends = _legends(owner)
+        if not legends:
+            continue
         handles, labels = ([], []) if owner is fig else owner.get_legend_handles_labels()
         if owner is fig:
             for ax in _axes(fig):

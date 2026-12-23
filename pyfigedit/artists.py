@@ -12,6 +12,7 @@ import math
 import re
 import textwrap
 from collections import Counter
+from functools import lru_cache
 from urllib.parse import quote, unquote
 
 import numpy as np
@@ -564,12 +565,17 @@ def artist_map(fig):
     return {key: obj for key, _, obj, _, _ in _index_records(fig)}
 
 
+@lru_cache(maxsize=256)
+def _hex(rgba):
+    return "none" if rgba[3] == 0 else mcolors.to_hex(rgba, keep_alpha=rgba[3] < 1)
+
+
 def _color(value):
     if value is None:
         return "none"
     try:
-        rgba = mcolors.to_rgba(value)
-        return "none" if rgba[3] == 0 else mcolors.to_hex(rgba, keep_alpha=rgba[3] < 1)
+        # Resolve cycle colors in the current rc context before caching.
+        return _hex(mcolors.to_rgba(value))
     except (ValueError, TypeError):
         return None
 
@@ -1203,7 +1209,7 @@ def _decimate_vertices(points, limit, required=()):
     return points[indices]
 
 
-def _paths(fig, obj, max_points=1500):
+def _paths(fig, obj, max_points=1500, *, display_xy=None):
     """Bound display-only hit geometry globally, including discontinuous paths.
 
     Work over NumPy arrays, not one Python object per original data point. The
@@ -1214,7 +1220,9 @@ def _paths(fig, obj, max_points=1500):
     if not budget:
         return []
     path = obj.get_path()
-    if path.codes is None:
+    if display_xy is not None:
+        vertices, codes = display_xy, None
+    elif path.codes is None:
         vertices = np.asarray(obj.get_transform().transform(path.vertices), dtype=float)
         codes = None
     else:
@@ -1253,16 +1261,30 @@ def _paths(fig, obj, max_points=1500):
             & (vertices[:, 1] >= bottom)
             & (vertices[:, 1] <= top)
         )
-        # Retain both ends of every potentially visible edge, including edges
-        # whose two original points lie outside opposite sides of the frame.
-        edge = valid[:-1] & valid[1:] & ~moves[1:]
-        edge &= (np.maximum(vertices[:-1, 0], vertices[1:, 0]) >= left) & (
-            np.minimum(vertices[:-1, 0], vertices[1:, 0]) <= right
-        )
-        edge &= (np.maximum(vertices[:-1, 1], vertices[1:, 1]) >= bottom) & (
-            np.minimum(vertices[:-1, 1], vertices[1:, 1]) <= top
-        )
-        valid &= inside | np.r_[edge, False] | np.r_[False, edge]
+        if marker_only:
+            valid = inside
+        else:
+            # Retain both ends even if the line crosses the entire frame.
+            edge = valid[:-1] & valid[1:] & ~moves[1:]
+            edge &= (np.maximum(vertices[:-1, 0], vertices[1:, 0]) >= left) & (
+                np.minimum(vertices[:-1, 0], vertices[1:, 0]) <= right
+            )
+            edge &= (np.maximum(vertices[:-1, 1], vertices[1:, 1]) >= bottom) & (
+                np.minimum(vertices[:-1, 1], vertices[1:, 1]) <= top
+            )
+            valid &= inside | np.r_[edge, False] | np.r_[False, edge]
+    # Short marker series need one hit target per point. Avoid constructing
+    # a NumPy slice, allocation and decimation budget for each individual dot.
+    if marker_only and len(vertices) <= budget:
+        points = vertices[valid]
+        points[:, 0] /= fig.bbox.width
+        points[:, 1] = 1 - points[:, 1] / fig.bbox.height
+        return points.reshape(-1, 1, 2).tolist()
+    if codes is None and not marker_only and len(vertices) <= budget and valid.all():
+        points = vertices.copy()
+        points[:, 0] /= fig.bbox.width
+        points[:, 1] = 1 - points[:, 1] / fig.bbox.height
+        return [points.tolist()]
     starts = np.flatnonzero(valid & (np.r_[True, ~valid[:-1]] | moves))
     ends = np.flatnonzero(valid & (np.r_[~valid[1:], True] | np.r_[moves[1:], False])) + 1
     lengths = ends - starts
@@ -1354,6 +1376,51 @@ def _output_hints(kind, obj, node):
     node["vectorElements"] = int(count)
 
 
+def _short_lines(records, only):
+    """Transform short paths sharing an axes in batches, keeping each ID and point."""
+    if len(records) < 64:
+        return {}
+    from matplotlib.axes import Axes
+
+    batches = {}
+    result = {}
+
+    def flush(ax, lines):
+        if len(lines) >= 32:
+            xy = ax.transData.transform(np.concatenate([v for _, v in lines]))
+            start = 0
+            for key, vertices in lines:
+                end = start + len(vertices)
+                result[key] = xy[start:end]
+                start = end
+        lines.clear()
+
+    for key, kind, line, _, _ in records:
+        if kind != "line" or (only is not None and key not in only):
+            continue
+        ax = line.axes
+        if (
+            type(line) is not rt.Line2D
+            or type(ax) is not Axes
+            or line.get_transform() is not ax.transData
+            or line.get_drawstyle() != "default"
+            or "get_window_extent" in vars(line)
+            or ax.get_xscale() not in ("linear", "log")
+            or ax.get_yscale() not in ("linear", "log")
+        ):
+            continue
+        path = line.get_path()
+        if (path.codes is None and 0 < len(path.vertices) <= 64
+                and np.array_equal(path.vertices, line.get_xydata())):
+            lines = batches.setdefault(ax, [])
+            lines.append((key, path.vertices))
+            if len(lines) == 512:
+                flush(ax, lines)
+    for ax, lines in batches.items():
+        flush(ax, lines)
+    return result
+
+
 def describe(fig, *, records=None, only=None):
     """Return JSON-ready scene nodes after a full-figure Agg draw."""
     if not hasattr(fig.canvas, "get_renderer"):
@@ -1364,6 +1431,7 @@ def describe(fig, *, records=None, only=None):
     if records is None:
         records = _index_records(fig)
     object_ids = {id(obj): key for key, _, obj, _, _ in records}
+    short = _short_lines(records, only)
     errors = _error_parts(fig)
     color_cache = {}
     norm_ids = {}
@@ -1386,11 +1454,17 @@ def describe(fig, *, records=None, only=None):
         target = obj.ax if kind == "colorbar" else obj
         scatter_points = _scatter_points(obj) if kind == "scatter" else None
         tick_boxes = [] if kind == "ticks" else None
-        box = (
-            fig.bbox
-            if kind == "figure"
-            else _extent(fig, target, renderer, points=scatter_points, tick_boxes=tick_boxes)
-        )
+        display_xy = short.get(key)
+        if display_xy is not None:
+            # Match Line2D.get_window_extent, including marker padding.
+            box = Bbox.null()
+            box.update_from_data_xy(display_xy, ignore=True)
+            if obj._marker:
+                box = box.padded(obj.get_markersize() / 72.0 * fig.dpi * 0.5)
+        elif kind == "figure":
+            box = fig.bbox
+        else:
+            box = _extent(fig, target, renderer, points=scatter_points, tick_boxes=tick_boxes)
         props = _props(fig, kind, obj)
         node = {
             "id": key,
@@ -1495,13 +1569,10 @@ def describe(fig, *, records=None, only=None):
             node["move"] = "offset"
             node["moveAxis"] = "y" if props["axis"] == "x" else "x"
         if kind == "line":
-            node["paths"] = _paths(fig, obj)
-            protected = obj.axes is None or obj.get_transform() is not obj.axes.transData
-            for container in getattr(obj.axes, "containers", ()):
-                if isinstance(container, ErrorbarContainer):
-                    main, caps, _ = container.lines
-                    protected |= obj is main or any(obj is cap for cap in caps)
-            if protected:
+            node["paths"] = _paths(fig, obj, display_xy=display_xy)
+            # _error_parts already indexed every measurement and cap by
+            # identity. A scan through all containers per line is quadratic.
+            if id(obj) in errors or obj.axes is None or obj.get_transform() is not obj.axes.transData:
                 node["styleProtected"] = True
         elif kind == "scatter":
             points = scatter_points
@@ -1713,7 +1784,7 @@ def _refresh_colorbars(fig, mappables):
                 cb.update_normal(cb.mappable)
 
 
-def apply_edits(fig, edits):
+def apply_edits(fig, edits, *, mapping=None):
     """Apply sparse style edits in place and report invalid or missing targets.
 
     Replay against a pristine figure.  Artist coordinates and data arrays are
@@ -1721,7 +1792,8 @@ def apply_edits(fig, edits):
     """
     if not isinstance(edits, dict):
         raise TypeError("edits must be a dictionary keyed by artist ID")
-    mapping = artist_map(fig)
+    if mapping is None:
+        mapping = artist_map(fig)
     sources = rt._legend_sources(fig)
     warnings = []
     planned = []

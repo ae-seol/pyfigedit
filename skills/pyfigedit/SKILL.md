@@ -12,8 +12,9 @@ Use `python scripts/pyfig.py` relative to this skill directory. Use the absolute
 Use the requested figure, its plotting source and final data. Keep files local and preserve the originals. For a routine transfer take the first matching route below, even at high reasoning effort.
 
 1. **Already editable** — reuse an active link, a saved project, a results ZIP or an existing `figure.py` and `results.sqlite`. Open it directly. A standalone image opens as one layer.
-2. **Live Matplotlib figure** — run `pyfigedit.freeze(fig, out="paper-edit")` once in the existing interpreter. Use a new output folder.
-3. **Trusted plotting code** — run `python scripts/pyfig.py freeze plot.py --entry plot --data summary.npz --out paper-edit` once. Omit unused flags. Use existing results and inspect only the drawing call and required inputs. Avoid rerunning analysis or unreviewed Python.
+2. **Open for editing** — when the user only wants the editor and a trusted plotting function already reads final values, open that function and its inputs directly with `open_figure` below. Pass `entry` if needed. This skips an extra conversion and replay. Keep native 3D axes. For an explicit depth check, portable conversion or data extraction use the next route.
+3. **Live Matplotlib figure** — run `pyfigedit.freeze(fig, out="paper-edit")` once in the existing interpreter. Use a new output folder.
+4. **Trusted plotting code** — run `python scripts/pyfig.py freeze plot.py --entry plot --data summary.npz --out paper-edit` once. Omit unused flags. Use existing results and inspect only the drawing call and required inputs. Avoid rerunning analysis or unreviewed Python.
 
 **Depth when needed** — for either conversion above, if 3D is requested or the source contains native 3D plots, keep XYZ, vector components and cameras. Add `--require-3d` or pass `require_3d=["panel_id"]` in Python. Only if a panel is flattened, trace its immediate drawing helper to the arrays before projection. When the data is missing, say which input is needed. Never invent depth from pixels.
 

@@ -8,7 +8,7 @@ import io
 import math
 import pickle
 import time
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 
 import matplotlib as mpl
@@ -19,12 +19,17 @@ from PIL import Image
 from . import artists
 from .codes import versions
 from .identity import anchors
+from .markers import figure_markers
 from .panel_render import PanelRender
 from .preflight import rendering_hints
 from .segments import SegmentCache
-from .snapshot import copy_figure, figure_snapshot, limit_callbacks
+from .snapshot import copy_figure, defer_collection, figure_snapshot, limit_callbacks
 from .styles import source_categories
 from .workspace import sanitize_edits
+
+
+class _DetailCancelled(Exception):
+    """An interactive edit superseded a disposable zoom crop."""
 
 
 def _shape(fig):
@@ -34,11 +39,10 @@ def _shape(fig):
     return width, height
 
 
-def _check_bounds(fig, edits):
+def _check_bounds(fig, edits, targets):
     """Reject invalid endpoints that Matplotlib normally coerces silently."""
     if not edits:
         return
-    targets = artists.artist_map(fig)
     for key, props in edits.items():
         obj = targets.get(key)
         if obj is None:
@@ -128,19 +132,29 @@ class FigureEngine:
     formatters and notebook classes often need the deepcopy fallback.
     """
 
-    def __init__(self, fig):
+    def __init__(self, fig, *, take_ownership=False):
         from matplotlib import pyplot as plt
 
         plt.close(fig)
         FigureCanvasAgg(fig)
         _shape(fig)
         self.dpi = float(fig.dpi)
+        self._bulk = take_ownership and any(len(ax.lines) >= 1000 for ax in fig.axes)
         self._original = self._blob = self._first_copy = None
         calibrated = False
         try:
             with limit_callbacks(fig) as calibrated:
                 self._blob = figure_snapshot(fig, calibrated, lazy_segments=True)
-            self._first_copy = self._restore()
+            # A disposable worker owns its input. The immutable snapshot is
+            # still the baseline for undo and export. Avoid materializing a
+            # second entire line ensemble just to draw its first frame.
+            owned_lines = (
+                take_ownership and not calibrated and PanelRender.candidate(fig)
+                and any(len(ax.lines) >= 128 for ax in fig.axes)
+                and all(ax.name == "rectilinear" and not ax.collections and not ax.child_axes
+                        for ax in fig.axes)
+            )
+            self._first_copy = fig if owned_lines else self._restore()
         except Exception:
             if calibrated:
                 raise ValueError(
@@ -165,7 +179,7 @@ class FigureEngine:
         # Undo may remove a property entirely. Capture native values before
         # applying a saved document's placements or camera settings.
         self._native_values = {}
-        if (len(fig.axes) >= 6 or getattr(fig, "_pfe_split_view", False)) and fig.get_layout_engine() is None:
+        if PanelRender.candidate(fig):
             for key, ax in panels.items():
                 if ax.name == "rectilinear" and ax.get_aspect() == "auto":
                     box = ax.get_position(original=True)
@@ -242,12 +256,12 @@ class FigureEngine:
         return {}
 
     def _restore(self):
-        # The initial snapshot validation already made a clean copy. Consume
-        # it exactly once, then restore all later frames from the baseline.
+        # Consume the initial frame exactly once, then restore from the baseline.
         if self._first_copy is not None:
             fig, self._first_copy = self._first_copy, None
             return fig
-        fig = pickle.loads(self._blob) if self._blob is not None else copy_figure(self._original)
+        with defer_collection(self._bulk):
+            fig = pickle.loads(self._blob) if self._blob is not None else copy_figure(self._original)
         FigureCanvasAgg(fig)
         return fig
 
@@ -320,8 +334,9 @@ class FigureEngine:
             fig._pyfigedit_panels = self._panels if panels is None else panels
             fig._pyfigedit_place = place
         if delta:
-            _check_bounds(fig, delta)
-            problems = artists.apply_edits(fig, delta)
+            targets = artists.artist_map(fig)
+            _check_bounds(fig, delta, targets)
+            problems = artists.apply_edits(fig, delta, mapping=targets)
             if problems:
                 raise ValueError("\n".join(problems[:12]))
         _shape(fig)
@@ -355,6 +370,8 @@ class FigureEngine:
         scene = self._cache[2]
         # Keep a few bounded scenes, never the Matplotlib object graphs.
         cost = len(scene["image"]) + 3200 * len(scene["nodes"])
+        if cost > 4_000_000:
+            return
         cost += sum(140 * len(path) for n in scene["nodes"] for path in n.get("paths", ()))
         if cost > 4_000_000:
             return
@@ -460,6 +477,8 @@ class FigureEngine:
             fig = screen.fig
             self._retained = self._screen = self._layers = None
             if not already_drawn:
+                if any(p.keys() & {"xmin", "xmax", "ymin", "ymax"} for p in update.values()):
+                    _check_bounds(fig, update, screen.mapping)
                 dirty = screen.apply(update, edits)
         else:
             if preview:
@@ -514,10 +533,15 @@ class FigureEngine:
                 self._draft = fig, deepcopy(edits)
         else:
             self._draft = None
-            from .integrity import native_views, verify_coordinates
+            from .integrity import DenseLineData, native_views, verify_coordinates
 
-            records = artists._index_records(fig)
-            scene["integrity"] = verify_coordinates(fig, self._coordinates, records=records)
+            if changes and screen.line_data and screen.line_data.matches(fig):
+                scene["integrity"] = screen.line_data.integrity.copy()
+            else:
+                records = artists._index_records(fig)
+                scene["integrity"] = verify_coordinates(fig, self._coordinates, records=records)
+                if screen and not self._panel_checks:
+                    screen.line_data = DenseLineData.capture(fig, scene["integrity"])
             if cameras := native_views(fig):
                 scene["nativeViews"] = cameras
             scene["bindings"] = self._bindings
@@ -638,11 +662,8 @@ class FigureEngine:
             raise ValueError("No visible pixels in this selection.")
         return _png_bytes(image.crop(box), False)
 
-    def detail(self, box, width, tiles=None):
+    def detail(self, box, width, tiles=None, stop=None):
         """Draw a bounded high-DPI viewport without replacing the accepted frame."""
-        from matplotlib._tight_bbox import adjust_bbox
-        from matplotlib.transforms import Bbox
-
         if (not self._cache or not isinstance(box, list) or len(box) != 4
                 or not all(type(v) in (int, float) and math.isfinite(v) for v in box)
                 or type(width) is not int):
@@ -650,20 +671,83 @@ class FigureEngine:
         x, y, w, h = box
         if min(x,y) < 0 or min(w,h) <= 0 or max(x+w,y+h) > 1.000001:
             raise ValueError("Zoom region is outside the figure.")
-        fig = self._compose(self._cache[0])
-        self._page_tiles(fig, tiles)
-        self._set_resolution(fig, self._cache[1])
+        screen = self._screen
+        # An uncommitted preview may have moved a panel outside this crop.
+        if screen and (screen.edits != self._cache[0] or screen.fig is not self._retained):
+            screen = None
+        try:
+            if stop and stop():
+                raise _DetailCancelled
+            with self._detail_frame(screen, tiles) as fig:
+                return self._detail_png(fig, box, width, screen, stop)
+        except _DetailCancelled:
+            return {"cancelled": True}
+
+    @contextmanager
+    def _detail_frame(self, screen, tiles):
+        from matplotlib.axes import Axes
+
+        # The worker serializes calls. A fixed rectilinear plot can lend its
+        # transforms to a private Agg canvas without cloning thousands of
+        # Line2Ds. A legend caches its patch and key positions at draw time.
+        # Keep its screen layout isolated from the temporary zoom DPI.
+        if not (screen and screen.fig.get_layout_engine() is None and not tiles and not self._panels and all(
+            type(ax) is Axes and ax.get_axes_locator() is None and not ax.child_axes
+            and ax.get_aspect() == "auto" and not hasattr(ax, "_colorbar")
+            and ax.get_legend() is None
+            for ax in screen.fig.axes
+        )):
+            fig = self._compose(self._cache[0])
+            self._page_tiles(fig, tiles)
+            self._set_resolution(fig, self._cache[1])
+            yield fig
+            return
+        fig = screen.fig
+        canvas, dpi = fig.canvas, fig.dpi
+        visibility = [(item, item.get_visible()) for item in (*fig.axes, *fig.texts)]
+        # Matplotlib stores some label positions in display pixels. A later
+        # layer drag can read them before the native axes have drawn again.
+        labels = [
+            (text, text.get_position())
+            for ax in fig.axes
+            for text in (ax.xaxis.label, ax.yaxis.label, ax.xaxis.offsetText,
+                         ax.yaxis.offsetText, ax.title, ax._left_title, ax._right_title)
+        ]
+        try:
+            FigureCanvasAgg(fig)
+            yield fig
+        except _DetailCancelled:
+            raise
+        except Exception:
+            # A custom draw that fails can leave partial artist state.
+            self._retained = self._screen = self._layers = None
+            raise
+        finally:
+            fig.set_dpi(dpi)
+            fig.set_canvas(canvas)
+            for text, position in labels:
+                text.set_position(position)
+            for item, visible in visibility:
+                if item.get_visible() != visible:
+                    item.set_visible(visible)
+
+    @staticmethod
+    def _detail_png(fig, box, width, screen, stop=None):
+        from matplotlib._tight_bbox import adjust_bbox
+        from matplotlib.transforms import Bbox
+
+        x, y, w, h = box
         if fig.get_layout_engine() is not None:
             fig.draw_without_rendering()
-        elif self._screen:
+        elif screen:
             # A fixed panel wholly outside the requested region contributes
             # no pixels. Use the measured ink bounds, including its labels.
-            mapping = artists.artist_map(fig)
+            mapping = screen.mapping if screen.fig is fig else artists.artist_map(fig)
             cw, ch = fig.canvas.get_width_height()
-            for key, kind, item, parent, _ in self._screen.records.values():
+            for key, kind, item, parent, _ in screen.records.values():
                 if kind not in ("axes", "text") or parent != "fig":
                     continue
-                cached = self._screen.layers.get(item)
+                cached = screen.layers.get(item)
                 if cached:
                     rows, cols = cached[0]
                     if rows.start is not None and (
@@ -671,7 +755,8 @@ class FigureEngine:
                         cols.stop + 8 < x * cw or cols.start - 8 > (x+w) * cw
                     ):
                         mapping[key].set_visible(False)
-        fig.set_layout_engine("none")
+        if fig.get_layout_engine() is not None:
+            fig.set_layout_engine("none")
         iw, ih = _shape(fig)
         dpi = min(max(480, width) / iw, 24000 / max(iw, ih), 4096 / (iw*w), 4096 / (ih*h),
                   math.sqrt(8_000_000 / (iw*ih*w*h)))
@@ -684,11 +769,29 @@ class FigureEngine:
         # Matplotlib 3.11 added the renderer argument to adjust_bbox.
         extra = {"renderer": renderer} if "renderer" in inspect.signature(adjust_bbox).parameters else {}
         restore = adjust_bbox(fig, bounds, fixed_dpi=dpi, **extra)
+        target = None
         try:
-            fig.canvas.draw()
+            if stop:
+                # Agg opens a group for each axes and stroke. This canvas
+                # belongs to the crop alone, so the callback cannot escape.
+                target = fig.canvas.get_renderer()
+                start_group = target.open_group
+
+                def interruptible(*args, **kwargs):
+                    if stop():
+                        raise _DetailCancelled
+                    return start_group(*args, **kwargs)
+
+                target.open_group = interruptible
+            with figure_markers(fig):
+                fig.canvas.draw()
+            if stop and stop():
+                raise _DetailCancelled
             image = Image.frombuffer("RGBA", fig.canvas.get_width_height(), fig.canvas.buffer_rgba(), "raw", "RGBA", 0, 1)
             return _png_bytes(image)
         finally:
+            if target is not None and "open_group" in vars(target):
+                del target.open_group
             restore()
 
     def layers(self, ids):

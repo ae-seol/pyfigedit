@@ -14,6 +14,7 @@ import re
 import sqlite3
 import tempfile
 from contextlib import closing
+from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
@@ -70,10 +71,46 @@ _HEADER = '''def make_figure(database="results.sqlite"):
 '''
 
 
+@lru_cache(maxsize=128)
+def _vector_header(dtype, length):
+    """Cache only the standard NumPy header, never a measurement."""
+    with BytesIO() as stream:
+        np.lib.format.write_array_header_1_0(
+            stream, {"descr": dtype.str, "fortran_order": False, "shape": (length,)}
+        )
+        return stream.getvalue()
+
+
 def _blob(array):
+    if (type(array) is np.ndarray and array.ndim == 1 and array.size <= 4096
+            and array.dtype.kind in "biufc" and array.dtype.metadata is None):
+        return _vector_header(array.dtype, array.size) + array.tobytes()
     with BytesIO() as stream:
         np.save(stream, array, allow_pickle=False)
         return stream.getvalue()
+
+
+_DENSE_READER = '''    from matplotlib.lines import Line2D
+    headers = {}
+
+    def read_column(blob):
+        # Many small series have the same dtype and shape. Reuse an exact
+        # NumPy-generated header only for equal-length numeric vectors.
+        cached = headers.get(len(blob))
+        if cached is not None:
+            header, dtype = cached
+            if blob.startswith(header):
+                return np.frombuffer(blob, dtype=dtype, offset=len(header)).copy()
+        value = np.load(BytesIO(blob), allow_pickle=False)
+        if (cached is None and len(headers) < 32 and value.ndim == 1
+                and value.size <= 4096 and value.dtype.kind in "biufc"):
+            with BytesIO() as canonical:
+                np.save(canonical, value, allow_pickle=False)
+                if canonical.getvalue() == blob:
+                    headers[len(blob)] = (blob[:len(blob) - value.nbytes], value.dtype)
+        return value
+
+'''
 
 
 def _put(db, panel, key, **columns):
@@ -299,12 +336,21 @@ def _band(obj):
     return {"x": a[:, 0], "y1": a[:, 1], "y2": b[:, 1]}
 
 
-def _series_id(obj, name, label):
+def _label_tag(label):
+    return re.sub(r"[^a-zA-Z0-9_]+", "_", label).strip("_")[:54]
+
+
+def _series_id(obj, name, label, collisions=()):
     """Do not silently reassign anonymous or duplicate series by insertion position."""
     import hashlib
 
     if label:
-        tag = re.sub(r"[^a-zA-Z0-9_]+", "_", label).strip("_")[:54]
+        tag = _label_tag(label)
+        # A sign, non-Latin text or a truncated suffix can be the only
+        # difference between labels. Never number such keys by draw order.
+        if tag in collisions:
+            suffix = hashlib.sha256(label.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+            return f"{tag or 'series'}_{suffix}"
         if tag:
             return tag
     digest = hashlib.sha256()
@@ -864,7 +910,8 @@ def _capture_figure_lines(fig, lines, db, panel, emit, unique, preserve_ids, cro
         emit("fig.add_artist(symbol)")
 
 
-def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, measure_only=False):
+def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, measure_only=False,
+             transparent=False):
     """Generate explicit native drawing statements. Analysis code never enters the output."""
     import matplotlib as mpl
     from matplotlib.collections import (
@@ -892,7 +939,9 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
         axes = list(selected)
     elif measure_only:
         # This can clear an existing Agg canvas. Use only on disposable copies.
-        fig.draw_without_rendering()
+        from .markers import figure_markers
+        with figure_markers(fig):
+            fig.draw_without_rendering()
     else:
         fig.canvas.draw()
     if panel_view is None:
@@ -950,6 +999,11 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
         lines = header.splitlines()
         lines[1] = "    " + repr(citation(origin))
         header = "\n".join(lines)
+    dense = any(len(ax.lines) >= 128 for ax in axes)
+    if dense:
+        header = header.replace("value = np.load(BytesIO(blob), allow_pickle=False)",
+                                "value = read_column(blob)")
+        header = header.replace("    def load_panel(", _DENSE_READER + "    def load_panel(")
     code = [header]
     for i, key in enumerate(keys):
         code.append("")
@@ -973,8 +1027,9 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
         emit("with plt.rc_context(tex_settings):")
         figure_class = ", FigureClass=_TeXFigure"
     first_drawing_line = len(code)
+    face = (0.0, 0.0, 0.0, 0.0) if transparent else fig.get_facecolor()
     emit(
-        f"fig = plt.figure({_kw(figsize=fig.get_size_inches(), dpi=fig.dpi, facecolor=fig.get_facecolor(), layout='none')}{figure_class})"
+        f"fig = plt.figure({_kw(figsize=fig.get_size_inches(), dpi=fig.dpi, facecolor=face, layout='none')}{figure_class})"
     )
     if credit:
         emit(f"fig._pyfigedit_gallery_key = {origin!r}")
@@ -1059,6 +1114,8 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
         from collections import Counter
 
         labels = Counter(str(obj.get_label() or "") for obj in artists)
+        tags = Counter(_label_tag(t) for t, n in labels.items() if n == 1 and t and not t.startswith("_"))
+        collisions = {key for key, count in tags.items() if count > 1}
         compact_lines = (
             len(lines) >= 128
             and len(lines) == len(artists)
@@ -1074,9 +1131,15 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                 return
             # A shared style is emitted once, while identities, order, masks
             # and per-line arrays stay independent in the result database.
-            emit(f"for series_key, artist_id in {group!r}:")
+            if len(group) >= 64 and all(g is None or type(g) is str for _, g in group):
+                pairs = f"json.loads({json.dumps(group, ensure_ascii=False, separators=(',', ':'))!r})"
+            else:
+                pairs = repr(group)
+            emit(f"for series_key, artist_id in {pairs}:")
             emit("    s = data[series_key]")
-            emit(f"    ax.plot(s['x'], s['y'], gid=artist_id, {group_style})")
+            # Each line already has explicit styling and numeric x/y columns.
+            # Keep distinct artists and gids without parsing pyplot arguments.
+            emit(f"    ax.add_line(Line2D(s['x'], s['y'], gid=artist_id, {group_style}))")
             group.clear()
 
         for j, obj in enumerate(artists, 1):
@@ -1084,7 +1147,9 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
             label = str(obj.get_label() or "")
             label = label if not label.startswith("_") else ""
             identifier = getattr(obj, "get_gid", lambda: getattr(obj, "_pyfigedit_gid", None))()
-            stem = "" if identifier else _series_id(obj, name, label if labels[label] == 1 else "")
+            stem = "" if identifier else _series_id(
+                obj, name, label if labels[label] == 1 else "", collisions
+            )
             key = unique(identifier, f"{panel}.{stem}")
             ref = f"series_{i}_{j}"
             refs[obj] = ref
@@ -1782,7 +1847,7 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
 
 
 def capture(fig, edits=None, *, preserve_ids=False, points=False, panel_view=None, measure_only=False,
-            transient=False):
+            transient=False, transparent=False):
     """Build a two-member archive from an already computed Figure."""
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "results.sqlite"
@@ -1794,6 +1859,7 @@ def capture(fig, edits=None, *, preserve_ids=False, points=False, panel_view=Non
                 points=points,
                 panel_view=panel_view,
                 measure_only=measure_only,
+                transparent=transparent,
             )
             if points and not db.execute("SELECT 1 FROM plot_points LIMIT 1").fetchone():
                 raise ValueError(
@@ -1867,7 +1933,7 @@ def check_transfer(expected, actual):
         )
 
 
-def write_pair(raw, out, expected=None):
+def write_pair(raw, out, expected=None, *, verifier=None):
     """Commit the two outputs together after a clean replay. Never replace user files."""
     from .studio import Studio
 
@@ -1890,7 +1956,7 @@ def write_pair(raw, out, expected=None):
         {"results.sqlite": contents},
     )
     try:
-        actual, _ = check._transfer(replay=True)
+        actual, _ = check._transfer(replay=True, verifier=verifier)
         check_transfer(expected, actual)
     finally:
         check.close()
@@ -1929,6 +1995,18 @@ def _capture_live_figure(source):
 
 def freeze(source, /, *args, out, require_3d=False, **options):
     """Capture a trusted source. require_3d accepts True or required 3D panel gids."""
+    from .process import Worker
+
+    target = Path(out).expanduser().absolute()
+    if os.path.lexists(target):
+        raise FileExistsError(f"Choose a new output directory. {target} already exists.")
+    # Import Matplotlib in the isolated verifier while the source is drawn.
+    # It receives only the finished pair and never runs the author's analysis.
+    with tempfile.TemporaryDirectory() as root, closing(Worker(root, rendering=True)) as verifier:
+        return _freeze(source, args, target, require_3d, options, verifier)
+
+
+def _freeze(source, args, out, require_3d, options, verifier):
     from matplotlib.figure import Figure
 
     from .app import Editor, edit
@@ -1970,7 +2048,7 @@ def freeze(source, /, *args, out, require_3d=False, **options):
         import warnings
 
         warnings.warn(expected["notice"], UserWarning, stacklevel=2)
-    return write_pair(raw, out, expected)
+    return write_pair(raw, out, expected, verifier=verifier)
 
 
 def main(argv=None):

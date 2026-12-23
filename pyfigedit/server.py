@@ -401,7 +401,8 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/selection-png":
             return self._send(studio.selection_png(session, obj["ids"]), "image/png")
         elif path == "/api/detail":
-            return self._send(studio.detail(session, obj["box"], width), "image/png")
+            crop = studio.detail(session, obj["box"], width)
+            return self._send(crop or b"", "image/png", 204 if crop is None else 200)
         elif path == "/api/code":
             result = studio.generate(session)
         elif path == "/api/layout/save":

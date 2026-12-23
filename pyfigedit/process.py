@@ -25,6 +25,9 @@ class Worker:
         self.session = secrets.token_urlsafe(14)
         self.timeout = timeout
         self._lock = threading.Lock()
+        self._sending = threading.Lock()
+        self._drawing_detail = False
+        self._waiting = 0
         self._stop = threading.Lock()
         self._outbox = queue.Queue()
         self.closed = False
@@ -78,7 +81,11 @@ class Worker:
         finally:
             self._outbox.put(None)
 
-    def call(self, action, **params):
+    def call(self, action, *, optional_detail=False, **params):
+        # Only a browser zoom crop can yield. Page assembly and export also
+        # request detail tiles and must always get the complete image.
+        if optional_detail and action != "detail":
+            raise ValueError("Only viewport detail is optional.")
         payload = (
             json.dumps(
                 {"action": action, "params": params},
@@ -88,12 +95,32 @@ class Worker:
             )
             + "\n"
         ).encode("utf-8")
-        with self._lock:
+        if optional_detail:
+            if not self._lock.acquire(blocking=False):
+                return None
+        else:
+            with self._sending:
+                self._waiting += 1
+                if self._drawing_detail and not self.closed:
+                    self._drawing_detail = False
+                    try:
+                        self._process.stdin.write(b"cancel-detail\n")
+                        self._process.stdin.flush()
+                    except (OSError, ValueError):
+                        pass  # Report the disconnected worker below.
+            self._lock.acquire()
+        try:
             if self.closed:
                 raise WorkerError("Execution interrupted.")
             try:
-                self._process.stdin.write(payload)
-                self._process.stdin.flush()
+                with self._sending:
+                    # An edit can arrive between taking the slot and writing
+                    # the crop request. Never make it queue behind that crop.
+                    if optional_detail and self._waiting:
+                        return None
+                    self._process.stdin.write(payload)
+                    self._process.stdin.flush()
+                    self._drawing_detail = optional_detail
                 result = self._outbox.get(timeout=self.timeout)
             except queue.Empty as exc:
                 self.close()
@@ -113,7 +140,15 @@ class Worker:
                     result.get("log", ""),
                     result.get("missing", ""),
                 )
+            if optional_detail and result["data"].get("cancelled"):
+                return None
             return result.get("binary", result["data"])
+        finally:
+            with self._sending:
+                self._drawing_detail = False
+                if not optional_detail:
+                    self._waiting -= 1
+            self._lock.release()
 
     def close(self):
         with self._stop:
