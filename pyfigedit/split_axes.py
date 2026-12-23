@@ -85,12 +85,12 @@ def _floating_label(fig, text, crop):
     }
 
 
-def _route_figure_lines(records, axes, groups, renderer):
-    """Keep hand-drawn keys with their nearest source axes, exactly once."""
+def _route_figure_items(records, axes, groups, renderer, kind):
+    """Keep hand-drawn keys and shared figure legends in exactly one source."""
     owners = {key: i for i, group in enumerate(groups) for key in group["ids"]}
     routed = [[] for _ in groups]
-    for key, kind, obj, parent, _ in records:
-        if parent != "fig" or kind != "line":
+    for key, item_kind, obj, parent, _ in records:
+        if parent != "fig" or item_kind != kind or key.startswith("new:"):
             continue
         box = obj.get_window_extent(renderer)
         x, y = (box.x0 + box.x1) / 2, (box.y0 + box.y1) / 2
@@ -99,7 +99,10 @@ def _route_figure_lines(records, axes, groups, renderer):
             rect = axes[axis_id].bbox
             return max(rect.x0 - x, x - rect.x1, 0)**2 + max(rect.y0 - y, y - rect.y1, 0)**2
 
-        owner = min(axes, key=distance)
+        candidates = owners if kind == "legend" else axes
+        if not candidates:
+            continue
+        owner = min(candidates, key=distance)
         if owner in owners:
             routed[owners[owner]].append((key, obj, box))
     return routed
@@ -137,6 +140,7 @@ def split(engine, doc, plan):
         k: (o, parent) for k, kind, o, parent, _ in records if parent in axes and kind in kinds
     }
     routing = {key: i for i, g in enumerate(plan["groups"]) for key in g.get("layers", [])}
+    routing.update({key: -1 for key in plan.get("excludedLayers", [])})
     if set(routing) - layers.keys():
         raise ValueError("Choose an object in the current axes.")
     if len(axes) < 2 and not routing:
@@ -166,20 +170,22 @@ def split(engine, doc, plan):
     if set(text_ids) - floating.keys() or len(set(text_ids)) != len(text_ids):
         raise ValueError("Assign each floating title to one destination.")
     renderer = fig.canvas.get_renderer()
-    symbols = _route_figure_lines(records, axes, plan["groups"], renderer)
+    symbols = _route_figure_items(records, axes, plan["groups"], renderer, "line")
+    legends = _route_figure_items(records, axes, plan["groups"], renderer, "legend")
     native = set(_axes(fig))
     tight_boxes = {}
     nodes = {n["id"]: n for n in engine._nodes}
     # Keep measurement lines, caps and uncertainty intervals together.
-    for k, dest in list(routing.items()):
+    series_routes = {}
+    for k, dest in routing.items():
         series = nodes[k].get("errorSeries")
-        if series:
-            for other in layers:
-                if (
-                    nodes[other].get("errorSeries") == series
-                    and routing.setdefault(other, dest) != dest
-                ):
-                    raise ValueError("Choose the measurement and its error bars together.")
+        if series and series_routes.setdefault(series, dest) != dest:
+            raise ValueError("Choose the measurement and its error bars together.")
+    if series_routes:
+        for other in layers:
+            series = nodes[other].get("errorSeries")
+            if series in series_routes:
+                routing[other] = series_routes[series]
     page = {
         f"new:title-{i}": _floating_label(current, floating[k], Bbox.unit())
         for i, k in enumerate(plan["pageTexts"])
@@ -198,11 +204,12 @@ def split(engine, doc, plan):
         for i, group in enumerate(plan["groups"]):
             owned = set(group["ids"])
             context = {layers[k][1] for k, d in routing.items() if d == i} - owned
-            chosen = [k for k in axes if k in owned or k in context]
+            selected_ids = owned | context
+            chosen = [k for k in axes if k in selected_ids]
             omit = {
                 k
                 for k, (_, parent) in layers.items()
-                if parent in chosen and routing.get(k, i if parent in owned else -1) != i
+                if parent in selected_ids and routing.get(k, i if parent in owned else -1) != i
             }
             hidden_objects = {layers[k][0] for k in omit}
             selected = [axes[k] for k in chosen]
@@ -217,7 +224,8 @@ def split(engine, doc, plan):
             ]
             if plan.get("routeBars"):
                 scales = [a for key, a in scales_by_id.items() if key in group["scales"]]
-            bounds = [box for _, _, box in symbols[i]]
+            decorations = symbols[i] + legends[i]
+            bounds = [box for _, _, box in decorations]
             for a in related + scales:
                 bounds.append(a.bbox)
                 if a not in tight_boxes:
@@ -237,8 +245,11 @@ def split(engine, doc, plan):
                 raise ValueError("Check off-page labels before splitting.")
             aliases = _members(records, related, scales)
             anchors = {}
-            for j, (key, _, box) in enumerate(symbols[i]):
+            for j, (key, _, _) in enumerate(symbols[i]):
                 aliases[key] = f"fig:line{j}" if key.startswith("fig:line") else key
+            for j, (key, _, _) in enumerate(legends[i]):
+                aliases[key] = f"fig:legend{j}" if key.startswith("fig:legend") else key
+            for key, _, box in decorations:
                 anchors[key] = [(box.x0 + box.x1) / (2 * fig.bbox.width),
                                 1 - (box.y0 + box.y1) / (2 * fig.bbox.height)]
             for key in omit:
@@ -285,7 +296,8 @@ def split(engine, doc, plan):
                     preserve_ids=True,
                     transient=True,
                     panel_view=(selected, crop, scales, hidden_objects, {axes[k] for k in context},
-                                [line for _, line, _ in symbols[i]]),
+                                [line for _, line, _ in symbols[i]],
+                                [legend for _, legend, _ in legends[i]]),
                 )
             finally:
                 for cb in unset:
@@ -302,7 +314,7 @@ def split(engine, doc, plan):
             else:
                 current.patch.draw(thumb)
             items = [objects[k] for k in chosen + group["texts"] if k not in context]
-            items.extend(objects[k] for k, _, _ in symbols[i])
+            items.extend(objects[k] for k, _, _ in decorations)
             for k, d in routing.items():
                 if d == i and layers[k][1] in context:
                     obj = objects[k]

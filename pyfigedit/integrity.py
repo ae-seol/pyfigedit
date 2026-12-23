@@ -122,7 +122,7 @@ def geometry_3d(obj):
     return None
 
 
-def coordinates(fig):
+def coordinates(fig, *, records=None):
     """Hash data arrays and masks, omitting style, transforms, tick text and editor overlays."""
     from matplotlib.collections import (
         LineCollection,
@@ -138,7 +138,7 @@ def coordinates(fig):
     from .segments import SegmentPaths, hash_segments, segment_array
 
     values = {}
-    for key, kind, obj, _, _ in _index_records(fig):
+    for key, kind, obj, _, _ in (_index_records(fig) if records is None else records):
         if key.startswith("new:"):
             continue
         xyz = segments = None
@@ -231,8 +231,8 @@ def native_views(fig):
     ]
 
 
-def verify_coordinates(fig, baseline):
-    current = coordinates(fig)
+def verify_coordinates(fig, baseline, *, records=None):
+    current = coordinates(fig, records=records)
     changed = sorted(
         key for key in current.keys() | baseline.keys() if current.get(key) != baseline.get(key)
     )

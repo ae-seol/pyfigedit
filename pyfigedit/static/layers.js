@@ -276,6 +276,24 @@ export function flattenLayerTree(tree, expanded, query = '') {
   return result;
 }
 
+// Large line ensembles still need complete search, selection and keyboard
+// order. Build DOM nodes only for rows around the visible scroll window.
+export function layerWindow(offsets, top, height) {
+  const count = offsets.length - 1;
+  const locate = (y) => {
+    let left = 0, right = count;
+    while (left < right) {
+      const mid = Math.floor((left + right + 1) / 2);
+      if (offsets[mid] <= y) left = mid;
+      else right = mid - 1;
+    }
+    return left;
+  };
+  const start = Math.max(0, locate(top) - 16);
+  const end = Math.min(count, locate(top + height) + 17);
+  return { start, end, above: offsets[start], below: offsets[count] - offsets[end] };
+}
+
 export function createLayers(host, callbacks = {}) {
   host.classList.add('pfe-layers');
   let state = {
@@ -355,6 +373,39 @@ export function createLayers(host, callbacks = {}) {
   searchWrap.append(search, clearSearch);
   const context = el('div', 'pfe-layers-context');
   const list = el('div', 'pfe-layers-tree');
+  let offsets = null, mounted = null;
+  const surfaceRow = (node) => {
+    if (node.kind !== 'ylabel' || query || !callbacks.onSurfaceLabel) return false;
+    const parent = tree.native.get(node.parent);
+    return parent?.props?.surface && !parent.props.native3D;
+  };
+  function revealRow(id) {
+    if (!offsets || rowElements.has(id)) return;
+    const index = rows.findIndex((node) => node.id === id);
+    if (index < 0) return;
+    list.scrollTop = offsets[index];
+    renderTree(true);
+  }
+  function spacer(height) {
+    if (!height) return;
+    const space = el('div', 'pfe-layer-spacer');
+    space.style.height = height + 'px';
+    space.setAttribute('aria-hidden', 'true');
+    list.append(space);
+  }
+  list.addEventListener('scroll', () => {
+    if (!offsets || !mounted) return;
+    const { start, end } = mounted;
+    if ((start && offsets[start + 5] > list.scrollTop) ||
+        (end < rows.length && offsets[end - 5] < list.scrollTop + list.clientHeight))
+      renderTree(true);
+  }, { passive: true });
+  const observeSize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
+    if (!offsets || destroyed) return;
+    rendered = null;
+    renderTree();
+  });
+  observeSize?.observe(list);
   list.setAttribute('role', 'tree');
   list.setAttribute('aria-label', 'Figure objects');
   list.setAttribute('aria-multiselectable', 'true');
@@ -404,6 +455,7 @@ export function createLayers(host, callbacks = {}) {
   }
   function focusRow(id) {
     focusedId = id;
+    revealRow(id);
     for (const [key, element] of rowElements) {
       element.tabIndex = key === id ? 0 : -1;
       for (const action of element.querySelectorAll?.('.pfe-layer-action') || [])
@@ -607,13 +659,13 @@ export function createLayers(host, callbacks = {}) {
       );
     }
   }
-  function renderTree() {
+  function renderTree(scrolling = false) {
     if (rename || destroyed) return;
     const expansionKey = JSON.stringify([...expanded].sort());
     // Selection changes must preserve the same label DOM target between native
     // click/click/dblclick events, and preserve the row receiving keyboard input.
     if (
-      rendered &&
+      !scrolling && rendered &&
       rendered.tree === tree &&
       rendered.expansionKey === expansionKey &&
       rendered.query === query &&
@@ -641,12 +693,24 @@ export function createLayers(host, callbacks = {}) {
       )?.[0],
       scrollTop = list.scrollTop;
     const oldRows = rows;
-    rows = flattenLayerTree(tree, expanded, query);
+    if (!scrolling) {
+      rows = flattenLayerTree(tree, expanded, query);
+      offsets = null;
+      if (rows.length > 700) {
+        const height = globalThis.matchMedia?.('(max-height: 760px)').matches ? 27 : 30;
+        offsets = [0];
+        for (const node of rows)
+          offsets.push(offsets.at(-1) + height + (surfaceRow(node) ? 28 : 0));
+      }
+    }
+    const top = previous?.query !== query ? 0 : offsets
+      ? Math.min(scrollTop, Math.max(0, offsets.at(-1) - list.clientHeight)) : scrollTop;
+    mounted = offsets ? layerWindow(offsets, top, list.clientHeight) : null;
     clearSearch.hidden = !query;
     // Local style changes leave the hierarchy intact. Preserve keyboard focus,
     // scroll position and the DOM (including SVG icons) for untouched rows.
     const patchRows =
-      rows.length >= 100 &&
+      !mounted && rows.length >= 100 &&
       previous?.expansionKey === expansionKey &&
       previous.query === query &&
       previous.groups === state.groups &&
@@ -684,7 +748,9 @@ export function createLayers(host, callbacks = {}) {
       if (query) empty.append(el('small', '', 'Search by name, text or type'));
       list.append(empty);
     }
-    for (const node of rows) {
+    if (mounted) spacer(mounted.above);
+    const visibleRows = mounted ? rows.slice(mounted.start, mounted.end) : rows;
+    for (const node of visibleRows) {
       if (
         patchRows &&
         previous.tree.native.get(node.id) === tree.native.get(node.id) &&
@@ -797,8 +863,13 @@ export function createLayers(host, callbacks = {}) {
         }
       }
     }
+    if (mounted) spacer(mounted.below);
     if (patchRows) refreshSelection();
-    list.scrollTop = scrollTop;
+    // Keyboard users can still enter the tree after scrolling the focused
+    // row out of the mounted window.
+    if (mounted && !rowElements.has(focusedId || state.selection[0] || rows[0]?.id))
+      rowElements.get(visibleRows[0]?.id)?.setAttribute('tabindex', '0');
+    list.scrollTop = top;
     if (activeId && rowElements.has(activeId)) rowElements.get(activeId).focus({ preventScroll: true });
     renderContext();
   }
@@ -811,11 +882,9 @@ export function createLayers(host, callbacks = {}) {
           tree.native
         )
       );
-    const focus = rows.some((row) => row.id === focusedId)
+    const focus = rowElements.has(focusedId)
       ? focusedId
-      : rows.some((row) => row.id === state.selection[0])
-        ? state.selection[0]
-        : rows[0]?.id;
+      : rowElements.has(state.selection[0]) ? state.selection[0] : rows[mounted?.start || 0]?.id;
     for (const [id, row] of rowElements) {
       if (
         row.tabIndex === (id === focus ? 0 : -1) &&
@@ -896,6 +965,7 @@ export function createLayers(host, callbacks = {}) {
     // Canvas selection should reveal the row without stealing input focus.
     const target = state.selection.at(-1);
     if (target && (replacement || target !== old.selection.at(-1))) {
+      revealRow(target);
       const row = rowElements.get(target);
       if (row && list.clientHeight) {
         const area = list.getBoundingClientRect();
@@ -963,6 +1033,7 @@ export function createLayers(host, callbacks = {}) {
     },
     destroy() {
       destroyed = true;
+      observeSize?.disconnect();
       host.replaceChildren();
       host.classList.remove('pfe-layers');
     },

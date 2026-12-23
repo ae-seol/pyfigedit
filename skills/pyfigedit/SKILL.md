@@ -19,7 +19,7 @@ Use the requested figure, its plotting source and final data. Keep files local a
 
 The converter already replays the function and checks data integrity. On success, return the paths or open the editor as requested and stop. Skip extra screenshots, repeated renders, test exports, visual comparisons and alternate databases unless requested or needed to resolve a specific error. Consult the [conversion guide](references/authoring.md) only for a failed conversion, a custom adapter or an explicit audit.
 
-For large figures, open the original once. Suggest **Split by axes → One tab per axis** to edit smaller views alongside the page. Split only on request. **Merge** brings supported edits back to the original.
+For large figures, open the original once. Suggest **Split by axes → One tab per row** for grids or **One tab per axis** for individual panels. Check the grouping preview for irregular layouts. Split only on request. **Merge** brings supported edits back to the original.
 
 ## Draw a new figure
 

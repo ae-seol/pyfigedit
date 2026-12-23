@@ -2,14 +2,24 @@
 
 from __future__ import annotations
 
+from collections import Counter
+
 from .artists import _index_records
 
 
-def anchors(fig):
+def anchors(fig, *, records=None):
     from .artist_runtime import _line_identity, _units
 
-    records = _index_records(fig)
+    if records is None:
+        records = _index_records(fig)
     by_id = {key: (kind, obj, name) for key, kind, obj, parent, name in records}
+    # Count all native siblings, including those with explicit gids. Looking
+    # up ax.lines for each anonymous trace is quadratic on dense figures.
+    sizes, labels = Counter(), Counter()
+    for _, kind, obj, parent, _ in records:
+        if kind == "line":
+            sizes[parent] += 1
+            labels[parent, str(obj.get_label())] += 1
     result = {}
     for key, kind, obj, parent, name in records:
         descriptor = [kind, str(name)]
@@ -23,7 +33,7 @@ def anchors(fig):
             if any(units):
                 descriptor += [""] * (3 - len(descriptor)) + list(units)
         elif kind == "line" and not explicit(key):
-            signature = _line_identity(obj)
+            signature = _line_identity(obj, (sizes[parent], labels[parent, str(obj.get_label())]))
             if signature:
                 descriptor += [""] * (3 - len(descriptor)) + ["series", signature]
         elif (

@@ -45,6 +45,8 @@ Hold the middle mouse button to activate **Pan (H)** even over objects, handles 
 
 Choose **Split by axes → One tab per axis** for a quick split. When there are more axes than available tabs, the automatic option groups them to fit. On a single plot with multiple objects, use **Split objects**. The editor opens the first source beside the linked page. Other sources render when you visit them.
 
+For a grid, choose **One tab per row** to keep adjacent plots together. PyFigEdit groups the remaining axes by their visible positions. Check the numbered preview before creating the tabs. For staggered panels, drag to group them yourself. A shared figure legend stays on one source tab. **Exclude** leaves the selected objects in the original only.
+
 For a custom legend built from separate `Line2D` objects in figure coordinates, click a stroke near its end or a marker at its center. Use **Marker → Border width** or **Position** for precise edits. Shift-click to move multiple objects together. These edits leave the plotted data in place. A regular Matplotlib legend retains its own controls.
 
 1. Choose **Split by axes**. Start with **Tabs (0)** and drag from the preview margin around axes, titles, colorbars or legends. Use **+** to select individual objects or give each remaining axes its own tab. For individual series or legends on a single axes, choose **Open as windowed view** in Layers.

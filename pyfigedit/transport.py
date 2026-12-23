@@ -1654,8 +1654,11 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                 "fig.transFigure",
             )
         )
-    for owner in [*axes, fig] if panel_view is None else axes:
-        legends = _legends(owner)
+    figure_legends = _legends(fig) if panel_view is None else (
+        panel_view[6] if len(panel_view) > 6 else []
+    )
+    for owner in [*axes, fig]:
+        legends = figure_legends if owner is fig else _legends(owner)
         if owner is not fig and owner.get_legend() is not None:
             legends = legends[1:] + legends[:1]
         for lg in legends:
@@ -1680,7 +1683,8 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                 # An explicitly reordered legend must not switch series on export.
                 names = [h.get_label() for h in handles]
                 if len(set(names)) == len(names) and set(names) == set(labels):
-                    handles = [handles[names.index(label)] for label in labels]
+                    by_label = dict(zip(names, handles, strict=True))
+                    handles = [by_label[label] for label in labels]
             glyphs = None
             # Explicit proxies can have different colors, widths and order
             # from the plotted lines, even with the same number of labels.
@@ -1697,7 +1701,8 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                 for handle, proxy in zip(handles, lg.legend_handles)
             )
             if (
-                len(handles) != len(labels)
+                (owner is fig and panel_view is not None)
+                or len(handles) != len(labels)
                 or not all(h in refs for h in handles)
                 or getattr(lg, "_custom_handler_map", None)
                 or custom_lines
@@ -1715,7 +1720,8 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                 box = box.transformed(BboxTransformFrom(crop))
             props = _kw(
                 loc=lg._loc,
-                bbox_to_anchor=tuple(box.bounds) if lg._bbox_to_anchor is not None else None,
+                bbox_to_anchor=tuple(box.bounds) if lg._bbox_to_anchor is not None
+                or (owner is fig and panel_view is not None) else None,
                 borderaxespad=lg.borderaxespad,
                 frameon=lg.get_frame_on(),
                 framealpha=lg.get_frame().get_alpha(),
@@ -1735,6 +1741,8 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
             )
             if lg.get_gid():
                 emit(f"legend.set_gid({lg.get_gid()!r})")
+            if not lg.get_visible():
+                emit("legend.set_visible(False)")
             if owner is not fig and lg is not owner.get_legend():
                 emit(f"{name}.add_artist(legend)")
                 emit(f"{name}.legend_ = None")

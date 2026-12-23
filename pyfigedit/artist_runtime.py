@@ -55,21 +55,22 @@ def _units(ax):
     return suffix(ax.get_xlabel()), suffix(ax.get_ylabel())
 
 
-def _line_identity(line):
+def _line_identity(line, peers=None):
     """Ambiguous, unnamed traces cannot safely inherit edits after a reorder."""
     import hashlib
 
     label = str(line.get_label())
-    if line.axes is None:
-        # A direct fig.lines append need not set the reverse Figure reference.
-        peers = _figure_lines(line.figure) if line.figure is not None else [line]
+    if peers is None:
+        # Standalone exports can check a single line without building an index.
+        if line.axes is None:
+            lines = _figure_lines(line.figure) if line.figure is not None else [line]
+        else:
+            lines = [other for other in line.axes.lines if _native(other)]
+        count = len(lines)
+        matches = sum(str(other.get_label()) == label for other in lines)
     else:
-        peers = [other for other in line.axes.lines if _native(other)]
-    if len(peers) < 2 or (
-        label
-        and not label.startswith("_")
-        and sum(str(other.get_label()) == label for other in peers) == 1
-    ):
+        count, matches = peers
+    if count < 2 or (label and not label.startswith("_") and matches == 1):
         return ""
     values = line.get_data_3d() if hasattr(line, "get_data_3d") else line.get_xydata()
     return hashlib.sha256(np.ascontiguousarray(values).tobytes()).hexdigest()

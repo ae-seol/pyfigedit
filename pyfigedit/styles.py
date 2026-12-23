@@ -569,12 +569,12 @@ def _series_color(node: Mapping[str, Any]) -> str | None:
     return _palette_rgb(node.get("props", {}).get(key)) if key else None
 
 
-def source_categories(fig):
+def source_categories(fig, *, records=None):
     """Keep palette slots distinct even after mapping all traces to one hue."""
     from .artists import _index_records, _props
 
     result = {}
-    for key, kind, obj, _, _ in _index_records(fig):
+    for key, kind, obj, _, _ in (_index_records(fig) if records is None else records):
         if kind not in ("line", "bar", "scatter", "patch"):
             continue
         props = _props(fig, kind, obj)

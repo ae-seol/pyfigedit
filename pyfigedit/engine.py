@@ -135,12 +135,12 @@ class FigureEngine:
         FigureCanvasAgg(fig)
         _shape(fig)
         self.dpi = float(fig.dpi)
-        self._original = self._blob = None
+        self._original = self._blob = self._first_copy = None
         calibrated = False
         try:
             with limit_callbacks(fig) as calibrated:
                 self._blob = figure_snapshot(fig, calibrated, lazy_segments=True)
-            self._restore()
+            self._first_copy = self._restore()
         except Exception:
             if calibrated:
                 raise ValueError(
@@ -149,19 +149,19 @@ class FigureEngine:
             self._blob = None
             self._original = fig
             try:
-                self._restore()
+                self._first_copy = self._restore()
             except Exception as exc:
                 raise ValueError(
                     "Cannot clone this figure. Check open files and UI handles."
                 ) from exc
-        from .integrity import coordinates
-
-        self._coordinates = coordinates(fig)
         from .artist_runtime import _units
         from .artists import _index_records
+        from .integrity import coordinates
 
         entries = _index_records(fig)
+        self._coordinates = coordinates(fig, records=entries)
         panels = {key: obj for key, kind, obj, _, _ in entries if kind == "axes"}
+        panel_units = {key: _units(panel) for key, panel in panels.items()}
         # Undo may remove a property entirely. Capture native values before
         # applying a saved document's placements or camera settings.
         self._native_values = {}
@@ -192,14 +192,14 @@ class FigureEngine:
                 "panel": parent,
                 "label": str(name),
                 "kind": kind,
-                "units": list(_units(panels[parent])),
+                "units": list(panel_units[parent]),
                 "explicit": key.startswith("gid:") and "/" not in key,
             }
             for key, kind, obj, parent, name in entries
             if key in self._coordinates and parent in panels
         ]
-        self.anchors = anchors(fig)
-        self._series = source_categories(fig)
+        self.anchors = anchors(fig, records=entries)
+        self._series = source_categories(fig, records=entries)
         # Objects already authored by an earlier exported function are part
         # of this run's baseline. Deleting them must hide the source artist.
         self._authored = {
@@ -242,6 +242,11 @@ class FigureEngine:
         return {}
 
     def _restore(self):
+        # The initial snapshot validation already made a clean copy. Consume
+        # it exactly once, then restore all later frames from the baseline.
+        if self._first_copy is not None:
+            fig, self._first_copy = self._first_copy, None
+            return fig
         fig = pickle.loads(self._blob) if self._blob is not None else copy_figure(self._original)
         FigureCanvasAgg(fig)
         return fig
@@ -511,7 +516,8 @@ class FigureEngine:
             self._draft = None
             from .integrity import native_views, verify_coordinates
 
-            scene["integrity"] = verify_coordinates(fig, self._coordinates)
+            records = artists._index_records(fig)
+            scene["integrity"] = verify_coordinates(fig, self._coordinates, records=records)
             if cameras := native_views(fig):
                 scene["nativeViews"] = cameras
             scene["bindings"] = self._bindings
@@ -525,7 +531,7 @@ class FigureEngine:
                 scene["integrity"] = page_integrity(
                     scene["integrity"], placements, self._panel_checks
                 )
-            nodes = _ready_nodes(screen.describe(changes) if changes else artists.describe(fig))
+            nodes = _ready_nodes(screen.describe(changes) if changes else artists.describe(fig, records=records))
             rendering_hints(fig, nodes)
             for node in nodes:
                 if node["kind"] == "panel":

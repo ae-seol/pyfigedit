@@ -2,6 +2,20 @@ import { transferGallery } from './transfer-cases.js';
 import { icon } from './icons.js';
 import { $, el, button, modal, checkbox, field, setPressed, stem, copyText } from './ui.js';
 
+// Group by the visible layout, independent of subplot creation order. Overlaid
+// axes belong to the same row. A tall side panel must not join two rows.
+export function axisRows(axes) {
+  const rows = [];
+  const mid = (n) => n.box[1] + n.box[3] / 2;
+  for (const axis of [...axes].sort((a,b) => mid(a) - mid(b))) {
+    const row = rows.at(-1);
+    if (row && mid(axis) - mid(row[0]) <= 0.35 * Math.min(row[0].box[3], axis.box[3]))
+      row.push(axis);
+    else rows.push([axis]);
+  }
+  return rows.map(row => row.sort((a,b) => a.box[0] - b.box[0]).map(n => n.id));
+}
+
 export function splitAxesDialog(scene, doc, ids, expand, capacity, objectMode=false) {
   return modal(objectMode ? 'Split objects' : 'Split by axes', (body, actions, done) => {
     body.classList.add('axes-split');
@@ -26,6 +40,8 @@ export function splitAxesDialog(scene, doc, ids, expand, capacity, objectMode=fa
       ['line','scatter','bar','patch','image','legend','text','annotation'].includes(n.kind) &&
       (!n.errorSeries || n.typeName === 'Measurements' || !measurements.has(n.errorSeries)));
     const objects = [...axes, ...extras, ...series.filter(n=>n.kind==='legend' && n.box)];
+    const childrenByAxis = new Map(axes.map(n => [n.id, []]));
+    for (const item of series) childrenByAxis.get(item.parent).push(item);
     const titleByAxis = new Map(titles.map(n => [n.parent, n.props.text]));
     const names = new Map([...objects,...series].map(n => [n.id, doc.names[n.id] || n.props.text ||
       titleByAxis.get(n.id) || n.name || n.id]));
@@ -68,6 +84,7 @@ export function splitAxesDialog(scene, doc, ids, expand, capacity, objectMode=fa
         (groupOf(n.id) && groupOf(n.id)!==groupOf(n.parent))).map(n => n.id);
       done({
         linked:keep.input.checked, detached, routeBars:true,
+        excludedLayers:series.filter(n=>excluded.has(n.id)).map(n=>n.id),
         groups:groups.map(g => ({
           name:g.name.trim() || names.get(g.ids[0] || g.layers[0]), ids:g.ids, layers:g.layers,
           texts:g.texts.filter(k=>!home.has(k) || detached.includes(k)),
@@ -89,16 +106,18 @@ export function splitAxesDialog(scene, doc, ids, expand, capacity, objectMode=fa
       if (target) target.texts.push(id);
       else if (byId.get(id)?.kind !== 'colorbar') onPage.add(id);
     }
-    function addRemaining() {
-      const remaining = ids.filter(id => !locked(id) && !excluded.has(id));
+    function addRemaining(remaining) {
       const slots = capacity - groups.length;
       if (slots <= 0 || !remaining.length) return;
       const size = Math.ceil(remaining.length / slots);
-      for (let i=0; i<remaining.length; i+=size) groups.push(group(remaining.slice(i,i+size)));
+      for (let i=0; i<remaining.length; i+=size)
+        groups.push(group(remaining.slice(i,i+size).flat()));
       for (const g of doc.groups || []) {
         const keys = expand([g.id]);
         const owner = groups.find(item => item.ids.some(k=>keys.includes(k)));
-        if (owner) for (const n of texts) if (keys.includes(n.id) && !groupOf(n.id)) assign(n.id,owner);
+        if (owner) for (const n of texts)
+          if (keys.includes(n.id) && !groupOf(n.id) && !excluded.has(n.id) && !onPage.has(n.id))
+            assign(n.id,owner);
       }
       finishSelection();
     }
@@ -114,7 +133,7 @@ export function splitAxesDialog(scene, doc, ids, expand, capacity, objectMode=fa
       const next = group(keys,layers);
       groups.push(next);
       for (const n of extras) if (selected.has(n.id)) assign(n.id,next);
-      for (const k of keys) excluded.delete(k);
+      for (const k of [...keys, ...layers]) excluded.delete(k);
       finishSelection();
     }
     function ungroup(g) {
@@ -137,6 +156,7 @@ export function splitAxesDialog(scene, doc, ids, expand, capacity, objectMode=fa
     }
     function sync() {
       const hasAxis = ids.some(k => selected.has(k)) || series.some(n=>selected.has(n.id));
+      const remaining = ids.filter(id => !locked(id) && !excluded.has(id)).length;
       for (const hit of preview.querySelectorAll('button')) setPressed(hit,selected.has(hit.dataset.id));
       for (const input of list.querySelectorAll('input[type=checkbox]')) input.checked=selected.has(input.value);
       options.replaceChildren();
@@ -149,6 +169,8 @@ export function splitAxesDialog(scene, doc, ids, expand, capacity, objectMode=fa
       }
       hint.textContent = capacity < 1 ? 'Close tabs to make room for a page and a source.' :
         groups.length > capacity ? 'Choose up to ' + capacity + ' groups.' :
+        groups.length && remaining && !choosing && !objectMode
+          ? remaining + (remaining === 1 ? ' axis will stay' : ' axes will stay') + ' on the original only.' :
         objectMode ? 'Pick objects for a tab. Keep the remaining plot in another tab.' :
         'Drag to group axes or split automatically. Edit each tab beside the page.';
       submit.disabled = choosing || !!selected.size || !groups.length || groups.length > capacity ||
@@ -162,13 +184,21 @@ export function splitAxesDialog(scene, doc, ids, expand, capacity, objectMode=fa
       add.disabled = ids.every(locked) && series.every(n=>locked(n.id));
       preview.replaceChildren(img,band);
       list.replaceChildren();
-      const remaining = ids.filter(id => !locked(id) && !excluded.has(id)).length;
+      const pending = axes.filter(n => !locked(n.id) && !excluded.has(n.id));
+      const remaining = pending.length;
       const slots = capacity - groups.length;
       if (remaining && slots > 0 && ids.length > 1) {
         const groupSize = Math.ceil(remaining / slots);
         const label = groupSize > 1 ? 'Group remaining axes into ' + Math.ceil(remaining/groupSize) + ' tabs' :
           !choosing && !groups.length ? 'One tab per axis' : 'One tab per remaining axes';
-        list.append(button(label,'btn quiet split-remaining',addRemaining,'grid-2x2'));
+        list.append(button(label,'btn quiet split-remaining',
+          () => addRemaining(pending.map(n => n.id)), 'grid-2x2'));
+        const rows = axisRows(pending);
+        if (rows.length > 1 && rows.length < remaining && rows.length <= slots) {
+          const perRow = button('One tab per row', 'btn quiet split-remaining', () => addRemaining(rows), 'panels-top-left');
+          perRow.title = rows.length + ' tabs · ' + rows.map(row => row.length).join(' + ') + ' axes';
+          list.append(perRow);
+        }
       }
       for (const n of objects) {
         const isText = !ids.includes(n.id);
@@ -203,19 +233,47 @@ export function splitAxesDialog(scene, doc, ids, expand, capacity, objectMode=fa
         }
       }
       if(choosing) for (const ax of axes) {
-        const children=series.filter(n=>n.parent===ax.id);
+        const children=childrenByAxis.get(ax.id);
         if(!children.length) continue;
         const detail=el('details','split-object-list');
         detail.open=axes.length===1;
         detail.append(el('summary','',names.get(ax.id)+' · '+children.length+' objects'));
-        for (const n of children) {
-          const {holder,input}=checkbox(names.get(n.id));
-          holder.classList.add('split-option','split-layer');
-          input.value=n.id;
-          input.disabled=locked(n.id);
-          input.onchange=()=>toggle(n.id);
-          holder.title=names.get(ax.id)+' · '+names.get(n.id);
-          detail.append(holder);
+        const appendOptions = (items, target) => {
+          for (const n of items) {
+            const {holder,input}=checkbox(names.get(n.id));
+            holder.classList.add('split-option','split-layer');
+            holder.classList.toggle('is-excluded', excluded.has(n.id));
+            input.value=n.id;
+            input.disabled=locked(n.id);
+            input.checked=selected.has(n.id);
+            input.onchange=()=>toggle(n.id);
+            holder.title=names.get(ax.id)+' · '+names.get(n.id);
+            target.append(holder);
+          }
+        };
+        if (children.length <= 120) appendOptions(children, detail);
+        else {
+          // Do not construct thousands of checkboxes just to open the split dialog.
+          const page = el('div');
+          let first = 0;
+          const show = (offset) => {
+            first = offset;
+            page.replaceChildren();
+            const nav = el('div','split-tools');
+            const prev = button('Previous','btn quiet',()=>show(first-100));
+            const next = button('Next','btn quiet',()=>show(first+100));
+            prev.disabled = first === 0;
+            next.disabled = first+100 >= children.length;
+            nav.append(prev,el('span','', (first+1)+'–'+Math.min(first+100,children.length)+' / '+children.length),next);
+            page.append(nav);
+            appendOptions(children.slice(first,first+100),page);
+          };
+          detail.append(page);
+          detail.ontoggle = () => {
+            if (detail.open) show(first);
+            else page.replaceChildren();
+          };
+          if (detail.open) show(0);
         }
         list.append(detail);
       }

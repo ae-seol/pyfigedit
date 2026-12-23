@@ -351,6 +351,7 @@ class Documents:
         if (
             not keys(plan.get("pageTexts", []))
             or not keys(plan.get("detached", []))
+            or not keys(plan.get("excludedLayers", []))
             or not all(
                 isinstance(g, dict)
                 and keys(g.get("ids"))
@@ -369,9 +370,12 @@ class Documents:
         layers = [key for g in groups for key in g.get("layers", [])]
         if len(layers) != len(set(layers)):
             raise ValueError("Each object can belong to one tab.")
+        if set(layers).intersection(plan.get("excludedLayers", [])):
+            raise ValueError("An excluded layer cannot also be assigned to a tab.")
         plan = {
             "routeBars": plan.get("routeBars") is True,
             "detached": plan.get("detached", []),
+            "excludedLayers": plan.get("excludedLayers", []),
             "linked": plan.get("linked") is True,
             "groups": [
                 {
