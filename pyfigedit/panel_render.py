@@ -10,7 +10,7 @@ from matplotlib.axis import XAxis, YAxis
 from matplotlib.collections import LineCollection, PathCollection, PolyCollection, QuadMesh
 from matplotlib.figure import Figure
 from matplotlib.image import AxesImage
-from matplotlib.layout_engine import ConstrainedLayoutEngine, PlaceHolderLayoutEngine, TightLayoutEngine
+from matplotlib.layout_engine import ConstrainedLayoutEngine, TightLayoutEngine
 from matplotlib.legend import Legend
 from matplotlib.lines import Line2D
 from matplotlib.offsetbox import DrawingArea, TextArea
@@ -21,9 +21,11 @@ from PIL import Image
 
 from . import artist_runtime as rt
 from . import artists
-from .markers import marker_batches
+from .markers import fixed_layout, marker_batches
 from .restyle import NativeStyles
 from .segments import SegmentPaths, clip_region
+
+_SPINE_FIELDS = {"spines": "visible", "spinecolor": "edgecolor", "spinewidth": "linewidth"}
 
 
 class PanelRender:
@@ -33,7 +35,7 @@ class PanelRender:
     def candidate(fig):
         axes = fig.axes
         layout = fig.get_layout_engine()
-        if layout is not None and type(layout) is not PlaceHolderLayoutEngine:
+        if not fixed_layout(fig):
             # The first draw computes the layout. Later reuse is restricted
             # to clipped line styles that cannot move ticks or decorations.
             return (
@@ -54,6 +56,7 @@ class PanelRender:
         self.fig = fig
         self.native_values = native_values
         self.automatic = type(fig.get_layout_engine()) in (ConstrainedLayoutEngine, TightLayoutEngine)
+        self.live = self.automatic
         self.layers = {}
         self.cost = 0
         self.records = {rec[0]: rec for rec in artists._index_records(fig)}
@@ -71,6 +74,8 @@ class PanelRender:
         self.raster = None
         self.synced = False
         self.positions = {}
+        self.spine_styles = {}
+        self.initial_spines = set()
         self.owners = {
             obj: ax
             for ax in (*fig.axes, *self.embedded)
@@ -106,7 +111,7 @@ class PanelRender:
         self.image_maps = {}
 
     @classmethod
-    def create(cls, fig, edits, native_values):
+    def create(cls, fig, edits, native_values, live=False):
         if (
             not cls.candidate(fig)
             or type(fig) is not Figure
@@ -151,7 +156,11 @@ class PanelRender:
         ):
             return None
         screen = cls(fig, native_values)
+        screen.live = live or screen.automatic
         screen.initial_keys = set(edits)
+        screen.initial_spines = {
+            (key, prop) for key, props in edits.items() for prop in props.keys() & _SPINE_FIELDS.keys()
+        }
         # Only independent raster layers can change palette in place. Shared
         # normalizations, colorbars and pre-edited maps need full replay.
         images = [im for ax in fig.axes for im in (*ax.images, *ax.collections)
@@ -166,6 +175,17 @@ class PanelRender:
                 screen.image_maps.pop(screen.mapping.get(key), None)
         screen.initial_positions = {k for k, p in edits.items() if p.keys() & {"x", "y", "w", "h"}}
         return screen
+
+    def _placed(self, key, old, props):
+        """Replay solves a live layout first and applies manual placements after it."""
+        item = self.mapping.get(key)
+        return (
+            isinstance(item, (Axes, Text, Legend))
+            and not self.automatic
+            and not key.startswith("new:")
+            and old.keys() <= props.keys()
+            and {k for k in props if old.get(k) != props[k]} <= artists._manual_keys(rt._kind(item))
+        )
 
     def changes(self, before, after):
         """Only independent absolute setters. Structural changes still replay."""
@@ -188,7 +208,9 @@ class PanelRender:
                 return None
             if not resettable and "marker" in old and old["marker"] != props.get("marker"):
                 return None
-            if self.automatic:
+            # Moving an object freezes a live layout on this screen only. Export
+            # solves it again, so text and tick sizes must replay here as well.
+            if self.live and not self._placed(key, old, props):
                 line = self.mapping.get(key)
                 if (type(line) is not Line2D or not line.get_clip_on()
                         or line.get_clip_box() is None or line.get_path_effects()
@@ -226,7 +248,7 @@ class PanelRender:
                     return None
                 changed[key] = artists._validate(props, "new")
                 continue
-            removed = old.keys() - props.keys()
+            removed = {k for k in old.keys() - props.keys() if (key, k) not in self.spine_styles}
             if removed and not resettable:
                 initial = self.native_values.get(key, {})
                 if not removed <= initial.keys():
@@ -375,6 +397,23 @@ class PanelRender:
                 self.line_only = False
                 continue
             item = self.mapping[key]
+            if type(item) is Axes:
+                # Each spine may have a different authored style. Keep only
+                # the overridden fields and restore them when the edit clears.
+                for name, attr in _SPINE_FIELDS.items():
+                    slot = key, name
+                    # A saved color need not invalidate a later width undo.
+                    if slot in self.initial_spines:
+                        continue
+                    if name in props:
+                        if slot not in self.spine_styles:
+                            self.spine_styles[slot] = [
+                                (getattr(s, "set_" + attr), getattr(s, "get_" + attr)())
+                                for s in item.spines.values()
+                            ]
+                    else:
+                        for setter, value in self.spine_styles.pop(slot, ()):
+                            setter(value)
             # Capture only touched, independent styles. A key already
             # present on the initial screen has no pristine value here.
             if (key not in self.initial_keys and not self.insets

@@ -88,17 +88,57 @@ def capture_vectors():
         Axes.contour, Axes3D.contour = contour, spatial_contour
 
 
+def _reads_svg(source):
+    """An SVG export alone says nothing about the depth of the inputs."""
+    if ".svg" not in source.lower():
+        return False
+    import ast
+
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return False
+
+    def filename(node):
+        return (isinstance(node, ast.Constant) and isinstance(node.value, str)
+                and node.value.lower().endswith(".svg"))
+
+    names = {
+        target.id
+        for assign in ast.walk(tree) if isinstance(assign, ast.Assign)
+        if any(filename(n) for n in ast.walk(assign.value))
+        for target in assign.targets if isinstance(target, ast.Name)
+    }
+    for call in ast.walk(tree):
+        if not isinstance(call, ast.Call):
+            continue
+        name = getattr(call.func, "id", getattr(call.func, "attr", "")).lower()
+        if name == "open":
+            mode = call.args[1] if len(call.args) > 1 else next(
+                (k.value for k in call.keywords if k.arg == "mode"), None
+            )
+            if isinstance(mode, ast.Constant) and any(c in str(mode.value) for c in "wax"):
+                continue
+        elif not name.startswith(("read", "load", "parse", "imread", "svg", "from_svg")):
+            continue
+        if any(filename(n) or isinstance(n, ast.Name) and n.id in names for n in ast.walk(call)):
+            return True
+    return False
+
+
 def projection_notice(fig, source=""):
     """Find evidence of already flattened paths without evaluating helper code."""
     from matplotlib.collections import LineCollection, PolyCollection
 
     hints = re.search(
         r"\b(?:projected|camera_basis|orthographic|view_matrix|proj_transform|projection_matrix|"
-        r"projected_xyz|project_3d_to_2d|svg_paths)\b|\.svg\b|\bproject(?:_3d)?\s*\(|"
+        r"projected_xyz|projected_vertices|project_3d_to_2d|svg_paths)\b(?!\.svg\b)|"
+        r"\bproject(?:_3d)?\s*\(|"
         r"@\s*projection\b",
         source,
         re.IGNORECASE,
     )
+    hints = hints or _reads_svg(source)
     candidates = []
     for i, ax in enumerate(fig.axes, 1):
         if ax.name != "rectilinear" or hasattr(ax, "_colorbar"):

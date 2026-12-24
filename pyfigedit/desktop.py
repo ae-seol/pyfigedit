@@ -125,7 +125,8 @@ def launch(**options):
         proc.stdout.close()
 
 
-def convert_figure(source, trusted=False, files=None, entry="", out=None, require_3d=False):
+def convert_figure(source, trusted=False, files=None, entry="", out=None, require_3d=False,
+                   cells=None, figure_index=None, cwd=None, arguments=None):
     """Run the ordinary verified transfer without opening a browser or a listener."""
     if trusted is not True:
         raise ValueError("Review the requested plotting code before setting trusted=true.")
@@ -142,14 +143,18 @@ def convert_figure(source, trusted=False, files=None, entry="", out=None, requir
         return Path(value)
 
     script = absolute(source)
-    if script.suffix.lower() not in (".py", ".pyw") or not script.is_file():
-        raise ValueError("Choose a local Python plot. For an image alone, use open_figure.")
+    if script.suffix.lower() not in (".py", ".pyw", ".ipynb") or not script.is_file():
+        raise ValueError("Choose a Python plot or reviewed notebook cells. For an image alone use open_figure.")
+    if cwd is not None:
+        cwd = absolute(cwd)
+        if not cwd.is_dir():
+            raise ValueError(f"Missing working directory: {cwd}")
+    if arguments is not None and not isinstance(arguments, dict):
+        raise ValueError("Use a JSON object for named plotting arguments.")
     data = [absolute(name) for name in files]
     for path in data:
         if not path.is_file():
             raise ValueError(f"Missing input file: {path}")
-    if len({os.path.normcase(path.name) for path in data}) != len(data):
-        raise ValueError("Use distinct filenames for staged data.")
     if out is not None:
         target = absolute(out)
     else:
@@ -163,8 +168,13 @@ def convert_figure(source, trusted=False, files=None, entry="", out=None, requir
 
     report = {}
     renderer, database = freeze(
-        script, out=target, files=data, entry=entry, require_3d=require_3d, _report=report
+        script, out=target, files=data, entry=entry, require_3d=require_3d,
+        cells=cells, figure_index=figure_index, cwd=cwd, arguments=arguments, _report=report,
     )
+    if cells is not None:
+        report["cells"] = cells
+    if figure_index is not None:
+        report["figure_index"] = figure_index
     return {"figure": str(renderer), "database": str(database), "verified": True, **report}
 
 
@@ -198,13 +208,21 @@ TOOLS = [
     },
     {
         "name": "convert_figure",
-        "description": "Convert a reviewed local Matplotlib Python plot and final data to editable figure.py and results.sqlite. No browser. Run once. A verified result already includes independent replay and data checks. Return the two paths directly without rerunning, screenshots or exports unless requested.",
+        "description": "Convert a reviewed Matplotlib script or selected Python notebook cells and final data to editable figure.py and results.sqlite. No browser. Use figure_index for a particular output. One verified call includes independent replay and data checks. Return the paths without extra runs or exports unless requested.",
         "inputSchema": {
             "type": "object",
             "additionalProperties": False,
             "required": ["source", "trusted"],
             "properties": {
-                "source": {"type": "string", "description": "Absolute path of the plotting .py file."},
+                "source": {"type": "string", "description": "Absolute path of a plotting script or .ipynb notebook."},
+                "cells": {
+                    "type": "array", "items": {"type": "integer", "minimum": 1},
+                    "minItems": 1, "uniqueItems": True,
+                    "description": "Required only for .ipynb. Reviewed code cells in order, counting all cells from 1 including Markdown.",
+                },
+                "figure_index": {"type": "integer", "minimum": 1, "description": "Optional populated figure number in creation order, starting at 1. This is not the paper's figure number."},
+                "cwd": {"type": "string", "description": "Optional absolute working directory for a trusted project with relative paths."},
+                "arguments": {"type": "object", "description": "Optional named arguments for the plotting function. Use $name for a staged input."},
                 "trusted": {"type": "boolean", "description": "True only after reviewing the code or authoring it. Python runs locally."},
                 "files": {"type": "array", "items": {"type": "string"}, "description": "Absolute paths to final inputs used by the plot."},
                 "entry": {"type": "string", "description": "Optional function name. Auto-detected when omitted."},

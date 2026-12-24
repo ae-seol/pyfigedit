@@ -19,7 +19,7 @@ from PIL import Image
 from . import artists
 from .codes import versions
 from .identity import anchors
-from .markers import figure_markers
+from .markers import figure_markers, fixed_layout
 from .panel_render import PanelRender
 from .preflight import rendering_hints
 from .segments import SegmentCache
@@ -142,7 +142,10 @@ class FigureEngine:
         FigureCanvasAgg(fig)
         _shape(fig)
         self.dpi = float(fig.dpi)
-        many = len(fig.axes) >= 6 and fig.get_layout_engine() is None
+        # A live engine solves again on every replay. A finished tight_layout()
+        # cannot move an axes and takes the same fast paths as no engine.
+        self._live = not fixed_layout(fig)
+        many = len(fig.axes) >= 6 and not self._live
         self._bulk = take_ownership and (many or any(len(ax.lines) >= 1000 for ax in fig.axes))
         self._original = self._blob = self._first_copy = None
         self._images = None
@@ -374,7 +377,7 @@ class FigureEngine:
         """Reactivate an undo image only when new interaction needs its artists."""
         screen = self._screen
         if (self._retained is not None or not screen or not self._cache
-                or len(screen.fig.axes) < 6 or screen.automatic or self._panels):
+                or (not self._bulk and len(screen.fig.axes) < 6) or screen.automatic or self._panels):
             return
         edits, _, scene = self._cache
         delta = screen.changes(screen.edits, edits)
@@ -415,16 +418,30 @@ class FigureEngine:
             self._retained = fig
         return self._retained
 
-    def _keep_recent(self):
+    def _keep_recent(self, next_nodes=None, screen=None):
         if not self._cache or self._panels:
             return
         scene = self._cache[2]
         # Keep a few bounded scenes, never the Matplotlib object graphs.
-        cost = len(scene["image"]) + 3200 * len(scene["nodes"])
-        if cost > 4_000_000:
+        nodes = scene["nodes"]
+        cost = len(scene["image"])
+        limit, node_cost = 4_000_000, 3200
+        if node_cost * len(nodes) > limit:
+            # A local repaint shares unchanged nodes with the next scene.
+            # Retain at most one such predecessor. Discard it before a full
+            # redraw so it can never keep an entire superseded graph alive.
+            self._recent.clear()
+            if next_nodes is None or len(nodes) != len(next_nodes):
+                return
+            if screen is not None and not screen.changes(screen.edits, self._cache[0]):
+                return
+            cost += nodes.__sizeof__()
+            nodes = [a for a, b in zip(nodes, next_nodes) if a is not b]
+        cost += node_cost * len(nodes)
+        if cost > limit:
             return
-        cost += sum(140 * len(path) for n in scene["nodes"] for path in n.get("paths", ()))
-        if cost > 4_000_000:
+        cost += sum(140 * len(path) for n in nodes for path in n.get("paths", ()))
+        if cost > limit:
             return
         self._recent.insert(0, (cost, self._cache))
         while len(self._recent) > 5 or sum(n for n, _ in self._recent) > 6_000_000:
@@ -509,7 +526,7 @@ class FigureEngine:
             for index, (_, entry) in enumerate(self._recent):
                 if entry[:2] == (edits, width):
                     self._recent.pop(index)
-                    self._keep_recent()
+                    self._keep_recent(entry[2]["nodes"])
                     self._draft = self._layers = self._retained = None
                     # Keep a reversible screen as a working copy. The next
                     # render compares against screen.edits separately from
@@ -554,7 +571,7 @@ class FigureEngine:
             screen = (
                 None
                 if preview or self._authored
-                else PanelRender.create(fig, edits, self._native_values)
+                else PanelRender.create(fig, edits, self._native_values, self._live)
             )
         nodes = records = None
         if already_drawn:
@@ -646,7 +663,7 @@ class FigureEngine:
                 nodes = [updates.get(n["id"], n) for n in self._nodes]
             scene["nodes"] = self._nodes = nodes
             scene.update(self._orbit_info(edits, width, nodes))
-            self._keep_recent()
+            self._keep_recent(nodes if changes else None, screen)
             self._cache = deepcopy(edits), width, scene
             self._retained = fig
             self._screen = screen
@@ -770,7 +787,7 @@ class FigureEngine:
         # transforms to a private Agg canvas without cloning thousands of
         # Line2Ds. A mixed grid needs an extra display-layout restore for its
         # legends, colorbars, inset axes, notes and transformed collections.
-        fixed = screen and screen.fig.get_layout_engine() is None and not tiles and not self._panels
+        fixed = screen and fixed_layout(screen.fig) and not tiles and not self._panels
         simple = fixed and all(
             type(ax) is Axes and ax.get_axes_locator() is None and not ax.child_axes
             and ax.get_aspect() == "auto" and not hasattr(ax, "_colorbar")
@@ -837,8 +854,9 @@ class FigureEngine:
         from matplotlib.transforms import Bbox
 
         x, y, w, h = box
-        if fig.get_layout_engine() is not None:
+        if not fixed_layout(fig):
             fig.draw_without_rendering()
+            fig.set_layout_engine("none")
         elif screen:
             # A fixed panel wholly outside the requested region contributes
             # no pixels. Use the measured ink bounds, including its labels.
@@ -860,8 +878,6 @@ class FigureEngine:
                         if (rows.stop + dy < y * ch or rows.start - dy > (y+h) * ch
                                 or cols.stop + dx < x * cw or cols.start - dx > (x+w) * cw):
                             target.set_visible(False)
-        if fig.get_layout_engine() is not None:
-            fig.set_layout_engine("none")
         iw, ih = _shape(fig)
         dpi = min(max(480, width) / iw, 24000 / max(iw, ih), 4096 / (iw*w), 4096 / (ih*h),
                   math.sqrt(8_000_000 / (iw*ih*w*h)))

@@ -6,6 +6,7 @@ from itertools import groupby
 
 import numpy as np
 from matplotlib.axes import Axes
+from matplotlib.layout_engine import PlaceHolderLayoutEngine
 from matplotlib.lines import Line2D
 from matplotlib.markers import MarkerStyle
 from matplotlib.transforms import (
@@ -117,13 +118,32 @@ def _style(line):
     )
 
 
-def _batch(items):
+def _verification_runs(items):
+    """Group colored markers only in a discarded replay image.
+
+    Keep every other artist as a boundary. Never use the reordered paths
+    for layout calculations, screen images or exports.
+    """
+    styles = {}
+    for item in items:
+        key = _style(item)
+        if key is None:
+            yield from styles.items()
+            styles.clear()
+            yield None, (item,)
+        else:
+            styles.setdefault(key, []).append(item)
+    yield from styles.items()
+
+
+def _batch(items, ordered=True):
+    runs = groupby(items, _style) if ordered else _verification_runs(items)
     children = []
-    for key, group in groupby(items, _style):
+    for key, group in runs:
         if key is None:
             children.extend(group)
             continue
-        lines = list(group)
+        lines = list(group) if ordered else group
         if len(lines) < 8:
             children.extend(lines)
             continue
@@ -167,7 +187,7 @@ class MarkerBlocks:
 
 
 @contextmanager
-def marker_batches(ax, cache=None):
+def marker_batches(ax, cache=None, ordered=True):
     """Keep the artist tree intact. Only Axes.draw sees the temporary paths."""
     if (
         type(ax) is not Axes
@@ -191,7 +211,7 @@ def marker_batches(ax, cache=None):
             cache[ax] = previous = MarkerBlocks(items)
         children = previous.draw_list()
     else:
-        children = _batch(items)
+        children = _batch(items, ordered)
     if len(children) == len(items):
         yield
         return
@@ -202,15 +222,24 @@ def marker_batches(ax, cache=None):
         del ax.get_children
 
 
+def fixed_layout(fig):
+    """True once no engine can move an axes. tight_layout() leaves an inert placeholder."""
+    layout = fig.get_layout_engine()
+    return layout is None or type(layout) is PlaceHolderLayoutEngine
+
+
 @contextmanager
-def figure_markers(fig, cache=None):
-    """Only batch fixed views with no draw callbacks. Never used for export."""
+def figure_markers(fig, cache=None, *, ordered=True):
+    """Only batch fixed views with no draw callbacks. Never used for export.
+
+    Pass ordered=False only when nothing will read the pixels.
+    """
     with ExitStack() as stack:
         if (
-            fig.get_layout_engine() is None
+            fixed_layout(fig)
             and not fig.legends
             and not fig.canvas.callbacks.callbacks.get("draw_event")
         ):
             for ax in fig.axes:
-                stack.enter_context(marker_batches(ax, cache))
+                stack.enter_context(marker_batches(ax, cache, ordered))
         yield

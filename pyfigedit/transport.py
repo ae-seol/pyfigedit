@@ -1643,6 +1643,7 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
             ticks = axis.get_major_ticks()
             if ticks:
                 tick = ticks[0]
+                first, second = ("bottom", "top") if dim == "x" else ("left", "right")
                 opts = _kw(
                     labelsize=tick.label1.get_fontsize(),
                     labelcolor=tick.label1.get_color(),
@@ -1653,12 +1654,16 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                     direction=tick.get_tickdir(),
                     labelrotation=tick.label1.get_rotation(),
                     pad=tick.get_pad(),
+                    # Older scripts can leave string-valued flags such as 'on'.
+                    # Serialize them as values, never as Python identifiers.
+                    **{
+                        first: tick.tick1line.get_visible(),
+                        second: tick.tick2line.get_visible(),
+                        "label" + first: tick.label1.get_visible(),
+                        "label" + second: tick.label2.get_visible(),
+                    },
                 )
-                a, b = ("bottom", "top") if dim == "x" else ("left", "right")
-                emit(
-                    f"ax.tick_params(axis={dim!r}, {opts}, {a}={tick.tick1line.get_visible()}, "
-                    f"{b}={tick.tick2line.get_visible()}, label{a}={tick.label1.get_visible()}, label{b}={tick.label2.get_visible()})"
-                )
+                emit(f"ax.tick_params(axis={dim!r}, {opts})")
                 grid = tick.gridline
                 if grid.get_visible():
                     emit(
@@ -2132,20 +2137,36 @@ def _capture_live_figure(source):
     return expected, raw
 
 
-def freeze(source, /, *args, out, require_3d=False, _ready=None, _report=None, **options):
-    """Capture a trusted source. require_3d accepts True or required 3D panel gids."""
+def freeze(source, /, *args, out, require_3d=False, cells=None, figure_index=None,
+           _ready=None, _report=None, **options):
+    """Freeze trusted code. Cells and populated figures are numbered from one."""
     from .process import Worker
 
+    is_file = isinstance(source, (str, os.PathLike)) and "\n" not in str(source)
+    notebook = is_file and str(source).lower().endswith(".ipynb")
+    if notebook and not cells:
+        raise ValueError("Choose reviewed notebook cells with cells=[...] or --cells. Count from 1 including Markdown.")
+    if cells is not None:
+        if not notebook:
+            raise ValueError("Use cells only with a Python .ipynb file.")
+        options["cells"] = cells
+    if figure_index is not None:
+        if type(figure_index) is not int or figure_index < 1:
+            raise ValueError("figure_index must be a positive integer, starting at 1.")
+        if not (callable(source) or notebook or
+                (is_file and str(source).lower().endswith((".py", ".pyw"))) or
+                (isinstance(source, str) and "\n" in source)):
+            raise ValueError("Choose a figure by index only when running plotting code.")
     target = Path(out).expanduser().absolute()
     if os.path.lexists(target):
         raise FileExistsError(f"Choose a new output directory. {target} already exists.")
     # Import Matplotlib in the isolated verifier while the source is drawn.
     # It receives only the finished pair and never runs the author's analysis.
     with tempfile.TemporaryDirectory() as root, closing(Worker(root, rendering=True)) as verifier:
-        return _freeze(source, args, target, require_3d, options, verifier, _ready, _report)
+        return _freeze(source, args, target, require_3d, options, verifier, _ready, _report, figure_index)
 
 
-def _freeze(source, args, out, require_3d, options, verifier, ready=None, report=None):
+def _freeze(source, args, out, require_3d, options, verifier, ready=None, report=None, figure_index=None):
     import sys
 
     from .app import Editor, edit
@@ -2169,16 +2190,18 @@ def _freeze(source, args, out, require_3d, options, verifier, ready=None, report
             raise ValueError("Run the source in this editor first.")
         expected = transfer_contract(source.studio.active.result["scene"])
         raw = source.studio.capture(source.studio.active.token)
-    elif (options.keys() <= {"entry", "cwd", "timeout", "files", "arguments", "data"}
+    elif (options.keys() <= {"entry", "cwd", "timeout", "files", "arguments", "data", "cells"}
           and (callable(source) or isinstance(source, (str, os.PathLike))
-               and ("\n" in str(source) or str(source).lower().endswith((".py", ".pyw"))))):
+               and ("\n" in str(source) or str(source).lower().endswith((".py", ".pyw", ".ipynb"))))):
         # A one-shot conversion needs no listener or window for the source.
         from .app import _prepare_studio
 
         studio, _ = _prepare_studio(source, *args, **options)
         with closing(studio):
-            expected, raw = studio._transfer()
+            expected, raw = studio._transfer(figure_index=figure_index)
     else:
+        if figure_index is not None or "cells" in options:
+            raise ValueError("Use a plotting function, script or notebook without an existing layout.")
         with edit(source, *args, **options, block=False, open_browser=False) as session:
             expected, raw = session.studio._transfer()
     if require_3d:
@@ -2207,6 +2230,8 @@ def main(argv=None):
     )
     parser.add_argument("source", type=Path)
     parser.add_argument("--entry", default="")
+    parser.add_argument("--cells", type=int, nargs="+", help="Reviewed code cells in order, from 1 including Markdown.")
+    parser.add_argument("--figure-index", type=int, help="Populated figure in creation order, starting at 1.")
     parser.add_argument("--data", action="append", type=Path, default=[])
     parser.add_argument("--arguments", type=json.loads, default={})
     parser.add_argument("--cwd", type=Path)
@@ -2218,9 +2243,9 @@ def main(argv=None):
     )
     parser.add_argument("--no-browser", action="store_true", help="Print the private local address")
     args = parser.parse_args(argv)
-    if args.source.suffix.lower() not in {".py", ".pyw"}:
+    if args.source.suffix.lower() not in {".py", ".pyw", ".ipynb"}:
         parser.error(
-            "Choose a trusted Python source file. For a project, review and run it in the editor first."
+            "Choose a reviewed Python file or notebook with --cells. Review saved projects in the editor."
         )
     def open_checked(studio, target):
         from .app import _serve
@@ -2235,6 +2260,8 @@ def main(argv=None):
             _ready=open_checked if args.open else None,
             out=args.out,
             entry=args.entry,
+            cells=args.cells,
+            figure_index=args.figure_index,
             arguments=args.arguments,
             files=args.data,
             cwd=args.cwd,

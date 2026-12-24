@@ -1661,6 +1661,18 @@ export function createInspector(host, callbacks = {}) {
     const patches = Object.fromEntries(
       nodes.filter((node) => !same(current(node, key), value)).map((node) => [node.id, { [key]: value }])
     );
+    // The inspector has one grid style. Carry it over when the second
+    // direction is enabled, even if Matplotlib initialized it differently.
+    if (value === true && (key === 'gridX' || key === 'gridY')) {
+      const other = key === 'gridX' ? 'gridY' : 'gridX';
+      for (const node of nodes) {
+        if (!patches[node.id] || !current(node, other)) continue;
+        for (const prop of ['gridcolor', 'gridwidth', 'gridstyle', 'gridalpha']) {
+          const style = current(node, prop);
+          if (style != null) patches[node.id][prop] = style;
+        }
+      }
+    }
     callbacks.onCommit?.(related(patches), `Change ${definition.label}`);
   }
   function resetFields(fields) {

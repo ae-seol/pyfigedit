@@ -241,7 +241,7 @@ def edit(
 
 def _prepare_studio(
     source, /, *args, data=None, arguments=None, files=None, entry="", cwd=None,
-    layout=None, timeout=120, example="spectrum", auto=True,
+    layout=None, timeout=120, example="spectrum", auto=True, cells=None,
 ):
     """Stage inputs identically for conversion and interactive use."""
     ns = dict(data or {})
@@ -252,7 +252,21 @@ def _prepare_studio(
     view = None
     plot_file = None
     path_input = isinstance(source, (str, os.PathLike)) and "\n" not in str(source)
-    if path_input and Path(source).suffix.lower() in (
+    if path_input and Path(source).suffix.lower() == ".ipynb":
+        from .inputs import notebook_source
+
+        if args:
+            raise TypeError("Use named arguments for a notebook.")
+        path = Path(source).expanduser().resolve(strict=True)
+        doc = project({
+            "source": notebook_source(path, cells),
+            "filename": path.with_suffix(".py").name,
+            "name": path.stem,
+            "entry": entry,
+            "cwd": str(cwd or path.parent),
+        })
+        staged = {}
+    elif path_input and Path(source).suffix.lower() in (
         ".csv",
         ".tsv",
         ".dat",
@@ -336,8 +350,16 @@ def _prepare_studio(
                 bytes(value) if isinstance(value, (bytes, bytearray)) else Path(value).read_bytes()
             )
     else:
+        names = set()
         for path in files or ():
             path = Path(path).expanduser()
+            name = os.path.normcase(path.name)
+            if name in names:
+                raise ValueError(
+                    f"Use distinct filenames for staged data ({path.name}). "
+                    "For duplicate names in different folders, preserve the tree and set cwd."
+                )
+            names.add(name)
             staged[path.name] = path.read_bytes()
     # If the caller supplies input copies, relative loaders read those copies
     # in a fresh run directory. Keep sibling imports anchored at the source.

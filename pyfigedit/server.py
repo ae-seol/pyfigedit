@@ -16,6 +16,7 @@ from .source import list_entries
 from .workspace import MAX_BYTES, MAX_TEXT, load_json
 
 STATIC = Path(__file__).resolve().parent / "static"
+_DISCONNECTED = (ConnectionAbortedError, BrokenPipeError, ConnectionResetError, TimeoutError)
 # https://fetch.spec.whatwg.org/#port-blocking
 # A system with a custom ephemeral range can hand out these numbers even on
 # loopback. Port 0 here asks the OS to choose a free port and is never a URL.
@@ -183,8 +184,13 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header(
                 "Content-Disposition", "attachment; filename*=UTF-8''" + quote(name, safe="")
             )
-        self.end_headers()
-        self.wfile.write(raw)
+        # A canceled crop can finish after the browser has closed its socket.
+        # Writes also happen inside the error handlers below.
+        try:
+            self.end_headers()
+            self.wfile.write(raw)
+        except _DISCONNECTED:
+            self.close_connection = True
 
     def _json(self, value, status=200):
         protocol = self.headers.get("X-PyFigEdit-Scene")
@@ -411,7 +417,10 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/selection-png":
             return self._send(studio.selection_png(session, obj["ids"]), "image/png")
         elif path == "/api/detail":
-            crop = studio.detail(session, obj["box"], width, frame=obj.get("frame"))
+            crop = studio.detail(
+                session, obj["box"], width, frame=obj.get("frame"),
+                detail_id=obj.get("detailId"), supersedes=obj.get("supersedes"),
+            )
             if isinstance(crop, dict) and crop.get("stale"):
                 return self._json(
                     {"error": "The figure changed in another window. Reopen the editor link for the latest view."},
@@ -504,8 +513,8 @@ class Handler(BaseHTTPRequestHandler):
     def _handle_request(self):
         try:
             self._route()
-        except (ConnectionAbortedError, BrokenPipeError, ConnectionResetError, TimeoutError):
-            pass
+        except _DISCONNECTED:
+            self.close_connection = True
         except WorkerError as exc:
             self._json(
                 {"error": str(exc), "trace": exc.trace, "log": exc.log, "missing": exc.missing}, 422

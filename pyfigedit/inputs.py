@@ -6,11 +6,64 @@ import ast
 import builtins
 import json
 import keyword
+import re
 import symtable
 import zipfile
 from pathlib import Path
 
 from .workspace import MAX_BYTES
+
+
+def notebook_source(path, cells):
+    """Extract only reviewed Python cells. Numbers match File → Open in the editor."""
+    if not isinstance(cells, (list, tuple)) or not cells:
+        raise ValueError("Select reviewed notebook cells, numbered from 1 including Markdown.")
+    if any(type(i) is not int or i < 1 for i in cells) or list(cells) != sorted(set(cells)):
+        raise ValueError("Use distinct positive cell numbers in notebook order.")
+    if path.stat().st_size > MAX_BYTES:
+        raise ValueError("Notebook exceeds the input size limit.")
+    book = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(book, dict) or book.get("nbformat") != 4 or not isinstance(book.get("cells"), list):
+        raise ValueError("Choose a Jupyter notebook in format 4.")
+    meta = book.get("metadata") or {}
+    if not isinstance(meta, dict) or any(
+        not isinstance(meta.get(key) or {}, dict) for key in ("language_info", "kernelspec")
+    ):
+        raise ValueError("Invalid notebook metadata.")
+    for key, field in (("language_info", "name"), ("kernelspec", "language")):
+        lang = (meta.get(key) or {}).get(field)
+        if lang and not re.fullmatch(r"python(?:\d+(?:\.\d+)*)?", str(lang), re.I):
+            raise ValueError("Only Python notebooks are supported.")
+    parts = []
+    for i in cells:
+        row = book["cells"][i - 1] if i <= len(book["cells"]) else None
+        if not isinstance(row, dict) or row.get("cell_type") != "code":
+            raise ValueError(f"Cell {i} is not a code cell. Count from 1 including Markdown.")
+        text = row.get("source")
+        if isinstance(text, list) and all(isinstance(line, str) for line in text):
+            text = "".join(text)
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError(f"No Python source in cell {i}.")
+        lines = text.splitlines(keepends=True)
+        # Preserve literals in multiline strings. Only skip a display magic
+        # where the Python parser actually found invalid syntax.
+        while True:
+            try:
+                tree = ast.parse("".join(lines), filename=f"Cell {i}")
+                break
+            except SyntaxError as exc:
+                line = (exc.lineno or 1) - 1
+                if line < len(lines) and lines[line].strip() == "%matplotlib inline":
+                    lines[line] = "# " + lines[line]
+                    continue
+                raise ValueError(
+                    f"Cell {i} needs plain Python. Check line {line + 1} for magics or syntax errors."
+                ) from exc
+        if any(isinstance(node, ast.Name) and node.id == "get_ipython" for node in ast.walk(tree)):
+            raise ValueError(f"Cell {i} requires IPython. Use plain plotting cells or freeze a live Figure.")
+        parts.append(f"# %% Cell {i}\n" + "".join(lines))
+    return "\n\n".join(parts) + "\n"
+
 
 AUTO = {
     ".webp": "image",

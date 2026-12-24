@@ -234,7 +234,7 @@ class Studio:
             raise
         return worker, directory, files
 
-    def _transfer(self, *, replay=False, verifier=None):
+    def _transfer(self, *, replay=False, verifier=None, figure_index=None):
         """One-shot conversion in a fresh interpreter, with no interactive session."""
         from .transport import transfer_contract
 
@@ -251,6 +251,7 @@ class Studio:
                 **self._worker_inputs(self.info, directory, files),
                 width=900,
                 transfer="replay" if replay else "capture",
+                figure_index=figure_index,
             )
             contract = transfer_contract(result["scene"], result.get("warnings", ()))
             return contract, None if replay else worker.call("capture", edits={})
@@ -598,7 +599,10 @@ class Studio:
             tiles = self.documents.detail_tiles(current, [0,0,1,1], 4200, ids)
         return current.worker.call("selection_png", ids=ids, tiles=tiles)
 
-    def detail(self, session, box, width, *, frame=None):
+    def detail(self, session, box, width, *, frame=None, detail_id=None, supersedes=None):
+        for token in (detail_id, supersedes):
+            if token is not None and (not isinstance(token, str) or not 1 <= len(token) <= 64):
+                raise ValueError("Invalid zoom request ID.")
         if (not isinstance(box,list) or len(box)!=4
                 or not all(type(v) in (int,float) and 0 <= v <= 1.000001 for v in box)):
             raise ValueError("Invalid zoom region.")
@@ -614,7 +618,8 @@ class Studio:
             if tiles is None:
                 return None
         return current.worker.call(
-            "detail", box=box, width=width, frame=frame, tiles=tiles, optional_detail=True
+            "detail", box=box, width=width, frame=frame, tiles=tiles, optional_detail=True,
+            detail_id=detail_id, supersedes=supersedes,
         )
 
     def measure(self, session):

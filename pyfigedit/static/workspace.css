@@ -256,7 +256,7 @@
   border-bottom: 1px solid var(--border);
   padding: 9px 0;
 }
-.checkpoint-heading, .checkpoint-row, .checkpoint-restore {
+.checkpoint-heading, .checkpoint-row, .checkpoint-preview {
   display: flex;
   align-items: center;
   gap: 7px;
@@ -293,7 +293,17 @@
 }
 .checkpoint-row:hover { background: #e5edff; }
 .checkpoint-row .icon-btn { flex: none; color: #62708a; }
-.checkpoint-restore {
+.checkpoint-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+.checkpoint-restore.btn {
+  grid-column: span 2;
+  color: var(--accent);
+  padding: 4px 6px;
+  font-size: 11px;
+}
+.checkpoint-preview {
   flex: 1;
   min-width: 0;
   padding: 2px;
@@ -303,8 +313,8 @@
   font-size: 12px;
   color: #224b97;
 }
-.checkpoint-restore span { white-space: normal; overflow-wrap: anywhere; }
-.checkpoint-restore small {
+.checkpoint-preview span { white-space: normal; overflow-wrap: anywhere; }
+.checkpoint-preview small {
   display: block;
   font-variant-numeric: tabular-nums;
   color: #536c96;
@@ -348,6 +358,20 @@
 .history-item span {
   flex: 1;
   min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#history-panel .history-item[aria-current="false"]:disabled {
+  background: transparent;
+  color: inherit;
+  cursor: default;
+}
+.saved-history-preview {
+  display: block;
+  margin: auto;
+  width: min(100%, 480px);
+  max-height: 55vh;
+  object-fit: contain;
 }
 .history-preview {
   flex: none;
@@ -364,6 +388,7 @@
 }
 .history-detail {
   display: block;
+  white-space: nowrap;
   margin-top: 3px;
   font-size: 10.5px;
   text-overflow: ellipsis;

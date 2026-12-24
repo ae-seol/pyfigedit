@@ -1,6 +1,6 @@
 """PyFigEdit public API. Importing this module does not choose a Matplotlib backend."""
 
-__version__ = "0.4.9"
+__version__ = "0.4.10"
 
 
 def load_results(database="results.sqlite"):
@@ -91,7 +91,7 @@ def assemble(sources, *, out, **options):
 
 
 def freeze(source, /, *args, out, **options):
-    """Capture a trusted function, existing Figure or .py file as final results plus one renderer."""
+    """Capture a trusted function, Figure, script or selected Python notebook cells as a renderer and data."""
     from .transport import freeze as convert
 
     return convert(source, *args, out=out, **options)

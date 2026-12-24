@@ -81,7 +81,17 @@ class Worker:
         finally:
             self._outbox.put(None)
 
-    def call(self, action, *, optional_detail=False, **params):
+    def _cancel_detail(self):
+        """Caller holds _sending. Only optional screen crops may be interrupted."""
+        if self._drawing_detail and not self.closed:
+            self._drawing_detail = False
+            try:
+                self._process.stdin.write(b"cancel-detail\n")
+                self._process.stdin.flush()
+            except (OSError, ValueError):
+                pass  # Report the disconnected worker below.
+
+    def call(self, action, *, optional_detail=False, detail_id=None, supersedes=None, **params):
         # Only a browser zoom crop can yield. Page assembly and export also
         # request detail tiles and must always get the complete image.
         if optional_detail and action != "detail":
@@ -97,17 +107,20 @@ class Worker:
         ).encode("utf-8")
         if optional_detail:
             if not self._lock.acquire(blocking=False):
-                return None
+                # The browser knows the exact request it no longer needs.
+                # Never interrupt a different view or wait behind an edit.
+                if not detail_id or not supersedes or detail_id == supersedes:
+                    return None
+                with self._sending:
+                    if self._waiting or not isinstance(supersedes, str) or supersedes != self._drawing_detail:
+                        return None
+                    self._cancel_detail()
+                if not self._lock.acquire(timeout=0.12):
+                    return None
         else:
             with self._sending:
                 self._waiting += 1
-                if self._drawing_detail and not self.closed:
-                    self._drawing_detail = False
-                    try:
-                        self._process.stdin.write(b"cancel-detail\n")
-                        self._process.stdin.flush()
-                    except (OSError, ValueError):
-                        pass  # Report the disconnected worker below.
+                self._cancel_detail()
             self._lock.acquire()
         try:
             if self.closed:
@@ -120,7 +133,7 @@ class Worker:
                         return None
                     self._process.stdin.write(payload)
                     self._process.stdin.flush()
-                    self._drawing_detail = optional_detail
+                    self._drawing_detail = (detail_id or True) if optional_detail else False
                 result = self._outbox.get(timeout=self.timeout)
             except queue.Empty as exc:
                 self.close()

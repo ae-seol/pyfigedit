@@ -68,13 +68,15 @@ class Runner:
         paper = None
         if (
             not initial
-            and not module_dir
             and files
             and directory.resolve() == self.folder.resolve()
         ):
-            from .author_cases import identify
+            if not module_dir:
+                from .author_cases import identify
 
-            paper = identify(self.doc, self.folder, files)
+                paper = identify(self.doc, self.folder, files)
+            # Local modules still import from module_dir, but relative data
+            # paths must resolve to private staged copies for scripts too.
             if not paper and not self.doc.get("cwd"):
                 stage_relative_inputs(self.folder, self.doc["source"], files)
         if not directory.is_dir():
@@ -143,6 +145,7 @@ class Runner:
                     {**ns, **variables},
                     module_dir=module_dir,
                     numeric_plots=not paper and kw.get("transfer") != "replay",
+                    figure_index=kw.get("figure_index"),
                 )
             if paper:
                 result.fig._pyfigedit_gallery_key = "paper:" + paper
@@ -186,7 +189,8 @@ class Runner:
                     self._pair = capture(fig, measure_only=True, transient=True)
                 else:
                     FigureEngine._set_resolution(fig, width)
-                    with figure_markers(fig):
+                    # Only errors and coordinates leave this draw, never pixels.
+                    with figure_markers(fig, ordered=False):
                         fig.canvas.draw()
                 integrity = verify_coordinates(fig, baseline, records=transfer_line_records(fig))
             return {

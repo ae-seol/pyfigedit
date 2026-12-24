@@ -186,11 +186,20 @@ class _Capture:
         for owner, name, original in reversed(self.originals):
             setattr(owner, name, original)
 
-    def select(self, result=None):
+    def select(self, result=None, figure_index=None):
         figure = _figure_from(result)
         if figure is not None:
             if not any(item is figure for item in self.created):
                 self.created.append(figure)
+        if figure_index is not None:
+            populated = [item for item in self.created if _has_content(item)]
+            if type(figure_index) is not int or not 1 <= figure_index <= len(populated):
+                raise ValueError(
+                    f"Figure {figure_index} is unavailable. Found {len(populated)} populated "
+                    "figures in creation order, numbered from 1."
+                )
+            return populated[figure_index - 1]
+        if figure is not None:
             return figure
         if self.created:
             return next(
@@ -282,6 +291,7 @@ def build(
     *,
     module_dir="",
     numeric_plots=False,
+    figure_index=None,
 ) -> BuildResult:
     """Build one Figure from trusted source, preserving normal Python diagnostics.
 
@@ -415,10 +425,10 @@ def build(
                 function = env.get(selected)
                 result = _call(function, supplied, external, env)
                 actual_entry = selected
-            figure = capture.select(result)
+            figure = capture.select(result, figure_index)
     for operation, count in capture.outputs.items():
         warnings.append(f"Suppressed {count} {operation}() call(s) while capturing the figure.")
-    if len(capture.created) > 1:
+    if len(capture.created) > 1 and figure_index is None:
         warnings.append(
             f"The source created {len(capture.created)} figures; "
             "the returned figure or the last populated figure was selected."

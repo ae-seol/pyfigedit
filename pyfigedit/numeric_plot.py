@@ -28,7 +28,7 @@ _CLONE = _line_copier()
 
 # Bind these before evaluating the source. Do not bypass a plotting hook
 # installed by the author.
-_RANGE = range
+_ITERATORS = {"range": range, "enumerate": enumerate}
 _UPDATE_UNITS = Axis.update_units
 _SHOWWARNING = warnings.showwarning
 _PLOT = Axes.plot
@@ -82,6 +82,17 @@ def _loop_calls(statements):
 
 
 _UFUNCS = {name: obj for name, obj in vars(np).items() if type(obj) is np.ufunc}
+_NUMBERS = (int, float, bool)
+_TEXT = {str, type(None)}
+# With plain values behind every name, these nodes cannot run user code.
+_DATA_NODES = (
+    ast.Name, ast.Load, ast.BinOp, ast.UnaryOp, ast.operator, ast.unaryop,
+    ast.Subscript, ast.Slice, ast.Tuple,
+)
+_KEYWORD_NODES = (
+    ast.Name, ast.Load, ast.BinOp, ast.UnaryOp, ast.operator, ast.unaryop,
+    ast.Constant, ast.IfExp, ast.Compare, ast.cmpop, ast.JoinedStr, ast.FormattedValue,
+)
 
 
 def _plain_statements(body):
@@ -104,88 +115,92 @@ def _plain_statements(body):
         yield stmt
 
 
+def _numeric(value):
+    return type(value) is np.ndarray and value.dtype.kind in "biuf"
+
+
+def _ids(*expressions):
+    return {n.id for expr in expressions for n in ast.walk(expr) if isinstance(n, ast.Name)}
+
+
+def _reads(expressions, funcs):
+    """Names in numeric expressions, or None if any node might run user code."""
+    for node in (n for expr in expressions for n in ast.walk(expr)):
+        if isinstance(node, ast.Attribute):
+            if (
+                not isinstance(node.value, ast.Name)
+                or node.value.id != "np"
+                or node.attr not in _UFUNCS
+            ):
+                return None
+            funcs.add(node.attr)
+        elif isinstance(node, ast.Call):
+            if node.keywords or not isinstance(node.func, ast.Attribute):
+                return None
+        elif isinstance(node, ast.Constant):
+            if type(node.value) not in _NUMBERS:
+                return None
+        elif not isinstance(node, _DATA_NODES):
+            return None
+    return _ids(*expressions)
+
+
 def _pure_plan(loop):
     """Recognize a counted loop of numeric assignments and one final plot.
 
     No access to the axes or any artists is permitted between calls. Unknown
     operators, mutable inputs, other Python calls and nested loops take the
-    ordinary path with immediate limit updates.
+    ordinary path with immediate limit updates. The header may hold any
+    expression. It runs once, before deferral, and loop() checks its value.
     """
     it = loop.iter
+    targets = loop.target.elts if isinstance(loop.target, ast.Tuple) else [loop.target]
+    *body, last = list(_plain_statements(loop.body)) or [None]
     if (
         loop.orelse
-        or not isinstance(loop.target, ast.Name)
         or not isinstance(it, ast.Call)
         or not isinstance(it.func, ast.Name)
-        or it.func.id != "range"
-        or it.keywords
-        or not all(isinstance(a, (ast.Constant, ast.Name)) for a in it.args)
+        or (it.func.id, len(targets)) not in (("range", 1), ("enumerate", 2))
+        or not all(isinstance(t, ast.Name) for t in targets)
+        or not isinstance(last, ast.Expr)
+        or not _candidate(last.value)
     ):
         return None
-    statements = list(_plain_statements(loop.body))
-    if not statements or not isinstance(statements[-1], ast.Expr):
-        return None
-    call = statements[-1].value
-    if not _candidate(call) or any(
-        not isinstance(kw.value, ast.Constant) for kw in call.keywords
-    ):
-        return None
-    writes = {loop.target.id}
-    reads, funcs, expressions = set(), set(), []
-    for stmt in statements[:-1]:
+    call = last.value
+    index, computed = targets[0].id, {t.id for t in targets[1:]}
+    funcs, inputs, scalars = set(), set(), set()
+    for stmt in body:
         if (
             not isinstance(stmt, ast.Assign)
             or len(stmt.targets) != 1
             or not isinstance(stmt.targets[0], ast.Name)
+            or (names := _reads([stmt.value], funcs)) is None
         ):
             return None
-        target = stmt.targets[0].id
-        if target in writes or any(
-            isinstance(n, ast.Name) and n.id == target
-            for expr in expressions + [stmt.value]
-            for n in ast.walk(expr)
+        inputs |= names - computed - {index}
+        computed.add(stmt.targets[0].id)
+    if (names := _reads(call.args, funcs)) is None:
+        return None
+    inputs |= names - computed - {index}
+    for kw in call.keywords:
+        nodes = list(ast.walk(kw.value))
+        names = _ids(kw.value)
+        # The helper reads every outer name, but a conditional may skip one that
+        # was never bound. Inside a conditional, allow only the loop index.
+        tests = [n for n in nodes if isinstance(n, (ast.IfExp, ast.Compare))]
+        if (
+            not all(isinstance(n, _KEYWORD_NODES) for n in nodes)
+            or names & computed
+            or _ids(*tests) - {index}
+            # One template serves the whole batch. Only IDs and labels may vary.
+            or (index in names and kw.arg not in ("gid", "label"))
         ):
             return None
-        writes.add(target)
-        expressions.append(stmt.value)
-    if writes & {call.func.value.id, "range", "np"}:
+        scalars |= names - {index}
+    # Reject a name read before its assignment, and a rebound axes or NumPy.
+    if (inputs | {call.func.value.id, "np"}) & (computed | {index}):
         return None
-    for expr in [*expressions, *it.args, *call.args]:
-        for node in ast.walk(expr):
-            if isinstance(node, ast.Name):
-                reads.add(node.id)
-            elif isinstance(node, ast.Call):
-                if not isinstance(node.func, ast.Attribute) or node.keywords:
-                    return None
-            elif isinstance(node, ast.Attribute):
-                if (
-                    not isinstance(node.value, ast.Name)
-                    or node.value.id != "np"
-                    or node.attr not in _UFUNCS
-                ):
-                    return None
-                funcs.add(node.attr)
-            elif isinstance(node, ast.Constant):
-                if type(node.value) not in (int, float, bool):
-                    return None
-            elif not isinstance(
-                node,
-                (
-                    ast.Load,
-                    ast.BinOp,
-                    ast.UnaryOp,
-                    ast.operator,
-                    ast.unaryop,
-                    ast.Subscript,
-                    ast.Slice,
-                    ast.Tuple,
-                ),
-            ):
-                return None
-    if "np" in reads and not funcs:
-        return None
-    names = ["range"] + (["np"] if funcs else []) + sorted(reads - writes - {"np"})
-    return call, names, funcs
+    return call, funcs, sorted(scalars), sorted(inputs - scalars)
 
 
 def prepare_plot_loops(tree, env, source):
@@ -227,10 +242,16 @@ def prepare_plot_loops(tree, env, source):
             name = prefix + str(len(env))
             if plan and plan[0] is call:
                 grouped[loop] = name
-                env[name] = _GroupedPlot(plan[2])
+                header = loop.iter
+                env[name] = _GroupedPlot(plan[1], _ITERATORS[header.func.id])
+                # Scope below fills in the source locations of these nodes.
+                header.args.insert(0, header.func)
+                header.func = ast.Attribute(
+                    value=ast.Name(id=name, ctx=ast.Load()), attr="loop", ctx=ast.Load()
+                )
                 call.args.extend(
-                    ast.copy_location(ast.Name(id=k, ctx=ast.Load()), call.func)
-                    for k in plan[1]
+                    ast.Tuple(elts=[ast.Name(id=k, ctx=ast.Load()) for k in names], ctx=ast.Load())
+                    for names in plan[2:]
                 )
             else:
                 env[name] = _NumericPlot()
@@ -315,12 +336,13 @@ class _NumericPlot:
 
     def __call__(self, method, x, y, /, **kw):
         self.hits += 1
+        # A group may only start from a template this very call has validated.
+        self.style = None
         if (
             self.hits < 16
             or type(method) is not types.MethodType
             or method.__func__ is not _PLOT
-            or type(kw.get("label")) not in (str, type(None))
-            or type(kw.get("gid")) not in (str, type(None))
+            or not {type(kw.get("label")), type(kw.get("gid"))} <= _TEXT
             or any(
                 type(v) not in (str, bool, int, float)
                 for k, v in kw.items() if k not in ("label", "gid")
@@ -402,14 +424,24 @@ class _NumericPlot:
 class _GroupedPlot(_NumericPlot):
     """Batch only the data-limit reduction, with one real artist per call."""
 
-    def __init__(self, funcs):
+    def __init__(self, funcs, iterator):
+        # Keep the warm-up count across panels, as an ordinary loop does. Each
+        # ungrouped call checks stored templates against its axes and rcParams.
+        super().__init__()
         self.funcs = funcs
+        self.iterator = iterator
 
     def __enter__(self):
-        super().__init__()
         self.pending = []
         self.active = None
-        self.allowed = True
+        self.allowed = False
+
+    def loop(self, iterator, /, *args, **kw):
+        """Evaluate the header once, as written, and check what it iterates."""
+        self.allowed = iterator is self.iterator and (
+            iterator is _ITERATORS["range"] or (bool(args) and _numeric(args[0]))
+        )
+        return iterator(*args, **kw)
 
     def _flush(self):
         if self.pending:
@@ -425,27 +457,16 @@ class _GroupedPlot(_NumericPlot):
                 self.active = None
             self.allowed = False
 
-    def _plain(self, values):
-        if (
-            values[0] is not _RANGE
-            or np.geterrcall() is not None
-            or warnings.showwarning is not _SHOWWARNING
-        ):
-            return False
-        if self.funcs:
-            if values[1] is not np or any(
-                vars(np).get(f) is not _UFUNCS[f] for f in self.funcs
-            ):
-                return False
-            values = values[1:]
-        return all(
-            type(v) in (int, float, bool)
-            or type(v) is np.ndarray
-            and v.dtype.kind in "biuf"
-            for v in values[1:]
+    def _plain(self, scalars, inputs):
+        return (
+            np.geterrcall() is None
+            and warnings.showwarning is _SHOWWARNING
+            and all(vars(np).get(f) is _UFUNCS[f] for f in self.funcs)
+            and all(type(v) in (*_NUMBERS, str) for v in scalars)
+            and all(v is np or type(v) in _NUMBERS or _numeric(v) for v in inputs)
         )
 
-    def __call__(self, method, x, y, /, *values, **kw):
+    def __call__(self, method, x, y, scalars, inputs, /, **kw):
         if self.active is not None:
             if (
                 type(method) is types.MethodType
@@ -455,6 +476,7 @@ class _GroupedPlot(_NumericPlot):
                 and x.shape == y.shape == self.shape
                 and x.dtype == self.xdtype
                 and y.dtype == self.ydtype
+                and {type(kw.get("label")), type(kw.get("gid"))} <= _TEXT
             ):
                 ax = self.state[0]
                 line = self._clone(ax, x, y, kw)
@@ -466,7 +488,7 @@ class _GroupedPlot(_NumericPlot):
             self.__exit__(None, None, None)
         result = super().__call__(method, x, y, **kw)
         if self.allowed and self.style is not None:
-            self.allowed = self._plain(values)
+            self.allowed = self._plain(scalars, inputs)
             if self.allowed:
                 self.shape, self.xdtype, self.ydtype = x.shape, x.dtype, y.dtype
                 self.active = defer_collection(True)

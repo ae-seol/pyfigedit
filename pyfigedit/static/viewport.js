@@ -160,12 +160,13 @@ export function createViewport(host, callbacks = {}) {
     for (const tile of details) owner.URL.revokeObjectURL(tile.img.src);
     details.length = 0;
   }
-  function reuseDetail(visible, target) {
+  function coversDetail({ box: [a, b, u, v], resolution }, visible, target) {
     const [x, y, w, h] = visible;
-    const i = details.findIndex(({ box: [a, b, u, v], resolution }) =>
-      a <= x + 1e-9 && b <= y + 1e-9 && a + u >= x + w - 1e-9 &&
-      b + v >= y + h - 1e-9 && resolution >= target - 1
-    );
+    return a <= x + 1e-9 && b <= y + 1e-9 && a + u >= x + w - 1e-9 &&
+      b + v >= y + h - 1e-9 && resolution >= target - 1;
+  }
+  function reuseDetail(visible, target) {
+    const i = details.findIndex(tile => coversDetail(tile, visible, target));
     if (i < 0) return false;
     if (i) details.unshift(details.splice(i, 1)[0]);
     showDetail(details[0].img);
@@ -191,17 +192,22 @@ export function createViewport(host, callbacks = {}) {
     // decoded. Overscan also covers small pans without another Agg render.
     const box = crop(80);
     detailTimer = owner.setTimeout(async () => {
-      if (detailJob) await detailJob;
+      const detailId = owner.crypto?.randomUUID?.();
+      if (detailJob && (!detailId || coversDetail(detailJob, visible, target)))
+        await detailJob.promise;
       if (version !== detailRevision || gesture || destroyed || reuseDetail(visible, target)) return;
-      detailJob = loadDetail(box, Math.ceil(target * 1.2), state.scene, version, attempt);
-      await detailJob;
-      detailJob = null;
+      const job = { detailId, box, resolution: Math.ceil(target * 1.2) };
+      const supersedes = detailJob?.detailId;
+      detailJob = job;
+      job.promise = loadDetail(box, job.resolution, state.scene, version, attempt, { detailId, supersedes });
+      await job.promise;
+      if (detailJob === job) detailJob = null;
     }, 76 * 2 ** Math.min(attempt, 4));
   }
-  async function loadDetail(box, resolution, scene, version, attempt) {
+  async function loadDetail(box, resolution, scene, version, attempt, request) {
     let url;
     try {
-      const blob = await callbacks.onDetail(box, resolution, scene);
+      const blob = await callbacks.onDetail(box, resolution, scene, request);
       if (state.scene !== scene || destroyed || blob === false) return;
       if (!blob || blob.size === 0) {
         // A busy worker can yield several times. Back off without stalling

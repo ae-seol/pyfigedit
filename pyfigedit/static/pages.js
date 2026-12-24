@@ -229,23 +229,39 @@ export async function historyPreview(image) {
 
 const pinnedSections = new WeakMap();
 
+function savedPreview(label, src) {
+  return modal(label, (body, controls, done) => {
+    const image = el('img', 'saved-history-preview');
+    image.src = src;
+    image.alt = label;
+    body.append(image);
+    controls.append(button('Close', 'btn secondary', () => done(null)));
+  });
+}
+
 function pinnedRows(actions) {
-  const { checkpoints, pin, restore, remove } = actions;
-  if (pinnedSections.has(checkpoints)) return pinnedSections.get(checkpoints);
+  const { checkpoints, pin, restore, remove, previewOnly } = actions;
+  const cached = pinnedSections.get(checkpoints);
+  if (cached && cached.previewOnly === previewOnly) return cached.section;
   const section = el('section', 'checkpoint-section');
-  pinnedSections.set(checkpoints, section);
+  pinnedSections.set(checkpoints, { section, previewOnly });
   const heading = el('div', 'checkpoint-heading');
-  const add = button('Pin checkpoint', 'btn quiet checkpoint-add', pin, 'plus', 14);
-  add.title = 'Pin the current layout and preview · Ctrl+S';
-  heading.append(el('strong', '', 'Pinned (' + checkpoints.length + ')'), add);
-  section.append(heading, el('p', 'checkpoint-hint',
-    'Ctrl+S pins a layout and preview in this tab. Save the project (Ctrl+Shift+S) to keep them after closing.'));
+  heading.append(el('strong', '', 'Pinned (' + checkpoints.length + ')'));
+  if (!previewOnly) {
+    const add = button('Pin checkpoint', 'btn quiet checkpoint-add', pin, 'plus', 14);
+    add.title = 'Pin the current layout and preview · Ctrl+S';
+    heading.append(add);
+  }
+  section.append(heading, el('p', 'checkpoint-hint', previewOnly
+    ? 'Saved history · Select a thumbnail to preview. Review and run the source to restore edits.'
+    : 'Ctrl+S pins a layout and preview in this tab. Save the project (Ctrl+Shift+S) to keep them after closing.'));
   if (!checkpoints.length) return section;
   const list = el('div', 'checkpoint-list');
   for (const point of [...checkpoints].reverse()) {
     const row = el('div', 'checkpoint-row');
-    const open = button(point.label, 'checkpoint-restore', () => restore(point));
-    open.title = 'Restore this layout on the current data · ' + point.label;
+    const open = button(point.label, 'checkpoint-preview', () => savedPreview(point.label, point.thumbnail));
+    open.title = 'Preview ' + point.label;
+    open.setAttribute('aria-label', open.title);
     const split = point.label.lastIndexOf(' · ');
     const name = split < 0 ? point.label : point.label.slice(0, split);
     const time = split < 0 ? '' : point.label.slice(split + 3);
@@ -254,6 +270,9 @@ function pinnedRows(actions) {
     preview.alt = '';
     preview.src = point.thumbnail;
     open.prepend(preview);
+    row.append(open);
+    list.append(row);
+    if (previewOnly) continue;
     const rename = button('Rename ' + point.label, 'icon-btn', async () => {
       const result = await modal('Rename checkpoint', (body, controls, done) => {
         const { holder, input } = field('Checkpoint name', name);
@@ -269,8 +288,12 @@ function pinnedRows(actions) {
       if (result && result !== name) actions.rename(point, result + (time ? ' · ' + time : ''));
     }, 'pencil', 14);
     const drop = button('Remove ' + point.label, 'icon-btn', () => remove(point), 'trash-2', 14);
-    row.append(open, rename, drop);
-    list.append(row);
+    const apply = button('Restore', 'btn quiet checkpoint-restore', () => restore(point));
+    apply.title = 'Restore this layout on the current data · ' + point.label;
+    apply.setAttribute('aria-label', 'Restore ' + point.label);
+    const commands = el('div', 'checkpoint-actions');
+    commands.append(apply, rename, drop);
+    row.append(commands);
   }
   section.append(list);
   return section;
@@ -281,12 +304,14 @@ export function historyRows(host, states, labels, current, thumbnails, choose, a
   head.append(el('strong', '', 'Edit history'), el('span', '', String(states.length - 1)));
   const list = el('div', 'history-list');
   states.forEach(({ doc }, index) => {
-    const row = button(labels[index], 'history-item', () => choose(index));
+    const row = button(labels[index], 'history-item', () =>
+      actions.previewOnly ? savedPreview(labels[index], thumbnails.get(doc)) : choose(index));
+    row.title = labels[index];
     const number = el('small', '', String(index).padStart(2, '0'));
     if (thumbnails.has(doc)) {
       const thumb = el('img', 'history-preview');
       thumb.alt = '';
-      thumb.title = 'Preview at edit time · Restore applies the layout to the current data';
+      thumb.title = actions.previewOnly ? 'Preview saved edit' : 'Preview at edit time · Restore applies the layout to the current data';
       thumb.src = thumbnails.get(doc);
       row.prepend(thumb);
     }
@@ -324,7 +349,7 @@ export function historyRows(host, states, labels, current, thumbnails, choose, a
         row.querySelector('span').append(caption);
       }
     }
-    row.disabled = index === current;
+    row.disabled = actions.previewOnly ? !thumbnails.has(doc) : index === current;
     list.append(row);
   });
   const pins = pinnedRows(actions);

@@ -343,10 +343,10 @@ const viewportEvents = {
     if (session && !running && !writing && !pump && !commitJob)
       return api('layers', { session, ids });
   },
-  onDetail: (box, width, source) => {
+  onDetail: (box, width, source, request) => {
     if (source !== scene || !session || staleDetails.has(source)) return false;
     if (!running && !writing && !converting && !pump && !commitJob && !previewJob)
-      return api('detail', { session, frame: source.frame, box, width }, { blob: true }).catch(err => {
+      return api('detail', { session, frame: source.frame, box, width, ...request }, { blob: true }).catch(err => {
         if (err.status === 409 && source === scene) {
           staleDetails.add(source);
           recordResult({ warnings: [err.message] }, 'Zoom');
@@ -371,7 +371,7 @@ const viewportEvents = {
   onView: (data) => {
     if (paper.active()) return;
     view = data;
-    $('zoom-value').textContent = Math.round(data.zoom * 100) + '%';
+    $('zoom-value').textContent = !hasScene() && reviewImage ? 'Fit' : Math.round(data.zoom * 100) + '%';
   },
   onPointer(point) {
     const fig = nodes.get('fig')?.props;
@@ -494,7 +494,8 @@ const dock = createDock({
 
 function markDirty() {
   $('dirty-mark').hidden = !dirty();
-  $('history').title = 'Pin checkpoint · Ctrl+S' + (checkpoints.length ? ' · ' + checkpoints.length + ' pinned' : '');
+  $('history').title = (hasScene() ? 'History · Ctrl+S pins a checkpoint' : 'View saved history') +
+    (checkpoints.length ? ' · ' + checkpoints.length + ' pinned' : '');
   document.title =
     doc.name + ' · ' + (document.documentElement.dataset.appTitle || 'PyFigEdit') + ' · ' + location.port;
   const tabs = listedTabs();
@@ -525,7 +526,11 @@ function controls() {
   defaultTools.firstElementChild.hidden = !Object.keys(config.defaults?.style || {}).length;
   const active = hasScene(),
     busy = running || writing;
-  $('history').disabled = busy || !active;
+  const savedHistory = !active && !!(checkpoints.length || undo.length || redo.length);
+  $('history').disabled = busy || (!active && !savedHistory);
+  const savedPreview = !active && !!reviewImage && !paper.active();
+  for (const id of ['zoom', 'zoom-in', 'zoom-out', 'fit']) $(id).disabled = savedPreview;
+  if (!paper.active()) $('zoom-value').textContent = savedPreview ? 'Fit' : Math.round(view.zoom * 100) + '%';
   $('run').hidden = !!doc.sheet;
   $('linked-actions').inert = busy || booting || switching;
   $('fit-labels').disabled = busy || rendering || switching;
@@ -592,7 +597,12 @@ function controls() {
   $('doc-name').disabled = busy;
   $('group-menu').disabled = $('align-menu').disabled = $('panel-labels').disabled = !active;
   for (const id of ['range-menu', 'annotation-menu', 'proof']) $(id).disabled = !active || busy || converting;
-  for (const id of ['left', 'right']) $(id).inert = busy || !active;
+  $('left').inert = busy || !active;
+  $('right').inert = busy || (!active && !savedHistory);
+  // A saved project can expose its existing previews before running Python.
+  // Leave editing and style controls unavailable until there is a live scene.
+  $('style-tab').disabled = !active;
+  for (const id of ['props-scroll', 'style-panel', 'paper-controls']) $(id).inert = !active;
   views.host.inert = busy || !active || converting;
   views.tools(displayedTool(), undo.length, redo.length, busy, active);
   const spatial = dimensions(rangeReference()).length === 3;
@@ -1149,7 +1159,8 @@ async function addCheckpoint() {
   if (tab !== activeTab || token !== session || closed) return;
   const lastNumber = checkpoints.reduce((max, point) =>
     Math.max(max, Number(/^Checkpoint (\d+)/.exec(point.label)?.[1]) || 0), checkpoints.length);
-  const label = 'Checkpoint ' + (lastNumber + 1) + ' · ' + new Date().toLocaleTimeString('en-GB', { hour12: false });
+  const label = 'Checkpoint ' + (lastNumber + 1) + ' · ' +
+    new Date().toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'medium', hour12: false });
   checkpoints = [...checkpoints, { ...state, label, thumbnail }];
   repeatingNudge = false;
   markDirty();
@@ -1235,9 +1246,9 @@ function drawHistory() {
       queueCommit('Restore · ' + labels[next]);
     }),
     {
-      checkpoints, pin: safe(pinCheckpoint), restore: safe(restoreCheckpoint),
+      checkpoints, previewOnly: !hasScene(), pin: safe(pinCheckpoint), restore: safe(restoreCheckpoint),
       rename: renameCheckpoint, remove: safe(removeCheckpoint),
-      nameFor: id => nodes.get(id)?.displayName || nodes.get(id)?.name,
+      nameFor: id => nodes.get(id)?.displayName || nodes.get(id)?.name || doc.anchors?.[id]?.[1],
     }
   );
 }
@@ -2844,6 +2855,7 @@ function updatePageUI() {
     const title = $('properties').querySelector('.pi-empty p');
     if (title) {
       title.textContent = reviewImage ? 'Saved preview' : 'Ready to run';
+      if (checkpoints.length) title.textContent += ' · ' + checkpoints.length + ' pinned in History';
       title.nextElementSibling.textContent = reviewImage
         ? 'The project includes Python code. Running it restores editable layers and enables export.'
         : 'Run the source to edit figure properties.';
@@ -3069,13 +3081,14 @@ async function save(all = !separateReference(), filename = '') {
         other.dock.savedDraft = other.dock.draft;
       }
     }
-    toast(
-      'Saved .pyfig.zip · ' +
-        rows.length +
-        (rows.length === 1 ? ' tab' : ' tabs') +
-        ' · Includes edit history',
-      'ok'
-    );
+    const notes = ['Project download · ' + name];
+    if (rows.length === 1) {
+      if (checkpoints.length) notes.push(checkpoints.length + ' pinned');
+      if (undo.length || redo.length) notes.push('Includes edit history');
+      if (!sourceDirty && hasScene() && scene.integrity?.checked && scene.integrity.complete !== false)
+        notes.push('Plotted values unchanged');
+    } else notes.push(rows.length + ' tabs');
+    toast(notes.join(' · '), 'ok');
   }, 'Saving project');
 }
 async function openLayout(file) {

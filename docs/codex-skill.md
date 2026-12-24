@@ -18,6 +18,8 @@ The installer uses the [Codex plugin format](https://developers.openai.com/plugi
 - `convert_figure` runs a reviewed plot with its final inputs and returns `figure.py` and `results.sqlite` after an independent replay. No editor opens. Set `require_3d=true` to reject a flat projection.
 - `pyfigedit_status` reports the local editor and Python versions.
 
+For a notebook, ask for the plot by title or output filename. Codex can inspect cell sources without running the notebook, then pass only reviewed Python cells as `cells=[3, 6]`. Cell numbers start at 1 and include Markdown. For scripts that create several figures, `figure_index=2` selects the second populated figure in creation order. This selects the result after running the supplied code. See [targeted conversion](../skills/pyfigedit/references/authoring.md#targeted-conversion) for examples.
+
 ## Updates
 
 Save your work, choose **File → Quit editor**, then send `Install https://github.com/ae-seol/pyfigedit` in Codex again. Codex gets the [current installer](https://raw.githubusercontent.com/ae-seol/pyfigedit/main/install.py) from the official `main` branch. The installer finds the existing checkout through the skill's installation record, even if you chose a different folder name.
