@@ -34,7 +34,7 @@ def build():
     interface = {
         "displayName": "PyFigEdit",
         "shortDescription": "Edit local Matplotlib figures",
-        "longDescription": "Launch the local figure editor for a Python figure, SQLite results, or a saved project.",
+        "longDescription": "Open a local plot or project for editing, or convert a reviewed Matplotlib script and its data once to a verified Python and SQLite pair.",
         "category": "Scientific Research",
         "defaultPrompt": "Open the current figure in PyFigEdit and give me its local link.",
         "capabilities": ["Interactive"],
@@ -141,7 +141,7 @@ def check_server():
     tools = {t["name"] for t in listing["tools"]}
     if (
         hello["serverInfo"]["version"] != __version__
-        or tools != {"pyfigedit_status", "open_figure"}
+        or tools != {"pyfigedit_status", "open_figure", "convert_figure"}
         or json.loads(status["content"][0]["text"])["version"] != __version__
     ):
         raise RuntimeError("MCP health check failed")

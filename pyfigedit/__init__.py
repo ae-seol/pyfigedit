@@ -1,6 +1,6 @@
 """PyFigEdit public API. Importing this module does not choose a Matplotlib backend."""
 
-__version__ = "0.4.8"
+__version__ = "0.4.9"
 
 
 def load_results(database="results.sqlite"):

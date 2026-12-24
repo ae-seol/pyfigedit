@@ -29,6 +29,11 @@
   will-change: transform;
   pointer-events: none;
 }
+/* A permanent transform hint can rasterize a decoded crop at the old
+   paper scale, then stretch it a second time. */
+.pfe-vp-paper:has(> .pfe-vp-detail) {
+  will-change: auto;
+}
 .pfe-vp-image {
   display: block;
   width: 100%;

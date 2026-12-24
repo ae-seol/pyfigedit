@@ -12,7 +12,11 @@ You need Git, Python 3.10 or later and the Codex CLI. [AGENTS.md](../AGENTS.md) 
 
 The first install creates a checkout under the Codex home in `tools/pyfigedit`. Running the installer from an existing official main checkout uses that folder for a first install. The checkout owns `.venv` and the generated marketplace in `.pyfigedit/marketplace`. The user skill lives under `$CODEX_HOME/skills/pyfigedit` or `~/.codex/skills/pyfigedit`. Its location pointer keeps the launcher independent of the caller's working directory. Keep the checkout where it was installed.
 
-The installer uses the [Codex plugin format](https://developers.openai.com/plugins/build/plugins) and the [local marketplace layout](https://github.com/openai/plugins/blob/main/.agents/plugins/marketplace.json). It registers a local stdio process with two tools, `pyfigedit_status` and `open_figure`. The second tool launches a separate loopback editor, checks its bootstrap response and returns a private URL. Project files always open in review mode. A Python file opens in review mode by default.
+The installer uses the [Codex plugin format](https://developers.openai.com/plugins/build/plugins) and the [local marketplace layout](https://github.com/openai/plugins/blob/main/.agents/plugins/marketplace.json). The local plugin provides three tools.
+
+- `open_figure` launches the editor and returns a private URL. Projects always open for review. Python files open for review by default.
+- `convert_figure` runs a reviewed plot with its final inputs and returns `figure.py` and `results.sqlite` after an independent replay. No editor opens. Set `require_3d=true` to reject a flat projection.
+- `pyfigedit_status` reports the local editor and Python versions.
 
 ## Updates
 

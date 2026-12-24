@@ -394,7 +394,10 @@ export function createDock(actions) {
       badge.textContent = files.length + ' data ' + (files.length === 1 ? 'file' : 'files') + ' attached';
       badge.title = files.map((f) => f.name).join('\n');
     }
-    if (files.some((f) => f.name === runtimeMissing)) runtimeMissing = '';
+    if (runtimeMissing && files.some((f) => f.name === runtimeMissing)) {
+      runtimeMissing = '';
+      $('notices').querySelectorAll('[data-scope="missing"]').forEach(n => n.remove());
+    }
     showMapping();
     const notices = files.filter((f) => ['CREDIT.txt', 'LICENSE-MIT.txt'].includes(f.name)).length;
     $('data-count').textContent = String(files.length - notices);
@@ -585,6 +588,7 @@ export function createDock(actions) {
   }
   function clearLog() {
     $('log-list').replaceChildren();
+    $('notices').querySelectorAll('[data-scope="log"]').forEach(n => n.remove());
     $('log-count').hidden = true;
     outputsSeen = 0;
   }
@@ -714,6 +718,7 @@ export function createDock(actions) {
       draft: draftFields(),
       logs: [...$('log-list').children],
       outputsSeen,
+      logClass: $('log-count').className,
       height: dock.style.getPropertyValue('--height'),
     };
   }
@@ -733,6 +738,7 @@ export function createDock(actions) {
     savedDraft = state.savedDraft;
     $('log-list').replaceChildren(...state.logs);
     outputsSeen = state.outputsSeen;
+    $('log-count').className = state.logClass || 'counter';
     $('log-count').textContent = String(outputsSeen);
     $('log-count').hidden = !outputsSeen;
     ignoreDirty = false;

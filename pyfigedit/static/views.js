@@ -1,5 +1,5 @@
 import { createCamera } from './camera.js';
-import { $, button, el, menu, setPressed, toast } from './ui.js';
+import { $, button, el, menu, modal, setPressed, toast } from './ui.js';
 import { icon } from './icons.js';
 import { createViewport } from './viewport.js';
 import { createInspector } from './inspector.js';
@@ -205,7 +205,7 @@ export function createViews(events) {
       current.canvas.removeAttribute('id');
       current.section.dataset.active = 'false';
       if (current !== preferred && current.key !== key)
-        current.vp.setState({ tool: 'select', selection: [], drill: null });
+        current.vp.setState({ tool: 'select', selection: [], drill: null, documentId: null });
     }
     if (!preferred || preferred.win) visit(key);
     const paired = splitPage && panes.has(splitPage.left) && panes.has(splitPage.right);
@@ -252,6 +252,9 @@ export function createViews(events) {
         .map(p => p.sourceTab));
       splitPage.run.hidden = !pending.size || current === splitPage.right;
       splitPage.run.disabled = busy;
+      splitPage.origin = byId.get(splitPage.page)?.splitOrigin;
+      const original = events.parked(splitPage.origin);
+      splitPage.preview.hidden = !(original?.scene?.image || original?.sourceView);
       splitPage.run.textContent = 'Run linked figures (' + pending.size + ')';
       splitPage.run.setAttribute('aria-label', splitPage.run.textContent);
     }
@@ -260,7 +263,8 @@ export function createViews(events) {
     for (const p of [...panes, ...windows.values()]) {
       const row = byId.get(p.key);
       if (!row) continue;
-      const title = row.name + (row.dirty ? ' •' : '');
+      const title = row.name + (row.dirty ? ' •' : '') +
+        (row.splitOrigin && (splitPage?.page !== row.id || splitPage.preview.hidden) ? ' · Original kept' : '');
       if (p.label.textContent !== title || p.section.dataset.key !== p.key) {
         p.section.dataset.key = p.key;
         p.label.replaceChildren(
@@ -349,6 +353,7 @@ export function createViews(events) {
     if (splitPage && (p === splitPage.left || p === splitPage.right)) {
       splitPage.bar.remove();
       splitPage.run.remove();
+      splitPage.preview.remove();
       splitPage = null;
     }
   }
@@ -373,8 +378,25 @@ export function createViews(events) {
     const run = button('Run linked figures', 'btn primary split-run', () => events.runPage(page));
     run.dataset.viewAction = '';
     run.title = 'Run the remaining linked figures after reviewing their Python';
-    right.label.after(run);
-    splitPage = { page, sources, left, right, bar, run };
+    const preview = button('View original', 'btn secondary split-run', () => {
+      const original = events.parked(splitPage?.origin);
+      const image = original?.scene?.image || original?.sourceView;
+      if (!image) return;
+      modal('Original figure · ' + original.doc.name, (body, actions, done) => {
+        const img = el('img');
+        img.src = image;
+        img.alt = 'Full figure before splitting';
+        img.style.cssText = 'width:100%;max-height:58vh;object-fit:contain';
+        body.append(img, el('p', 'note',
+          'This is the full figure before splitting. Merge applies your edits and brings back the other panels.'));
+        actions.append(button('Back to editing', 'btn primary', () => done(null)));
+      }, { wide: true });
+    }, 'eye', 14);
+    preview.title = 'See the full figure before splitting. Merge to return with your edits.';
+    preview.dataset.viewAction = '';
+    preview.hidden = true;
+    right.label.after(preview, run);
+    splitPage = { page, sources, left, right, bar, run, preview };
   }
 
   function split(key, edge, target = lastMain) {

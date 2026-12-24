@@ -2027,11 +2027,13 @@ def capture(fig, edits=None, *, preserve_ids=False, points=False, panel_view=Non
         return buf.getvalue()
 
 
-def transfer_contract(scene):
+def transfer_contract(scene, warnings=()):
     return {
         "digest": scene["integrity"]["digest"],
+        "checked": scene["integrity"].get("checked"),
         "views": scene.get("nativeViews", []),
         "notice": scene.get("projectionNotice", ""),
+        "warnings": warnings,
     }
 
 
@@ -2054,7 +2056,7 @@ def check_transfer(expected, actual):
         )
 
 
-def write_pair(raw, out, expected=None, *, verifier=None, ready=None):
+def write_pair(raw, out, expected=None, *, verifier=None, ready=None, report=None):
     """Commit the two outputs together after a clean replay. Never replace user files."""
     from .studio import Studio
 
@@ -2082,8 +2084,19 @@ def write_pair(raw, out, expected=None, *, verifier=None, ready=None):
             # --open keeps this independent verification interpreter alive.
             # It receives only the generated pair, never the author's globals.
             frame = check.run(_renderer=verifier)
-            actual = transfer_contract(frame["scene"])
+            actual = transfer_contract(frame["scene"], frame.get("warnings", ()))
         check_transfer(expected, actual)
+        if report is not None:
+            original = expected if isinstance(expected, dict) else {}
+            report["series_checked"] = actual["checked"]
+            report["native_3d_axes"] = len(actual["views"])
+            issues = [original.get("notice"), *original.get("warnings", ()), *actual["warnings"]]
+            report["warnings"] = [
+                msg for msg in dict.fromkeys(issues)
+                if msg and not re.fullmatch(
+                    r"Suppressed \d+ (show|close|pause)\(\) call\(s\) while capturing the figure\.", msg
+                )
+            ]
         with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
             stage = Path(tmp) / "result"
             stage.mkdir()
@@ -2119,7 +2132,7 @@ def _capture_live_figure(source):
     return expected, raw
 
 
-def freeze(source, /, *args, out, require_3d=False, _ready=None, **options):
+def freeze(source, /, *args, out, require_3d=False, _ready=None, _report=None, **options):
     """Capture a trusted source. require_3d accepts True or required 3D panel gids."""
     from .process import Worker
 
@@ -2129,10 +2142,10 @@ def freeze(source, /, *args, out, require_3d=False, _ready=None, **options):
     # Import Matplotlib in the isolated verifier while the source is drawn.
     # It receives only the finished pair and never runs the author's analysis.
     with tempfile.TemporaryDirectory() as root, closing(Worker(root, rendering=True)) as verifier:
-        return _freeze(source, args, target, require_3d, options, verifier, _ready)
+        return _freeze(source, args, target, require_3d, options, verifier, _ready, _report)
 
 
-def _freeze(source, args, out, require_3d, options, verifier, ready=None):
+def _freeze(source, args, out, require_3d, options, verifier, ready=None, report=None):
     import sys
 
     from .app import Editor, edit
@@ -2181,11 +2194,11 @@ def _freeze(source, args, out, require_3d, options, verifier, ready=None):
                 "projection. A 2D drawing cannot recover depth."
                 + (" Missing: " + ", ".join(sorted(missing)) if missing else "")
             )
-    if expected.get("notice"):
+    if expected.get("notice") and report is None:
         import warnings
 
         warnings.warn(expected["notice"], UserWarning, stacklevel=2)
-    return write_pair(raw, out, expected, verifier=verifier, ready=ready)
+    return write_pair(raw, out, expected, verifier=verifier, ready=ready, report=report)
 
 
 def main(argv=None):

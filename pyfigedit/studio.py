@@ -240,7 +240,7 @@ class Studio:
 
         if not self.auto or self.info["edits"] or self.info.get("sheet"):
             result = self.run(width=900)
-            return transfer_contract(result["scene"]), (
+            return transfer_contract(result["scene"], result.get("warnings", ())), (
                 None if replay else self.capture(result["session"])
             )
         self._editable()
@@ -252,7 +252,8 @@ class Studio:
                 width=900,
                 transfer="replay" if replay else "capture",
             )
-            return transfer_contract(result["scene"]), None if replay else worker.call("capture", edits={})
+            contract = transfer_contract(result["scene"], result.get("warnings", ()))
+            return contract, None if replay else worker.call("capture", edits={})
         finally:
             worker.close()
             self.workspace._drop(directory)
@@ -597,18 +598,24 @@ class Studio:
             tiles = self.documents.detail_tiles(current, [0,0,1,1], 4200, ids)
         return current.worker.call("selection_png", ids=ids, tiles=tiles)
 
-    def detail(self, session, box, width):
+    def detail(self, session, box, width, *, frame=None):
         if (not isinstance(box,list) or len(box)!=4
                 or not all(type(v) in (int,float) and 0 <= v <= 1.000001 for v in box)):
             raise ValueError("Invalid zoom region.")
         with self._lock:
             current = self._check(session)
+            # Avoid preparing expensive child tiles for an obsolete page.
+            # The worker checks again in case a render wins the race.
+            if frame is not None and (type(frame) is not int or frame != current.result["scene"].get("frame")):
+                return {"stale": True}
         tiles = None
         if current.document.get("sheet") and self.documents:
             tiles = self.documents.detail_tiles(current, box, min(width,24000))
             if tiles is None:
                 return None
-        return current.worker.call("detail", box=box, width=width, tiles=tiles, optional_detail=True)
+        return current.worker.call(
+            "detail", box=box, width=width, frame=frame, tiles=tiles, optional_detail=True
+        )
 
     def measure(self, session):
         with self._lock:

@@ -171,7 +171,7 @@ export function createViewport(host, callbacks = {}) {
     showDetail(details[0].img);
     return true;
   }
-  function queueDetail(retries = 1) {
+  function queueDetail(attempt = 0) {
     if (!callbacks.onDetail) return;
     const version = ++detailRevision;
     owner.clearTimeout(detailTimer);
@@ -193,18 +193,20 @@ export function createViewport(host, callbacks = {}) {
     detailTimer = owner.setTimeout(async () => {
       if (detailJob) await detailJob;
       if (version !== detailRevision || gesture || destroyed || reuseDetail(visible, target)) return;
-      detailJob = loadDetail(box, Math.ceil(target * 1.2), state.scene, version, retries);
+      detailJob = loadDetail(box, Math.ceil(target * 1.2), state.scene, version, attempt);
       await detailJob;
       detailJob = null;
-    }, 76);
+    }, 76 * 2 ** Math.min(attempt, 4));
   }
-  async function loadDetail(box, resolution, scene, version, retries) {
+  async function loadDetail(box, resolution, scene, version, attempt) {
     let url;
     try {
       const blob = await callbacks.onDetail(box, resolution, scene);
-      if (state.scene !== scene || destroyed) return;
+      if (state.scene !== scene || destroyed || blob === false) return;
       if (!blob || blob.size === 0) {
-        if (retries && version === detailRevision && !gesture) queueDetail(retries - 1);
+        // A busy worker can yield several times. Back off without stalling
+        // for many seconds once it is ready. Failed draws are not retried.
+        if (attempt < 7 && version === detailRevision && !gesture) queueDetail(attempt + 1);
         return;
       }
       const img = document.createElement('img');
@@ -994,9 +996,12 @@ export function createViewport(host, callbacks = {}) {
     // Until the isolated Agg layers arrive, the local crop follows the cursor.
     // When ready, composite transparent artists locally with no per-frame RPC.
     if (!callbacks.onLayers || !activeGesture || moving.length > 24) return;
+    // A drag can outlive the frame these layers were separated from.
+    const source = state.scene;
+    const stale = () => gesture !== activeGesture || state.scene !== source || destroyed;
     try {
       const result = await callbacks.onLayers(moving.map((n) => n.id));
-      if (gesture !== activeGesture || !result?.background || !result.layers?.length) return;
+      if (stale() || !result?.background || !result.layers?.length) return;
       const decode = async (src) => {
         const img = document.createElement('img');
         img.src = src;
@@ -1009,7 +1014,7 @@ export function createViewport(host, callbacks = {}) {
         decode(result.background),
         ...result.layers.map((layer) => decode(layer.image)),
       ]);
-      if (gesture !== activeGesture || destroyed) return;
+      if (stale()) return;
       clearGhosts();
       showDetail(null);
       mask = background;
@@ -1043,8 +1048,9 @@ export function createViewport(host, callbacks = {}) {
     // Separating layers redraws the full background. On very dense plots
     // let the local raster follow the pointer and reserve Agg for the commit.
     if (callbacks.onLayers && activeGesture && !activeGesture.continuation && nodes.size < 2000) {
+      const source = state.scene;
       const request = () => {
-        if (gesture === activeGesture) nativeLayers(moving, activeGesture);
+        if (gesture === activeGesture && state.scene === source) nativeLayers(moving, activeGesture);
       };
       // A quick multi-panel gesture can finish before a native background
       // arrives. Keep its commit ahead of any unnecessary layer requests.
@@ -1542,6 +1548,7 @@ export function createViewport(host, callbacks = {}) {
     }
     const g = gesture;
     if (event.pointerId !== g.pointerId) return;
+    if (g.type === 'move' || g.type === 'resize') g.last = event;
     // Releasing the wheel while another button is down sends pointermove.
     if (g.middle && event.button === 1 && !(event.buttons & 4)) return pointerUp(event);
     if (!g.moved && Math.hypot(p[0] - g.startScreen[0], p[1] - g.startScreen[1]) < 3) return;
@@ -2109,16 +2116,43 @@ export function createViewport(host, callbacks = {}) {
     }
     commitPatches(patches,'Set precise position');
   }
+  // Pressing the canvas first commits an open Inspector field or label, so that
+  // frame lands during the drag the same press began. Measure the drag again on
+  // the new geometry. Gestures that name data positions still have to restart.
+  function carryGesture(g) {
+    if (g.type === 'marquee' || g.type === 'draw') return true;
+    // Python applies a data pan as a displacement from the current limits.
+    if (g.type === 'data') {
+      const panel = nodes.get(g.panel);
+      return g.tool === 'rangePan' && panel?.box && isVisible(panel) && !isLocked(panel.id) &&
+        contains(panel.box, g.startFigure);
+    }
+    if (g.type !== 'move' && g.type !== 'resize') return false;
+    const moving = activeNodes(g.ids);
+    if (
+      !moving.length || moving.length !== g.moving.length ||
+      moving.some((n, i) => ['id', 'kind', 'parent', 'move', 'resize'].some((key) => n[key] !== g.moving[i][key]))
+    )
+      return false;
+    if (g.continuation) return true;
+    previews.clear();
+    const before = union(g.ids.map(getBox));
+    if (!before) return false;
+    Object.assign(g, { moving, before, after: before, candidates: snapCandidates(g.ids) });
+    return true;
+  }
   function setState(patch) {
     if (destroyed) return;
+    if ('documentId' in patch && patch.documentId !== state.documentId && gesture) cancel();
     const oldScene = state.scene,
       oldTool = state.tool;
     state = { ...state, ...patch };
     if (state.scene !== oldScene) {
       clearDetail();
-      const continuing = gesture?.continuation && state.scene && oldScene &&
+      updateMaps(patch.nodeIndex);
+      const continuing = gesture && state.scene && oldScene &&
         state.scene.width === oldScene.width && state.scene.height === oldScene.height &&
-        gesture.moving.every(n => state.scene.nodes.some(next => next.id === n.id));
+        carryGesture(gesture);
       if (
         gesture && !continuing &&
         (gesture.type !== 'pan' || !state.scene) &&
@@ -2132,7 +2166,6 @@ export function createViewport(host, callbacks = {}) {
       }
       dataHover = null;
       guides = [];
-      updateMaps(patch.nodeIndex);
       if (state.scene?.image !== lastImage) {
         lastImage = state.scene?.image;
         imageReady = false;
@@ -2143,16 +2176,24 @@ export function createViewport(host, callbacks = {}) {
         if (view.fit || !oldScene) fit();
       }
       queueDetail();
+      if (continuing && gesture.last && !gesture.continuation) pointerMove(gesture.last);
     } else if ('groups' in patch) updateMaps();
     if (state.tool !== oldTool) {
       if (gesture && !gesture.middle) cancel();
       dataHover = null;
     }
-    host.dataset.cursor = toolCursor();
+    if (!gesture) host.dataset.cursor = toolCursor();
     requestDraw();
   }
   listen(image, 'load', () => {
     imageReady = true;
+    // The drag image was cut from the previous frame. Cut it from this one with
+    // no preview offsets applied, then return it to the pointer.
+    if (gesture?.type === 'resize' || (gesture?.type === 'move' && gesture.moved && !gesture.continuation)) {
+      previews.clear();
+      createGhosts(gesture.moving);
+      if (gesture.last) pointerMove(gesture.last);
+    }
     requestDraw();
   });
   listen(host, 'pointerdown', pointerDown, { capture: true });
@@ -2231,11 +2272,16 @@ export function createViewport(host, callbacks = {}) {
         view.fit = false;
         notifyView();
         requestDraw();
-      } else
+      } else {
+        // Keep small trackpad pinch steps responsive. A full Ctrl+wheel
+        // notch should zoom at the same rate as the ordinary mouse wheel.
+        const delta = event.deltaY * multiplier,
+          limit = Math.max(0.15, Math.abs(delta) * 0.0015);
         zoomTo(
-          view.zoom * Math.exp(-event.deltaY * multiplier * (event.ctrlKey ? 0.008 : 0.0015)),
+          view.zoom * Math.exp(-clamp(delta * (event.ctrlKey ? 0.008 : 0.0015), -limit, limit)),
           localPoint(event)
         );
+      }
     },
     { passive: false }
   );

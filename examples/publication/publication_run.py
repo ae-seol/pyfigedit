@@ -763,8 +763,13 @@ def make_figure(database='results.sqlite', gain=1.0):
             def _families(value):
                 return [name.strip() for name in value.split(',') if name.strip()]
 
+            def _figure_translation(fig, dx, dy):
+                """A displacement scales with the paper but never includes a crop origin."""
+                from matplotlib.transforms import AffineDeltaTransform
+                return ScaledTranslation(dx, -dy, AffineDeltaTransform(fig.transFigure))
+
             def _annotation_transform(obj, original_coords, dx, dy, renderer):
-                return obj._get_xy_transform(renderer, original_coords) + ScaledTranslation(dx, -dy, obj.get_figure().transFigure)
+                return obj._get_xy_transform(renderer, original_coords) + _figure_translation(obj.get_figure(), dx, dy)
 
             def _offset_text(fig, obj, p):
                 if 'dx' not in p and 'dy' not in p:
@@ -777,7 +782,7 @@ def make_figure(database='results.sqlite', gain=1.0):
                 else:
                     if not hasattr(obj, '_pfe_transform'):
                         obj._pfe_transform = obj.get_transform()
-                    obj.set_transform(obj._pfe_transform + ScaledTranslation(dx, -dy, fig.transFigure))
+                    obj.set_transform(obj._pfe_transform + _figure_translation(fig, dx, dy))
                 obj._pfe_offset = (dx, dy)
 
             def _edit_text(fig, obj, p):
@@ -852,7 +857,7 @@ def make_figure(database='results.sqlite', gain=1.0):
                         obj._pfe_anchor = obj.get_bbox_to_anchor()
                     base = obj._pfe_anchor
                     dx, dy = (float(p.get('dx', 0)), float(p.get('dy', 0)))
-                    obj.set_bbox_to_anchor(base, transform=ScaledTranslation(dx, -dy, fig.transFigure))
+                    obj.set_bbox_to_anchor(base, transform=_figure_translation(fig, dx, dy))
                     obj._pfe_offset = (dx, dy)
 
             def _tag_overlay(obj, key, p):
@@ -1289,7 +1294,7 @@ def make_figure(database='results.sqlite', gain=1.0):
                     dx, dy = (float(p.get('dx', 0)), float(p.get('dy', 0)))
                     font = FontProperties(size=p.get('size', 10), family=_families(p.get('family', 'sans-serif')), math_fontfamily=p.get('mathfamily'), weight=p.get('weight', 'normal'))
                     label = str(p.get('text') or '{length}').replace('{length}', f'{length:g}')
-                    obj = AnchoredSizeBar(ax.transData, length if orientation == 'x' else 0, label, 'upper left', size_vertical=length if orientation == 'y' else 0, pad=0, borderpad=0, frameon=False, color=p.get('color', '#222222'), fontproperties=font, bbox_to_anchor=(x, 1 - y), bbox_transform=ax.transAxes + ScaledTranslation(dx, -dy, fig.transFigure))
+                    obj = AnchoredSizeBar(ax.transData, length if orientation == 'x' else 0, label, 'upper left', size_vertical=length if orientation == 'y' else 0, pad=0, borderpad=0, frameon=False, color=p.get('color', '#222222'), fontproperties=font, bbox_to_anchor=(x, 1 - y), bbox_transform=ax.transAxes + _figure_translation(fig, dx, dy))
                     obj.txt_label.set_visible(p.get('showLabel', True))
                     for patch in obj.size_bar.get_children():
                         patch.set_linewidth(p.get('linewidth', 1.5))

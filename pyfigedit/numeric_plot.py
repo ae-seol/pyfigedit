@@ -39,8 +39,8 @@ _UPDATE_DATALIM = Axes.update_datalim
 _AUTOSCALE = Axes._request_autoscale_view
 _INIT = Line2D.__init__
 _SET_DATA = Line2D.set_data
-# Explicit color never reads lines.color. Dashed lines, path effects and
-# sketch parameters carry mutable state, so they are never templates.
+# An explicit or cycled color overrides lines.color. Dashed lines, path
+# effects and sketch parameters carry mutable state and stay native.
 _RC = tuple(
     k
     for k in mpl.rcParams
@@ -65,20 +65,9 @@ def _candidate(call):
         and isinstance(call.func.value, ast.Name)
         and len(call.args) == 2
         and not any(isinstance(arg, ast.Starred) for arg in call.args)
-        and any(kw.arg in ("color", "c") for kw in call.keywords)
     ):
         return False
-    # A separate cache per call site means these style arguments cannot
-    # change between iterations. Labels and IDs may vary on every line.
-    return all(
-        kw.arg in ("label", "gid")
-        or (
-            kw.arg in _STYLE
-            and isinstance(kw.value, ast.Constant)
-            and type(kw.value.value) in (str, bool, int, float)
-        )
-        for kw in call.keywords
-    )
+    return all(kw.arg in ("label", "gid") or kw.arg in _STYLE for kw in call.keywords)
 
 
 def _loop_calls(statements):
@@ -311,14 +300,18 @@ def _ordinary(ax, x, y):
     ):
         return False
     processor = ax._get_lines
-    cycle = getattr(getattr(processor, "_prop_cycle", processor), "_cycler_items", None)
-    return bool(cycle) and cycle[0].keys() == {"color"}
+    cycle = getattr(processor, "_prop_cycle", processor)
+    items = getattr(cycle, "_cycler_items", None)
+    return bool(items) and items[0].keys() == {"color"} and not (
+        {"get_next_color", "_getdefaults", "getdefaults"} & vars(cycle).keys()
+    )
 
 
 class _NumericPlot:
     def __init__(self):
         self.hits = 0
         self.state = self.style = None
+        self.templates = {}
 
     def __call__(self, method, x, y, /, **kw):
         self.hits += 1
@@ -328,6 +321,10 @@ class _NumericPlot:
             or method.__func__ is not _PLOT
             or type(kw.get("label")) not in (str, type(None))
             or type(kw.get("gid")) not in (str, type(None))
+            or any(
+                type(v) not in (str, bool, int, float)
+                for k, v in kw.items() if k not in ("label", "gid")
+            )
             or not _ordinary(method.__self__, x, y)
         ):
             return method(x, y, **kw)
@@ -349,7 +346,14 @@ class _NumericPlot:
             id(ax._children),
             tuple(map(rc._get, _RC)),
         )
-        if self.style is None or self.state != state:
+        if self.state != state:
+            self.templates.clear()
+            self.state = state
+        # Each call site has fixed keyword names. Bound storage for loops
+        # that vary an explicit palette or line width on every iteration.
+        key = tuple((type(v), v) for k, v in kw.items() if k not in ("label", "gid"))
+        self.style, self.clip = self.templates.get(key, (None, None))
+        if self.style is None:
             lines = method(x, y, **kw)
             (line,) = lines
             # Copy the dictionary now. A later set_color(), remove() or draw()
@@ -362,12 +366,13 @@ class _NumericPlot:
                 and type(line.get_clip_box()) is TransformedBbox
                 and not line.is_dashed()
                 and type(line.get_marker()) is str
+                # Math glyphs depend on font settings at construction time.
+                and "$" not in line.get_marker()
             ):
                 self.style = vars(line).copy()
-                self.state = state
                 self.clip = TransformedBbox(Bbox.unit(), line.clipbox._transform)
-            else:
-                self.style = None
+                if len(self.templates) < 16:
+                    self.templates[key] = self.style, self.clip
             return lines
 
         line = self._clone(ax, x, y, kw)
@@ -381,6 +386,11 @@ class _NumericPlot:
     def _clone(self, ax, x, y, kw):
         label = kw.get("label") or f"_child{len(ax._children)}"
         line = _CLONE(self.style, x, y, kw.get("gid"), label)
+        if "color" not in kw and "c" not in kw:
+            # _ordinary admits color-only cycles. Consume exactly one entry,
+            # including when the author resets the palette inside the loop.
+            cycle = getattr(ax._get_lines, "_prop_cycle", ax._get_lines)
+            line.set_color(cycle.get_next_color())
         # A source can still access the clip through ax.lines. Keep independent
         # bounds attached to the same axes transform.
         line.clipbox = TransformedBbox(Bbox.unit(), self.clip._transform)

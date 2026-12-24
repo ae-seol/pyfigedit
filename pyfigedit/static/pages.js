@@ -1,4 +1,4 @@
-import { $, button, el, menu } from './ui.js';
+import { $, button, el, field, menu, modal } from './ui.js';
 import { icon } from './icons.js';
 
 export function createTabs(callbacks) {
@@ -238,24 +238,38 @@ function pinnedRows(actions) {
   const add = button('Pin checkpoint', 'btn quiet checkpoint-add', pin, 'plus', 14);
   add.title = 'Pin the current layout and preview · Ctrl+S';
   heading.append(el('strong', '', 'Pinned (' + checkpoints.length + ')'), add);
-  section.append(heading);
-  if (!checkpoints.length) {
-    section.append(el('p', 'checkpoint-hint', 'Ctrl+S keeps a preview here. Save the project to keep it after closing.'));
-    return section;
-  }
+  section.append(heading, el('p', 'checkpoint-hint',
+    'Ctrl+S pins a layout and preview in this tab. Save the project (Ctrl+Shift+S) to keep them after closing.'));
+  if (!checkpoints.length) return section;
   const list = el('div', 'checkpoint-list');
   for (const point of [...checkpoints].reverse()) {
     const row = el('div', 'checkpoint-row');
     const open = button(point.label, 'checkpoint-restore', () => restore(point));
     open.title = 'Restore this layout on the current data · ' + point.label;
-    const [name, time] = point.label.split(' · ');
+    const split = point.label.lastIndexOf(' · ');
+    const name = split < 0 ? point.label : point.label.slice(0, split);
+    const time = split < 0 ? '' : point.label.slice(split + 3);
     if (time) open.querySelector('span').replaceChildren(name, el('small', '', time));
     const preview = el('img', 'history-preview');
     preview.alt = '';
     preview.src = point.thumbnail;
     open.prepend(preview);
+    const rename = button('Rename ' + point.label, 'icon-btn', async () => {
+      const result = await modal('Rename checkpoint', (body, controls, done) => {
+        const { holder, input } = field('Checkpoint name', name);
+        input.maxLength = time ? Math.max(1, 157 - time.length) : 160;
+        input.autofocus = true;
+        const accept = () => { if (input.value.trim()) done(input.value.trim()); };
+        input.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) accept(); };
+        input.onfocus = () => input.select();
+        body.append(holder);
+        controls.append(button('Cancel', 'btn secondary', () => done(null)),
+          button('Rename', 'btn primary', accept));
+      });
+      if (result && result !== name) actions.rename(point, result + (time ? ' · ' + time : ''));
+    }, 'pencil', 14);
     const drop = button('Remove ' + point.label, 'icon-btn', () => remove(point), 'trash-2', 14);
-    row.append(open, drop);
+    row.append(open, rename, drop);
     list.append(row);
   }
   section.append(list);
@@ -288,7 +302,8 @@ export function historyRows(host, states, labels, current, thumbnails, choose, a
       if (diff.length) {
         const key = diff[0];
         const item = doc.edits[key] || old[key];
-        const name = doc.names?.[key] || item.panelName || item.text || item.kind || key.replace(/^gid:/, '');
+        const name = doc.names?.[key] || item.panelName || item.text ||
+          actions.nameFor?.(key) || item.kind || key.replace(/^gid:/, '');
         const keys = [...new Set([...Object.keys(old[key] || {}), ...Object.keys(doc.edits[key] || {})])];
         const changed = keys.filter(
           (k) => JSON.stringify(old[key]?.[k]) !== JSON.stringify(doc.edits[key]?.[k])
@@ -297,7 +312,16 @@ export function historyRows(host, states, labels, current, thumbnails, choose, a
           diff.length > 1
             ? diff.length + ' objects'
             : String(name) + (changed.length === 1 ? ' · ' + changed[0] : '');
-        row.querySelector('span').append(el('small', 'history-detail', detail));
+        const caption = el('small', 'history-detail', detail);
+        caption.title = detail;
+        if (diff.length === 1 && changed.length === 1 && /^#[a-f0-9]{6}$/i.test(doc.edits[key]?.[changed[0]])) {
+          const color = doc.edits[key][changed[0]];
+          const chip = el('i', 'history-color');
+          chip.style.backgroundColor = color;
+          caption.prepend(chip);
+          caption.title += ' · ' + color;
+        }
+        row.querySelector('span').append(caption);
       }
     }
     row.disabled = index === current;

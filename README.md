@@ -40,7 +40,7 @@ Try one of the 24 plots in **File → Examples**. Start with **Traces** for 2D o
 
 ## How it works
 
-Codex uses the [PyFigEdit skill](skills/pyfigedit/SKILL.md) to extract the plotting function (`figure.py`) and the plotted values (`results.sqlite`). PyFigEdit packs them into a ZIP and uses the two files to rebuild the figure as editable objects in your browser.
+Codex uses the [PyFigEdit skill](skills/pyfigedit/SKILL.md) to open trusted plotting code and data directly as editable objects in your browser. Ask for “files only” to get a verified plotting function (`figure.py`) and its data (`results.sqlite`) without opening the editor. **Function + DB** bundles the pair in a ZIP.
 
 **Ctrl+S** pins the current layout and preview in **History** without a download. Use **Save** to keep them in a `.pyfig.zip` project. **Export** creates a PDF, SVG or PNG, or gives you the edited code and data through **Function + DB**.
 

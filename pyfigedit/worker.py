@@ -189,8 +189,14 @@ class Runner:
                     with figure_markers(fig):
                         fig.canvas.draw()
                 integrity = verify_coordinates(fig, baseline, records=transfer_line_records(fig))
-            return {"scene": {"integrity": integrity,
-                              "nativeViews": native_views(fig), "projectionNotice": notice}}
+            return {
+                "warnings": result.warnings,
+                "scene": {
+                    "integrity": integrity,
+                    "nativeViews": native_views(fig),
+                    "projectionNotice": notice,
+                },
+            }
         dense = any(len(ax.lines) >= 1000 for ax in result.fig.axes)
         bulk = dense or len(result.fig.axes) >= 6
         with defer_collection(bulk):
@@ -211,9 +217,10 @@ class Runner:
             edits.pop(key, None)
         with defer_collection(bulk):
             rendered = self.engine.render(edits, width=width)
-        if self.split_view or len(rendered["scene"]["nodes"]) >= 100:
-            self.frame += 1
-            rendered["scene"] = {**rendered["scene"], "frame": self.frame}
+        # A crop belongs to one accepted image, including on small plots
+        # that do not use incremental geometry updates.
+        self.frame += 1
+        rendered["scene"] = {**rendered["scene"], "frame": self.frame}
         issues = result.warnings
         if notice:
             issues.append(notice)
@@ -278,10 +285,10 @@ class Runner:
                 if old and self.frame and base == self.frame:
                     _image_delta(result, old[2]["image"])
                 return result
-            if not self.split_view and len(result["scene"]["nodes"]) < 100:
-                return result
             self.frame += 1
             scene = result["scene"] = {**result["scene"], "frame": self.frame}
+            if not self.split_view and len(scene["nodes"]) < 100:
+                return result
             if old and base == self.frame - 1 and len(old[2]["nodes"]) == len(scene["nodes"]):
                 previous = old[2]
                 # A full replay can reconstruct the same large paths. Only
@@ -315,6 +322,9 @@ class Runner:
             from .split_axes import split
             return split(self.engine, params["doc"], params["plan"])
         if action == "detail":
+            frame = params.pop("frame", None)
+            if frame is not None and frame != self.frame:
+                return {"stale": True}
             return self.engine.detail(**params)
         if action == "measure":
             return self.engine.measure(params["edits"])

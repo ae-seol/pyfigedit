@@ -381,6 +381,22 @@ export function createLayers(host, callbacks = {}) {
   searchWrap.append(search, clearSearch);
   const context = el('div', 'pfe-layers-context');
   const list = el('div', 'pfe-layers-tree');
+  // An inspector blur can commit an edit between pointerdown and click.
+  // Keep the original DOM target until the browser dispatches the click.
+  const owner = list.ownerDocument?.defaultView;
+  let press = null, deferred = false;
+  list.addEventListener('pointerdown', event => {
+    const id = event.target.closest?.('[role="treeitem"]')?.dataset.id;
+    if (id && event.button === 0 && event.isPrimary) press = { id, pointer: event.pointerId };
+  }, true);
+  function releaseRow(event) {
+    if (!press || (event.pointerId != null && event.pointerId !== press.pointer)) return;
+    press = null;
+    if (deferred) owner.setTimeout(() => { if (deferred) renderTree(); }, 0);
+  }
+  owner?.addEventListener('pointerup', releaseRow, true);
+  owner?.addEventListener('pointercancel', releaseRow, true);
+  owner?.addEventListener('blur', releaseRow);
   let offsets = null, mounted = null;
   const surfaceRow = (node) => {
     if (node.kind !== 'ylabel' || query || !callbacks.onSurfaceLabel) return false;
@@ -669,6 +685,11 @@ export function createLayers(host, callbacks = {}) {
   }
   function renderTree(scrolling = false) {
     if (rename || destroyed) return;
+    if (!scrolling && press && tree.nodes.has(press.id)) {
+      deferred = true;
+      return;
+    }
+    deferred = false;
     const expansionKey = JSON.stringify([...expanded].sort());
     // Selection changes must preserve the same label DOM target between native
     // click/click/dblclick events, and preserve the row receiving keyboard input.
@@ -929,6 +950,7 @@ export function createLayers(host, callbacks = {}) {
       (Object.hasOwn(patch, 'scene') && patch.scene === null);
     if (replacement) {
       // Document-local UI state must not leak through stable artist IDs.
+      press = null;
       rename = null;
       expanded = new Set();
       seen = new Set();
@@ -1041,6 +1063,9 @@ export function createLayers(host, callbacks = {}) {
     },
     destroy() {
       destroyed = true;
+      owner?.removeEventListener('pointerup', releaseRow, true);
+      owner?.removeEventListener('pointercancel', releaseRow, true);
+      owner?.removeEventListener('blur', releaseRow);
       observeSize?.disconnect();
       host.replaceChildren();
       host.classList.remove('pfe-layers');

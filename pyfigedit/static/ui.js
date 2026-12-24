@@ -171,13 +171,12 @@ export async function copyText(text) {
   return copied;
 }
 
-let noticeText = '';
 export function toast(message, kind = '', extra) {
   if (!message) return;
   const host = $('notices');
-  if (message === noticeText && host.childElementCount) return;
-  noticeText = message;
+  if (host.lastElementChild?.querySelector('span')?.textContent === message) return;
   const item = el('div', 'toast ' + kind);
+  if (extra?.scope) item.dataset.scope = extra.scope;
   item.append(
     icon(kind === 'error' ? 'circle-alert' : kind === 'ok' ? 'circle-check' : 'info', 15),
     el('span', '', message)
@@ -190,7 +189,7 @@ export function toast(message, kind = '', extra) {
       })
     );
   if (kind === 'error') item.append(button('Close', 'icon-btn', () => item.remove(), 'x', 13));
-    while (host.childElementCount > 1) host.firstChild.remove();
+  while (host.childElementCount > 1) host.firstChild.remove();
   host.append(item);
   setTimeout(() => item.remove(), kind === 'error' ? 6500 : 2900);
 }

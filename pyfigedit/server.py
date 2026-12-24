@@ -411,7 +411,12 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/selection-png":
             return self._send(studio.selection_png(session, obj["ids"]), "image/png")
         elif path == "/api/detail":
-            crop = studio.detail(session, obj["box"], width)
+            crop = studio.detail(session, obj["box"], width, frame=obj.get("frame"))
+            if isinstance(crop, dict) and crop.get("stale"):
+                return self._json(
+                    {"error": "The figure changed in another window. Reopen the editor link for the latest view."},
+                    409,
+                )
             return self._send(crop or b"", "image/png", 204 if crop is None else 200)
         elif path == "/api/code":
             result = studio.generate(session)

@@ -372,6 +372,14 @@
 .history-item.is-future {
   opacity: 0.56;
 }
+.history-color {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-right: 5px;
+  border: 1px solid #0002;
+  border-radius: 3px;
+}
 .side-tabs {
   grid-template-columns: 1.32fr 1fr 1fr;
   padding: 0 7px;
@@ -641,6 +649,11 @@
 .output-switch button {
   height: 34px;
   gap: 6px;
+}
+/* Reserve the SVG options while switching artwork formats so Export stays
+   under the pointer. The dialog's max-height still caps short displays. */
+.dialog-body:has(> .export-figure:not([hidden])) {
+  height: 474px;
 }
 .export-sizes {
   display: flex;

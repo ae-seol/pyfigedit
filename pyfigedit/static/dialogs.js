@@ -21,6 +21,7 @@ export function splitAxesDialog(scene, doc, ids, expand, capacity, objectMode=fa
     body.classList.add('axes-split');
     const included = new Set(ids);
     const axes = scene.nodes.filter(n => included.has(n.id));
+    const outside = scene.nodes.filter(n => n.kind === 'axes' && n.parent === 'fig' && !included.has(n.id)).length;
     const texts = scene.nodes.filter(n => n.parent === 'fig' && ['note','text'].includes(n.kind) &&
       n.props.visible !== false && n.props.text && n.box);
     const byId = new Map(scene.nodes.map(n=>[n.id,n]));
@@ -157,6 +158,7 @@ export function splitAxesDialog(scene, doc, ids, expand, capacity, objectMode=fa
     function sync() {
       const hasAxis = ids.some(k => selected.has(k)) || series.some(n=>selected.has(n.id));
       const remaining = ids.filter(id => !locked(id) && !excluded.has(id)).length;
+      const kept = outside + remaining;
       for (const hit of preview.querySelectorAll('button')) setPressed(hit,selected.has(hit.dataset.id));
       for (const input of list.querySelectorAll('input[type=checkbox]')) input.checked=selected.has(input.value);
       options.replaceChildren();
@@ -169,8 +171,9 @@ export function splitAxesDialog(scene, doc, ids, expand, capacity, objectMode=fa
       }
       hint.textContent = capacity < 1 ? 'Close tabs to make room for a page and a source.' :
         groups.length > capacity ? 'Choose up to ' + capacity + ' groups.' :
-        groups.length && remaining && !choosing && !objectMode
-          ? remaining + (remaining === 1 ? ' axis will stay' : ' axes will stay') + ' on the original only.' :
+        groups.length && kept && !choosing && !objectMode
+          ? kept + (kept === 1 ? ' axis stays' : ' axes stay') +
+            ' in the original. Merge to return to the full figure with your edits.' :
         objectMode ? 'Pick objects for a tab. Keep the remaining plot in another tab.' :
         'Drag to group axes or split automatically. Edit each tab beside the page.';
       submit.disabled = choosing || !!selected.size || !groups.length || groups.length > capacity ||
@@ -223,7 +226,8 @@ export function splitAxesDialog(scene, doc, ids, expand, capacity, objectMode=fa
         }
         preview.append(hit);
         if(choosing && n.kind!=='legend') {
-          const {holder,input}=checkbox(names.get(n.id));
+          const prefix = n.kind === 'title' ? 'Title · ' : n.kind === 'axes' ? 'Axes · ' : '';
+          const {holder,input}=checkbox(prefix + names.get(n.id));
           holder.classList.add('split-option');
           input.value=n.id;
           input.disabled=locked(n.id);
@@ -374,7 +378,9 @@ export function splitAxesDialog(scene, doc, ids, expand, capacity, objectMode=fa
       } else if(!choosing && (ids.some(k=>selected.has(k)) || series.some(n=>selected.has(n.id)))) combine();
     });
     stage.addEventListener('pointercancel',clearDrag);
-    paint();
+    // The context menu already identifies the single panel to work on.
+    if (ids.length === 1 && !objectMode && outside && capacity > 0) addRemaining(ids);
+    else paint();
   },{wide:true});
 }
 

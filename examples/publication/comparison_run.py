@@ -227,8 +227,13 @@ def make_figure(database='results.sqlite', gain=1.0):
         def _families(value):
             return [name.strip() for name in value.split(',') if name.strip()]
 
+        def _figure_translation(fig, dx, dy):
+            """A displacement scales with the paper but never includes a crop origin."""
+            from matplotlib.transforms import AffineDeltaTransform
+            return ScaledTranslation(dx, -dy, AffineDeltaTransform(fig.transFigure))
+
         def _annotation_transform(obj, original_coords, dx, dy, renderer):
-            return obj._get_xy_transform(renderer, original_coords) + ScaledTranslation(dx, -dy, obj.get_figure().transFigure)
+            return obj._get_xy_transform(renderer, original_coords) + _figure_translation(obj.get_figure(), dx, dy)
 
         def _offset_text(fig, obj, p):
             if 'dx' not in p and 'dy' not in p:
@@ -241,7 +246,7 @@ def make_figure(database='results.sqlite', gain=1.0):
             else:
                 if not hasattr(obj, '_pfe_transform'):
                     obj._pfe_transform = obj.get_transform()
-                obj.set_transform(obj._pfe_transform + ScaledTranslation(dx, -dy, fig.transFigure))
+                obj.set_transform(obj._pfe_transform + _figure_translation(fig, dx, dy))
             obj._pfe_offset = (dx, dy)
 
         def _edit_text(fig, obj, p):

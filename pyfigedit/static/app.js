@@ -215,6 +215,7 @@ const paper = createPaper({
 
 const status = (message) => toast(message);
 const hasScene = () => Boolean(session && scene);
+const staleDetails = new WeakSet();
 const expand = (ids) => members(doc, scene, ids, nodes);
 const validSelected = () => expand(selection);
 const dirty = () =>
@@ -233,12 +234,13 @@ function error(err, open = false) {
   if (open && err.missing && !doc.sheet) {
     dock.missing(err.missing);
     toast('Python could not find ' + err.missing + '. Select it, then Run.', 'error', {
+      scope: 'missing',
       label: 'Add files',
       action: () => $('data-input').click(),
     });
     return;
   }
-  toast(message.slice(0, 260), 'error', { label: 'Show log', action: () => dock.show('log') });
+  toast(message.slice(0, 260), 'error', { scope: 'log', label: 'Show log', action: () => dock.show('log') });
   if (open) dock.show('log');
 }
 function safe(fn) {
@@ -273,7 +275,7 @@ function recordResult(result, action = '') {
       actionable.length ? 'warn' : ''
     );
   if (actionable.length)
-    toast(actionable[0].slice(0, 145), '', { label: 'Show log', action: () => dock.show('log') });
+    toast(actionable[0].slice(0, 145), '', { scope: 'log', label: 'Show log', action: () => dock.show('log') });
 }
 
 const orbit = createOrbitPreview((token, id, version) =>
@@ -342,8 +344,15 @@ const viewportEvents = {
       return api('layers', { session, ids });
   },
   onDetail: (box, width, source) => {
-    if (source === scene && session && !running && !writing && !pump && !commitJob && !previewJob)
-      return api('detail', { session, box, width }, { blob: true });
+    if (source !== scene || !session || staleDetails.has(source)) return false;
+    if (!running && !writing && !converting && !pump && !commitJob && !previewJob)
+      return api('detail', { session, frame: source.frame, box, width }, { blob: true }).catch(err => {
+        if (err.status === 409 && source === scene) {
+          staleDetails.add(source);
+          recordResult({ warnings: [err.message] }, 'Zoom');
+        }
+        throw err;
+      });
   },
   onSelect: select,
   onDrill: setDrill,
@@ -530,7 +539,7 @@ function controls() {
   const caption = split ? 'Merge' : 'Redo split';
   rejoin.querySelector('span').textContent = caption;
   rejoin.setAttribute('aria-label', caption);
-  rejoin.title = split ? 'Return to one figure or undo the split' : 'Restore the last split and its edits';
+  rejoin.title = split ? 'Merge edits into the full original figure or undo the split' : 'Restore the last split and its edits';
   $('split-axes').hidden = !!split;
   $('split-axes').disabled = !!split || busy || booting || switching || converting || !session || !separable;
   const splitCaption = byObject ? 'Split objects' : 'Split by axes';
@@ -559,6 +568,8 @@ function controls() {
       : multiple
         ? 'Save all ' + tabRows.length + ' tabs and history'
         : 'Save editable project and history') + (mixed || !multiple ? ' · Ctrl+Shift+S' : '');
+  if (split && multiple && !mixed)
+    $('save').title = 'Save all tabs, including the full original, the split page and its source tabs.';
   $('save-scope').disabled = busy || booting || switching;
   $('preflight').disabled = busy || !active;
   $('new-page').disabled = busy || booting || switching;
@@ -611,10 +622,11 @@ function controls() {
   $('integrity').hidden = !checks;
   const errors = scene?.nodes.filter((n) => n.errorSeries) || [];
   const count = checks - errors.length + new Set(errors.map((n) => n.errorSeries)).size;
+  const summary = errors.length && count > 0
+    ? count + ' series · ' + checks + ' components checked'
+    : checks + ' series checked';
   $('integrity').textContent = checks
-    ? errors.length && count > 0
-      ? count + ' series · ' + checks + ' components checked'
-      : checks + ' series checked'
+    ? summary + (scene.integrity.complete === false ? ' · partial' : ' · values unchanged')
     : '';
   $('object-count').textContent = active
     ? selection.length
@@ -658,7 +670,7 @@ function sync(opts = {}) {
   };
   const leaves = validSelected();
   const locked = [...new Set([...doc.locked, ...expand(doc.locked)])];
-  viewport.setState({ ...shared, locked });
+  viewport.setState({ ...shared, locked, documentId: session });
   camera.sync(nodes, leaves, doc.edits, locked);
   views.syncCamera(nodes, leaves, doc.edits, locked);
   const orbitId = camera.active() || (scene?.orbit?.panels.length === 1 ? scene.orbit.panels[0] : null);
@@ -961,6 +973,7 @@ async function dataGesture(operation) {
   if (held.includes(id) || held.includes(operation.id)) return status('Unlock this object to continue.');
   const token = session,
     rev = revision,
+    requested = doc,
     original = scene;
   const targeted = operation.useSelection ? validSelected() : null;
   converting = true;
@@ -968,7 +981,14 @@ async function dataGesture(operation) {
   controls();
   try {
     await settle();
-    if (session !== token || revision !== rev || original !== scene || running || writing) {
+    // Two quick pans are relative displacements. Apply the second to the
+    // first one's committed limits only if its panel and document survived.
+    const current = nodes.get(id);
+    const samePanel = operation.tool === 'rangePan' && requested === doc &&
+      current?.kind === pane.kind && current.props?.visible !== false &&
+      dimensions(current).length === 2 && same(current.box, pane.box) &&
+      original.width === scene?.width && original.height === scene?.height;
+    if (session !== token || revision !== rev || (original !== scene && !samePanel) || running || writing) {
       return status('Figure changed. Drag again.');
     }
     const { create, patch: values } = await api('range', { session, operation });
@@ -984,7 +1004,7 @@ async function dataGesture(operation) {
         patch(values, 'Edit inset region');
       } else {
         for (const key of Object.keys(values[id] || {}))
-          if (sharedIds(pane, key[0]).some((peer) => held.includes(peer)))
+          if (sharedIds(current, key[0]).some((peer) => held.includes(peer)))
             return status('Check the locks on linked panels.');
         const planned = targeted ? selectedRangePatch(nodes, id, targeted, values[id], held) : values;
         if (!['rangePan', 'rangeWheel'].includes(kind)) toolSelect('select');
@@ -1013,7 +1033,8 @@ function quickStyles() {
   const more = button('See all', 'quick-more', () => setSide('style'));
   more.append(icon('chevron-right', 12));
   head.append(el('h3', '', 'Quick styles'), more);
-  root.replaceChildren(head);
+  root.replaceChildren(head, el('p', 'note',
+    'Quick styles replace colors and keep the page width. Use Style for more options.'));
   for (const id of ['nature-communications', 'prl', 'ieee']) {
     const preset = config.catalog.presets.find((p) => p.id === id);
     const palette = config.catalog.palettes.find((p) => p.id === preset.palette);
@@ -1126,13 +1147,14 @@ async function addCheckpoint() {
   const thumbnail = await historyPreview(scene.image);
   if (!thumbnail) throw Error('Could not capture a preview. Try pinning again.');
   if (tab !== activeTab || token !== session || closed) return;
-  const lastNumber = Number(/^Checkpoint (\d+)/.exec(checkpoints.at(-1)?.label)?.[1]) || 0;
-  const label = 'Checkpoint ' + (lastNumber + 1) + ' · ' + new Date().toLocaleTimeString();
+  const lastNumber = checkpoints.reduce((max, point) =>
+    Math.max(max, Number(/^Checkpoint (\d+)/.exec(point.label)?.[1]) || 0), checkpoints.length);
+  const label = 'Checkpoint ' + (lastNumber + 1) + ' · ' + new Date().toLocaleTimeString('en-GB', { hour12: false });
   checkpoints = [...checkpoints, { ...state, label, thumbnail }];
   repeatingNudge = false;
   markDirty();
   if (showSide === 'history') drawHistory();
-  toast('Pinned with preview · Save project to keep after closing', 'ok',
+  toast('Checkpoint pinned in this tab. Save the project to keep it after closing.', 'ok',
     { label: 'History', action: () => setSide('history') });
 }
 async function restoreCheckpoint(row) {
@@ -1154,6 +1176,12 @@ async function restoreCheckpoint(row) {
     return;
   }
   change({ ...doc, ...settings, name: row.name }, 'Restore · ' + row.label, []);
+}
+function renameCheckpoint(row, label) {
+  if (running || writing || switching || !checkpoints.includes(row)) return;
+  checkpoints = checkpoints.map(point => point === row ? { ...point, label } : point);
+  markDirty();
+  drawHistory();
 }
 async function removeCheckpoint(row) {
   if (running || writing || switching || !checkpoints.includes(row)) return;
@@ -1206,7 +1234,11 @@ function drawHistory() {
       restore(states[next]);
       queueCommit('Restore · ' + labels[next]);
     }),
-    { checkpoints, pin: safe(pinCheckpoint), restore: safe(restoreCheckpoint), remove: safe(removeCheckpoint) }
+    {
+      checkpoints, pin: safe(pinCheckpoint), restore: safe(restoreCheckpoint),
+      rename: renameCheckpoint, remove: safe(removeCheckpoint),
+      nameFor: id => nodes.get(id)?.displayName || nodes.get(id)?.name,
+    }
   );
 }
 $('history').onclick = () => setSide(showSide === 'history' ? 'properties' : 'history');
@@ -2316,7 +2348,9 @@ async function splitAxes(selected = false, objects = false) {
 async function openSplitPage(page, sources) {
   if (!sources.length || activeTab !== page || !hasScene()) return;
   await switchTab(sources[0], null, () => views.axesPair(page, sources));
-  toast('Edit a source on the left. The page stays on the right.', 'ok');
+  toast(currentSplit()
+    ? 'Edit on the left. Merge brings your edits back to the full original figure.'
+    : 'Edit a source on the left. The page stays on the right.', 'ok');
 }
 async function closeAllTabs() {
   if (running || writing || closed || switching || rejoining) return;
@@ -2797,7 +2831,7 @@ function updatePageUI() {
     $('pending-review').querySelector('span').textContent =
       (sourceTitle ? dock.sourceName() : doc.name) +
       (reviewImage
-        ? ' · Saved preview. Run trusted code to edit.'
+        ? ' · Preview only. Review the Python code and run it if you trust it.'
         : Object.keys(doc.edits || {}).length
           ? ' · Review and run to restore saved edits.'
           : ' · Review the source and run to edit.');
@@ -2809,8 +2843,10 @@ function updatePageUI() {
     if (left) left.textContent = 'Run to load layers';
     const title = $('properties').querySelector('.pi-empty p');
     if (title) {
-      title.textContent = 'Ready to run';
-      title.nextElementSibling.textContent = 'Run the source to edit figure properties.';
+      title.textContent = reviewImage ? 'Saved preview' : 'Ready to run';
+      title.nextElementSibling.textContent = reviewImage
+        ? 'The project includes Python code. Running it restores editable layers and enables export.'
+        : 'Run the source to edit figure properties.';
     }
   }
   const placing = pendingPlacement?.sources.includes(activeTab);
@@ -2822,7 +2858,7 @@ function updatePageUI() {
       ? /Mac/.test(navigator.platform)
         ? '⌘ Enter'
         : 'Ctrl Enter'
-      : 'Run';
+      : 'Run to edit';
   $('review-run').setAttribute('aria-label', placing ? 'Run & place' : 'Run reviewed source');
   const chosenPanels = validSelected()
     .map((id) => nodes.get(id))

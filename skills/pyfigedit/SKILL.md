@@ -5,18 +5,19 @@ description: Draw scientific plots and paper figures from summary data, convert 
 
 # PyFigEdit
 
-Use `python scripts/pyfig.py` relative to this skill directory. Use the absolute script path when working in a research directory. `check` reports the installation. For a project-specific analysis environment use the editor package from that environment or set `PYFIGEDIT_ROOT` to the checkout.
+Prefer the local plugin. Use `convert_figure` for files only and `open_figure` for interactive editing. CLI examples use paths relative to this skill directory. In a research directory use the absolute script path. For a project-specific environment use its editor package or set `PYFIGEDIT_ROOT` to the checkout.
 
 ## Convert once
 
-Use the requested figure, its plotting source and final data. Keep files local and preserve the originals. For a routine transfer take the first matching route below, even at high reasoning effort.
+Use the requested figure, its plotting source and final data. Keep files local and preserve the originals. For routine requests take the first matching route and stop, even at high reasoning effort. Skip version checks, updates and repository exploration. If review is needed, read the plot and identify its final inputs in one pass.
 
 1. **Already editable** — reuse an active link, a saved project, a results ZIP or an existing `figure.py` and `results.sqlite`. Open it directly. A standalone image opens as one layer.
 2. **Open for editing** — when the user only wants the editor and a trusted plotting function already reads final values, open that function and its inputs directly with `open_figure` below. Pass `entry` if needed. This skips an extra conversion and replay. Keep native 3D axes. For an explicit depth check, portable conversion or data extraction use the next route.
 3. **Live Matplotlib figure** — run `pyfigedit.freeze(fig, out="paper-edit")` once in the existing interpreter. Use a new output folder.
-4. **Trusted plotting code** — run `python scripts/pyfig.py freeze plot.py --entry plot --data summary.npz --out paper-edit` once. For conversion and editing together, append `--open --no-browser`, leave the process running and return its private link. This reuses the verified figure. Omit unused flags. Use existing results and inspect only the drawing call and required inputs. Avoid rerunning analysis or unreviewed Python.
+4. **Files only** — call `convert_figure` once with the reviewed Python `source`, final `files` and `trusted=true`. Use absolute paths. Omit `entry` and `out` unless needed. On `verified=true` return the two paths and any relevant warning, then stop. Without that tool run `python scripts/pyfig.py freeze plot.py --entry plot --data summary.npz --out paper-edit` once.
+5. **Portable files and a live editor together** — use that freeze command with `--open --no-browser`, leave the process running and return its private link and paths. This reuses the verified figure. Never execute unreviewed Python.
 
-**Depth when needed** — for either conversion above, if 3D is requested or the source contains native 3D plots, keep XYZ, vector components and cameras. Add `--require-3d` or pass `require_3d=["panel_id"]` in Python. Only if a panel is flattened, trace its immediate drawing helper to the arrays before projection. When the data is missing, say which input is needed. Never invent depth from pixels.
+**Depth when needed** — keep XYZ, vector components and cameras. When 3D is requested or the source has native 3D plots, pass `require_3d=true` to the tool, `--require-3d` to the CLI, or `require_3d=["panel_id"]` in Python. Only if a panel is flattened, trace its immediate drawing helper to the arrays before projection. Identify missing inputs. Never invent depth from pixels.
 
 The converter already replays the function and checks data integrity. On success, return the paths or open the editor as requested and stop. Skip extra screenshots, repeated renders, test exports, visual comparisons and alternate databases unless requested or needed to resolve a specific error. Consult the [conversion guide](references/authoring.md) only for a failed conversion, a custom adapter or an explicit audit.
 
