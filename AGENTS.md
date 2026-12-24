@@ -1,12 +1,12 @@
 # Using PyFigEdit
 
-PyFigEdit is a local Matplotlib figure editor. Python and a browser are enough to use the editor. For the editor alone, use the Python installation steps in [README.md](README.md) and verify with `python install.py --check` from the checkout. For a notebook, install the package in the kernel's environment. If the user already has a Matplotlib Figure, open it with `pyfigedit.edit(fig)` to avoid rerunning the analysis.
+PyFigEdit is a local Matplotlib figure editor. Python and a browser are enough to use the editor. When a user asks to install the editor outside Codex, follow the [Python setup](README.md#run-it-without-codex) in a dedicated checkout and verify with `python install.py --check`. For a notebook, install the package in the kernel's environment. If the user already has a Matplotlib Figure, open it with `pyfigedit.edit(fig)` to avoid rerunning the analysis.
 
 For an existing plot, use its plotting code and data or the live Figure. A flat image alone does not provide editable curves or axes. Review Python before execution. Preserve the original files and keep private editor links out of logs. Use **Export → Function + DB** for a plotting function and its data.
 
 ## Install or update the Codex integration
 
-When the user asks `Install https://github.com/ae-seol/pyfigedit`, install the editor, the local Codex plugin and the skill. If PyFigEdit is already installed, use the same procedure to update it. An existing installation still needs an update check.
+In Codex, when the user asks `Install https://github.com/ae-seol/pyfigedit`, install the editor, the local Codex plugin and the skill unless the user requests only the Python package. If PyFigEdit is already installed, use the same procedure to update it. An existing installation still needs an update check.
 
 1. Use the user's normal Codex home. Check for Git, Python 3.10+ and the Codex CLI. Use `python3` where appropriate. Preserve open work and let the user save and quit any running editor before updating.
 2. Get the current `install.py` from the official repository's `main` branch in a fresh temporary folder. The direct source is https://raw.githubusercontent.com/ae-seol/pyfigedit/main/install.py. Review the installer and the matching `install_skill.py` and `install_plugin.py`. Only the standalone installer needs to be in the temporary folder. Always check the current branch, even when the displayed release number is unchanged.

@@ -22,7 +22,7 @@ dev = ["pytest>=7", "pandas>=2.0"]
 [project.urls]
 Repository = "https://github.com/ae-seol/pyfigedit"
 Documentation = "https://github.com/ae-seol/pyfigedit/blob/main/docs/guide.md"
-Releases = "https://github.com/ae-seol/pyfigedit/releases"
+History = "https://github.com/ae-seol/pyfigedit/commits/main/"
 
 [project.scripts]
 pyfigedit = "pyfigedit.__main__:main"

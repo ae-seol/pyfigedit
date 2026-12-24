@@ -1,6 +1,6 @@
 # PyFigEdit 사용 안내
 
-[처음으로](../README.ko.md) · [English](guide.md) · [최신 릴리스와 예제](https://github.com/ae-seol/pyfigedit/releases/latest)
+[쉽게 시작하기](../README.ko.md#쉽게-시작하기) · [English](guide.md) · [설치와 업데이트](#설치와-업데이트)
 
 ## 저장된 그림에서 시작하기
 
@@ -59,7 +59,7 @@ Figure 좌표에 `Line2D`로 선과 마커를 따로 그린 범례는 선 끝이
 
 ## 다른 예제 둘러보기
 
-**File → Examples**에서 바로 열어 보세요. [최신 릴리스](https://github.com/ae-seol/pyfigedit/releases/latest)에서 예제 묶음을 따로 받았다면 바깥쪽 ZIP만 풀고 개별 `.pyfig.zip`을 여세요.
+**File → Examples**에서 예제 24개를 바로 열어 보세요. [논문 그림 예제](../examples/page/figure-1.pyfig.zip)는 압축을 풀지 않고 **Open**에서 선택하세요.
 
 | 예제 | 해 볼 일 |
 | --- | --- |

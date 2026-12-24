@@ -1,6 +1,6 @@
 # PyFigEdit guide
 
-[한국어](guide.ko.md) · [Latest release and examples](https://github.com/ae-seol/pyfigedit/releases/latest)
+[Easy start](../README.md#easy-start) · [한국어](guide.ko.md) · [Install or update](#install-from-this-repository)
 
 Edit Matplotlib figures visually. Check the plotted data. Get a Python function back.
 
@@ -25,7 +25,7 @@ Use `editor.get_figure()` to retrieve the edited copy, or choose **Export → Fu
 
 ### Optional Codex integration
 
-For both installation and updates, give Codex the [one-line request](../README.md#use-the-codex-plugin-optional). Save your work and quit the editor before updating. To do it manually, download and review the [current installer](https://raw.githubusercontent.com/ae-seol/pyfigedit/main/install.py) in a temporary folder, then run these commands there.
+For both installation and updates, give Codex the [one-line request](../README.md#easy-start). Save your work and quit the editor before updating. To do it manually, download and review the [current installer](https://raw.githubusercontent.com/ae-seol/pyfigedit/main/install.py) in a temporary folder, then run these commands there.
 
 ```sh
 python install.py --codex
