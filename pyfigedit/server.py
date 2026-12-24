@@ -187,6 +187,10 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def _json(self, value, status=200):
+        if self.headers.get("X-PyFigEdit-Scene") == "blocks-1" and isinstance(value, dict):
+            scene = value.get("scene")
+            if isinstance(scene, dict) and hasattr(scene.get("nodes"), "wire"):
+                value = {**value, "scene": {**scene, "nodes": scene["nodes"].wire}}
         raw = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode(
             "utf-8"
         )
@@ -259,6 +263,7 @@ class Handler(BaseHTTPRequestHandler):
             if not api:
                 return self._serve_static(path)
             if path == "/api/bootstrap":
+                documents.prime_renderer(tab)
                 return self._json(documents.state(tab))
             if path == "/api/papers":
                 from .author_cases import catalog
@@ -289,7 +294,9 @@ class Handler(BaseHTTPRequestHandler):
                 )
             )
         if path == "/api/tabs/open":
-            return self._json(documents.load(self._read(MAX_BYTES + MAX_TEXT + 1024**2)))
+            state = documents.load(self._read(MAX_BYTES + MAX_TEXT + 1024**2))
+            documents.prime_renderer(state["tab"])
+            return self._json(state)
         if path == "/api/fonts":
             from .preferences import MAX_FONT
 

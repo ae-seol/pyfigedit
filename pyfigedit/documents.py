@@ -10,11 +10,13 @@ import re
 import secrets
 import tempfile
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from pathlib import Path
 from zipfile import ZIP_STORED, ZipFile
 
 from .studio import Studio
+from .process import Worker
 from .workspace import MAX_BYTES, MAX_TEXT, Workspace, demo, load_json, project, read_member
 
 BOOK = "pyfigedit/tabs/1"
@@ -37,6 +39,15 @@ def _source_signature(doc):
 
 def references(edits):
     return list(dict.fromkeys(p["sourceTab"] for p in edits.values() if p.get("kind") == "panel"))
+
+
+def _panel_results(tasks, operation):
+    """Use independent child renderers, preserving input and exception order."""
+    if len(tasks) < 2:
+        return list(map(operation, tasks))
+    # Limit simultaneous image buffers even for a page with dozens of tabs.
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="pyfigedit-panel") as pool:
+        return list(pool.map(operation, tasks))
 
 
 def versions(doc):
@@ -227,6 +238,8 @@ def result_input(raw, *, background=False):
 class Documents:
     def __init__(self, root):
         self.lock = threading.RLock()
+        self._reserve_lock = threading.Lock()
+        self._reserve = None
         self.root = root
         self.primary = root
         self.tabs = {}
@@ -248,6 +261,48 @@ class Documents:
         studio.documents = self
         studio.tab_id = key
         self.tabs[key] = studio
+
+    def prime_renderer(self, key):
+        """Overlap importing Matplotlib with the browser's source review.
+
+        At most one idle interpreter per window. It is never sent source,
+        project paths, data or commands until Studio.run takes ownership.
+        """
+        with self.lock:
+            studio = self.tabs.get(key)
+        if studio is None:
+            return
+        with studio._lock, self._reserve_lock:
+            if (self._reserve or studio.closed or studio.active or studio._candidate
+                    or not studio.info.get("source") or studio.info.get("sheet")):
+                return
+            try:
+                worker = Worker(studio.workspace.root, studio.timeout, rendering=True)
+            except OSError:
+                return  # Run can still create a fresh interpreter normally.
+            timer = threading.Timer(20, self._expire_renderer, args=(worker,))
+            timer.daemon = True
+            self._reserve = studio, worker, timer
+            timer.start()
+
+    def _expire_renderer(self, worker):
+        with self._reserve_lock:
+            if not self._reserve or self._reserve[1] is not worker:
+                return
+            self._reserve = None
+        worker.close()
+
+    def take_renderer(self, studio):
+        with self._reserve_lock:
+            if not self._reserve or self._reserve[0] is not studio:
+                return None
+            _, worker, timer = self._reserve
+            self._reserve = None
+            timer.cancel()
+        if worker._process.poll() is not None:
+            worker.close()
+            return None
+        return worker
 
     def get(self, key):
         with self.lock:
@@ -749,7 +804,7 @@ class Documents:
 
     def detail_tiles(self, active, box, width, ids=None):
         """Re-render only the visible parts of live, undersampled source panels."""
-        tiles = {}
+        by_source = {}
         x, y, w, h = box
         for key, p in active.document["edits"].items():
             if p.get("kind") != "panel" or not p.get("visible", True):
@@ -770,24 +825,42 @@ class Documents:
             if min(right - left, bottom - top) * target < 3:
                 continue
             area = [left, top, right - left, bottom - top]
-            raw = child.worker.call("detail", box=area, width=target)
-            tiles[key] = {
+            by_source.setdefault(p["sourceTab"], []).append((key, child, area, target))
+
+        def render_tile(task):
+            key, child, area, target = task
+            raw = child.worker.call("detail", box=area, width=target, optional_detail=ids is None)
+            if raw is None:
+                return key, None
+            return key, {
                 "box": area,
                 "image": "data:image/png;base64," + base64.b64encode(raw).decode("ascii"),
             }
-        return tiles
+        # Repeated placements share one interpreter. Queue them together so
+        # an optional tile never cancels or skips a sibling on the same page.
+        def render_source(batch):
+            return list(map(render_tile, batch))
+
+        batches = _panel_results(list(by_source.values()), render_source)
+        tiles = {key: tile for batch in batches for key, tile in batch}
+        return tiles if all(tiles.values()) else None
 
     def print_page(self, active, options):
         # A private child-to-child transfer preserves native artists for PDF and SVG.
         # Only worker output is used. Neither archive data nor HTTP-supplied paths
         # are ever used as serialized Python input.
         with tempfile.TemporaryDirectory(prefix="pfe-print-") as directory:
-            frames = {}
-            for key, _, item in self._running(active.document["edits"]):
-                payload = item.worker.call("panel_frame", edits=item.document["edits"])
+            def render_frame(task):
+                key, studio, item = task
+                with studio._lock:
+                    studio._check(item.token)
+                    payload = item.worker.call("panel_frame", edits=item.document["edits"])
                 path = Path(directory) / f"{key}.frame"
                 path.write_bytes(payload)
-                frames[key] = str(path)
+                return key, str(path)
+
+            tasks = list(self._running(active.document["edits"]))
+            frames = dict(_panel_results(tasks, render_frame))
             return active.worker.call(
                 "export", edits=active.document["edits"], frames=frames, **options
             )
@@ -796,9 +869,12 @@ class Documents:
         from .page_export import combine
 
         doc = active.document
-        parts = {}
-        for key, studio, source in self._running(doc["edits"]):
-            parts[key] = (studio.info["name"], studio.capture(source.token))
+        def capture_part(task):
+            key, studio, source = task
+            with studio._lock:
+                return key, (studio.info["name"], studio.capture(source.token))
+
+        parts = dict(_panel_results(list(self._running(doc["edits"])), capture_part))
         return combine(doc, parts)
 
     @staticmethod

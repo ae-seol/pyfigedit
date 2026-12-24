@@ -201,7 +201,7 @@ def marker_batches(ax, cache=None):
 
 
 @contextmanager
-def figure_markers(fig):
+def figure_markers(fig, cache=None):
     """Only batch fixed views with no draw callbacks. Never used for export."""
     with ExitStack() as stack:
         if (
@@ -210,5 +210,5 @@ def figure_markers(fig):
             and not fig.canvas.callbacks.callbacks.get("draw_event")
         ):
             for ax in fig.axes:
-                stack.enter_context(marker_batches(ax))
+                stack.enter_context(marker_batches(ax, cache))
         yield

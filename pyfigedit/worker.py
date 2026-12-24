@@ -88,6 +88,13 @@ class Runner:
             # This argument is never taken from an HTTP request or project.
             with Path(initial).open("rb") as reader:
                 namespace = pickle.load(reader)
+        if (not initial and not paper and not self.doc.get("sheet")
+                and (self.folder / "results.sqlite").is_file()):
+            from .replay import optimized_source
+
+            # Optimize the worker's execution copy only. The original lives
+            # in self.doc for history, code generation, splitting and Save.
+            doc = {**doc, "source": optimized_source(doc["source"])}
         selected = doc["entry"] or _choose_entry(ast.parse(doc["source"], filename=doc["filename"]))
         bindings = {}
         ns, info = resolve_inputs(
@@ -455,6 +462,11 @@ def main():
                 )
             if isinstance(answer, bytes):
                 binary, answer = answer, {}
+            if cmd["action"] == "start" and len(answer.get("scene", {}).get("nodes", ())) >= 256:
+                from .scene_wire import pack_nodes
+
+                scene = answer["scene"]
+                answer = {**answer, "scene": {**scene, "nodes": pack_nodes(scene["nodes"])}}
             issues = answer.get("warnings", [])
             issues.extend(
                 str(w.message)[:1200]

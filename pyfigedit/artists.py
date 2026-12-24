@@ -1431,8 +1431,11 @@ def describe(fig, *, records=None, only=None):
     if records is None:
         records = _index_records(fig)
     object_ids = {id(obj): key for key, _, obj, _, _ in records}
-    short = _short_lines(records, only)
     errors = _error_parts(fig)
+    from .scene_arrays import marker_nodes
+
+    markers = marker_nodes(fig, records, only, errors)
+    short = _short_lines([r for r in records if r[0] not in markers] if markers else records, only)
     color_cache = {}
     norm_ids = {}
     for key, kind, obj, _, _ in records:
@@ -1450,6 +1453,9 @@ def describe(fig, *, records=None, only=None):
         # Keep cross-panel references and shared normalizations above, even
         # when only the hit geometry of one moved panel needs refreshing.
         if only is not None and key not in only:
+            continue
+        if key in markers:
+            nodes.append(markers[key])
             continue
         target = obj.ax if kind == "colorbar" else obj
         scatter_points = _scatter_points(obj) if kind == "scatter" else None
@@ -2035,14 +2041,19 @@ def _kind_from_id(key):
     return None
 
 
+# Freeze the worker's runtime sources in case files are updated during a
+# session. Only an actual code export pays the AST traversal cost.
+_MODULE_TEXT = tuple(
+    inspect.getsource(module) for module in (rt, insets, range_math, color_scale, spatial_clip)
+)
+_REFRESH_TEXT = textwrap.dedent(inspect.getsource(_refresh_colorbars))
+
+
+@lru_cache(maxsize=1)
 def _snapshot_helpers():
-    # Keep exported setters from the same runtime version as this worker.
-    # A source file can change during a long session (e.g. a package update).
-    # Looking it up later with stale code-object line numbers can silently
-    # select the wrong helper. Capture each module once, at import.
     helpers = {}
-    for module in (rt, insets, range_math, color_scale, spatial_clip):
-        tree = ast.parse(inspect.getsource(module))
+    for source in _MODULE_TEXT:
+        tree = ast.parse(source)
         helpers.update(
             {
                 node.name: ast.unparse(node)
@@ -2050,15 +2061,12 @@ def _snapshot_helpers():
                 if isinstance(node, ast.FunctionDef)
             }
         )
-    helpers["_refresh_colorbars"] = textwrap.dedent(inspect.getsource(_refresh_colorbars))
+    helpers["_refresh_colorbars"] = _REFRESH_TEXT
     return helpers
 
 
-_HELPER_SOURCES = _snapshot_helpers()
-
-
 def _helper_source(roots, keys=None, overlay_kinds=None):
-    functions = _HELPER_SOURCES
+    functions = _snapshot_helpers()
     ordered, seen = [], set()
 
     def visit(name):

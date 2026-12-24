@@ -17,6 +17,7 @@ from contextlib import closing
 from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
+from typing import NamedTuple
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 import numpy as np
@@ -72,67 +73,147 @@ _HEADER = '''def make_figure(database="results.sqlite"):
 
 
 @lru_cache(maxsize=128)
-def _vector_header(dtype, length):
+def _vector_layout(dtype, length):
     """Cache only the standard NumPy header, never a measurement."""
     with BytesIO() as stream:
         np.lib.format.write_array_header_1_0(
             stream, {"descr": dtype.str, "fortran_order": False, "shape": (length,)}
         )
-        return stream.getvalue()
+        return str(dtype), json.dumps((length,)), stream.getvalue()
+
+
+def _small_vector(array):
+    return (type(array) is np.ndarray and array.ndim == 1 and array.size <= 4096
+            and array.dtype.kind in "biufc" and array.dtype.metadata is None)
 
 
 def _blob(array):
-    if (type(array) is np.ndarray and array.ndim == 1 and array.size <= 4096
-            and array.dtype.kind in "biufc" and array.dtype.metadata is None):
-        return _vector_header(array.dtype, array.size) + array.tobytes()
+    if _small_vector(array):
+        return _vector_layout(array.dtype, array.size)[2] + array.tobytes()
     with BytesIO() as stream:
         np.save(stream, array, allow_pickle=False)
         return stream.getvalue()
 
 
 _DENSE_READER = '''    from matplotlib.lines import Line2D
+    from functools import lru_cache
+
+    @lru_cache(maxsize=128)
+    def column_layout(dtype, shape):
+        return str(dtype), json.dumps(shape)
+
+    def matches(value, dtype, shape):
+        name, dimensions = column_layout(value.dtype, value.shape)
+        return name == dtype and (dimensions == shape or list(value.shape) == json.loads(shape))
+
     headers = {}
 
     def read_column(blob):
-        # Many small series have the same dtype and shape. Reuse an exact
-        # NumPy-generated header only for equal-length numeric vectors.
-        cached = headers.get(len(blob))
-        if cached is not None:
-            header, dtype = cached
-            if blob.startswith(header):
-                return np.frombuffer(blob, dtype=dtype, offset=len(header)).copy()
+        # Match the complete, canonical NumPy header AND exact byte count.
+        # Different numeric types can have the same vector length and size.
+        key = len(blob), blob[:128]
+        dtype = headers.get(key)
+        if dtype is not None:
+            return np.frombuffer(blob, dtype=dtype, offset=128).copy()
         value = np.load(BytesIO(blob), allow_pickle=False)
-        if (cached is None and len(headers) < 32 and value.ndim == 1
+        if (len(headers) < 32 and value.ndim == 1 and len(blob) == 128 + value.nbytes
                 and value.size <= 4096 and value.dtype.kind in "biufc"):
             with BytesIO() as canonical:
                 np.save(canonical, value, allow_pickle=False)
                 if canonical.getvalue() == blob:
-                    headers[len(blob)] = (blob[:len(blob) - value.nbytes], value.dtype)
+                    headers[key] = value.dtype
         return value
 
 '''
 
 
-def _put(db, panel, key, **columns):
+_INSERT_RESULT = "INSERT INTO results VALUES(?,?,?,?,?,?,?)"
+_INSERT_SERIES = "INSERT INTO series_info VALUES(?,?,?,?,?,?,?)"
+
+
+def _result_rows(panel, key, columns):
     for field, value in columns.items():
         array = np.asanyarray(value)
+        if _small_vector(array):
+            dtype, shape, header = _vector_layout(array.dtype, array.size)
+            yield panel, key, field, dtype, shape, header + array.tobytes(), None
+            continue
         if array.dtype.hasobject:
             raise ValueError(
                 f"{panel}/{key}/{field} contains Python objects. Supply numeric or string arrays."
             )
         mask = _blob(np.ma.getmaskarray(array)) if np.ma.is_masked(array) else None
-        db.execute(
-            "INSERT INTO results VALUES(?,?,?,?,?,?,?)",
-            (
-                panel,
-                key,
-                field,
-                str(array.dtype),
-                json.dumps(array.shape),
-                _blob(np.ma.getdata(array)),
-                mask,
-            ),
-        )
+        yield (panel, key, field, str(array.dtype), json.dumps(array.shape),
+               _blob(np.ma.getdata(array)), mask)
+
+
+def _put(db, panel, key, **columns):
+    db.executemany(_INSERT_RESULT, _result_rows(panel, key, columns))
+
+
+class _Line(NamedTuple):
+    key: str
+    kind: str
+    label: str
+    gid: object
+    columns: dict
+    style: str
+
+
+def _json_list(values):
+    serialized = json.dumps(values, ensure_ascii=False, separators=(",", ":"))
+    return f"json.loads({serialized!r})"
+
+
+def _line_style(cache, transform, options):
+    """Format shared scalar options once. Keep arbitrary markers on the literal path."""
+    if all(type(v) in (bool, float, int, str, type(None))
+           or (type(v) is tuple and all(type(c) in (float, int) for c in v))
+           for v in options.values()):
+        key = transform, tuple((type(v), v) for v in options.values())
+        if key in cache:
+            return cache[key]
+        if len(cache) < 256:
+            cache[key] = transform + _kw(**options)
+            return cache[key]
+    return transform + _kw(**options)
+
+
+def _store_lines(db, panel, units, lines, index, emit):
+    """Write a panel in draw order, streaming one result BLOB at a time."""
+    db.executemany(_INSERT_SERIES, (
+        (panel, line.key, line.key, line.kind,
+         "" if line.label.startswith("_") else line.label, *units) for line in lines
+    ))
+    db.executemany(_INSERT_RESULT, (
+        row for line in lines for row in _result_rows(panel, line.key, line.columns)
+    ))
+    keys = f"keys_{index}"
+    if all(line.gid == line.key for line in lines):
+        pairs = f"[(key, key) for key in {keys}]"
+    elif all(line.gid is None for line in lines):
+        pairs = f"[(key, None) for key in {keys}]"
+    else:
+        ids = [line.gid for line in lines]
+        values = _json_list(ids) if all(g is None or type(g) is str for g in ids) else _lit(ids)
+        pairs = f"list(zip({keys}, {values}, strict=True))"
+    labels = [line.label if line.label != f"_child{i}" else None for i, line in enumerate(lines)]
+    label_arg = f"labels={_json_list(labels)}, " if any(labels) else ""
+
+    # Keep even interleaved color cycles in their original drawing order.
+    palette = {}
+    order = [palette.setdefault(line.style, len(palette)) for line in lines]
+    if len(palette) == 1:
+        style = lines[0].style
+    else:
+        emit("styles = [")
+        for options in palette:
+            emit(f"    dict({options}),")
+        emit("]")
+        emit(f"order = {_json_list(order)}")
+        style = "styles=styles, order=order"
+    emit(f"draw_lines(ax, data, {pairs}, {label_arg}{style})")
+    return [line.key for line in lines]
 
 
 def _schema(db):
@@ -1001,8 +1082,11 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
         header = "\n".join(lines)
     dense = any(len(ax.lines) >= 128 for ax in axes)
     if dense:
-        header = header.replace("value = np.load(BytesIO(blob), allow_pickle=False)",
-                                "value = read_column(blob)")
+        for name in ("blob", "mask"):
+            header = header.replace(f"np.load(BytesIO({name}), allow_pickle=False)",
+                                    f"read_column({name})")
+        header = header.replace("str(value.dtype) != dtype or list(value.shape) != json.loads(shape)",
+                                "not matches(value, dtype, shape)")
         header = header.replace("    def load_panel(", _DENSE_READER + "    def load_panel(")
     code = [header]
     for i, key in enumerate(keys):
@@ -1034,6 +1118,7 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
     if credit:
         emit(f"fig._pyfigedit_gallery_key = {origin!r}")
     refs, owners, norms = {}, {}, {}
+    line_keys = {}
     for i, (ax, panel) in enumerate(zip(axes, keys), 1):
         if (ax.name not in ("rectilinear", "3d")
                 or any(not isinstance(item, Legend) for item in ax.artists) or ax.tables):
@@ -1119,28 +1204,13 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
         compact_lines = (
             len(lines) >= 128
             and len(lines) == len(artists)
+            and all(obj in lines for obj in artists)
             and ax.name == "rectilinear"
-            and not ax.get_legend()
+            and not ax.containers
+            and not _legends(ax)
             and not fig.legends
         )
-        group = []
-        group_style = None
-
-        def flush_group():
-            if not group:
-                return
-            # A shared style is emitted once, while identities, order, masks
-            # and per-line arrays stay independent in the result database.
-            if len(group) >= 64 and all(g is None or type(g) is str for _, g in group):
-                pairs = f"json.loads({json.dumps(group, ensure_ascii=False, separators=(',', ':'))!r})"
-            else:
-                pairs = repr(group)
-            emit(f"for series_key, artist_id in {pairs}:")
-            emit("    s = data[series_key]")
-            # Each line already has explicit styling and numeric x/y columns.
-            # Keep distinct artists and gids without parsing pyplot arguments.
-            emit(f"    ax.add_line(Line2D(s['x'], s['y'], gid=artist_id, {group_style}))")
-            group.clear()
+        batch, styles = [], {}
 
         for j, obj in enumerate(artists, 1):
             name = type(obj).__name__
@@ -1152,7 +1222,8 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
             )
             key = unique(identifier, f"{panel}.{stem}")
             ref = f"series_{i}_{j}"
-            refs[obj] = ref
+            if not compact_lines:
+                refs[obj] = ref
             if isinstance(obj, BarContainer):
                 options = dict(
                     label=obj.get_label() if not obj.get_label().startswith("_") else None
@@ -1161,20 +1232,17 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                 options = _artist_style(obj)
             gid = identifier if preserve_ids else key
 
-            db.execute(
-                "INSERT INTO series_info VALUES(?,?,?,?,?,?,?)",
+            if not compact_lines:
                 # Matplotlib can propagate one gid to an error bar's line,
                 # caps and stems. Keep these gids for structural selectors
                 # and use the unique series key for the database contract.
-                (panel, key, key, name, label, *units),
-            )
+                db.execute(_INSERT_SERIES, (panel, key, key, name, label, *units))
 
             def save(panel=panel, key=key, **columns):
                 _put(db, panel, key, **columns)
                 if points and (obj in lines or isinstance(obj, PathCollection)):
                     _point_rows(db, panel, key, columns)
-                if not compact_lines:
-                    emit(f"s = data[{key!r}]")
+                emit(f"s = data[{key!r}]")
 
             if isinstance(obj, ContourSet):
                 _contour_artist(obj, ref, gid, options, emit, save, norms)
@@ -1193,7 +1261,7 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                 def numbers(values, converted):
                     return values if np.asanyarray(values).dtype.kind in "ifub" else converted
 
-                save(
+                columns = dict(
                     x=numbers(obj.get_xdata(), obj.get_xdata(orig=False)),
                     y=numbers(obj.get_ydata(), obj.get_ydata(orig=False)),
                 )
@@ -1209,12 +1277,13 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                     drawstyle=obj.get_drawstyle(),
                 )
                 if compact_lines:
-                    style = transform + _kw(**options)
-                    if group_style != style:
-                        flush_group()
-                        group_style = style
-                    group.append((key, gid))
+                    options.pop("label")
+                    style = _line_style(styles, transform, options)
+                    batch.append(_Line(key, name, str(obj.get_label() or ""), gid, columns, style))
+                    if points:
+                        _point_rows(db, panel, key, columns)
                 else:
+                    save(**columns)
                     emit(f"{ref}, = ax.plot(s['x'], s['y'], {transform}{_kw(gid=gid, **options)})")
             elif isinstance(obj, BarContainer):
                 rects = list(obj.patches)
@@ -1436,7 +1505,8 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                     f"Unsupported {name} in {panel}. Port it as an explicit result series."
                 )
 
-        flush_group()
+        if batch:
+            line_keys[i] = _store_lines(db, panel, units, batch, i, emit)
         # Keep the lines, caps and stems as one editable measurement series.
         # A container created only inside legend() is invisible to subsequent
         # edits and the legend will keep the old style on a portable replay.
@@ -1824,13 +1894,30 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
     emit("return fig")
     import pprint
 
+    if line_keys:
+        import inspect
+        from textwrap import indent
+        from .line_batch import draw_lines
+
+        helper = indent(inspect.getsource(draw_lines), "    ") + "\n"
+        code[0] = code[0].replace("    def load_panel(", helper + "    def load_panel(")
+
     for i, panel in enumerate(keys, 1):
         metadata = db.execute(
             "SELECT series,gid,kind,x_unit,y_unit FROM series_info WHERE panel=? ORDER BY series",
             (panel,),
         )
         mapping = {key: (gid, kind, x_unit, y_unit) for key, gid, kind, x_unit, y_unit in metadata}
-        if len(mapping) >= 128:
+        prefix = ""
+        names = line_keys.get(i)
+        if names:
+            # Draw order belongs to this renderer, never to the replacement DB.
+            prefix = f"        keys_{i} = {_json_list(names)}\n"
+            contract = mapping[names[0]][1:]
+        if (names and len(names) == len(mapping)
+                and all(fields == (key, *contract) for key, fields in mapping.items())):
+            spec = f"{{key: (key, *{contract!r}) for key in keys_{i}}}"
+        elif len(mapping) >= 128:
             spec = (
                 "{name: tuple(fields) for name, fields in json.loads("
                 + repr(json.dumps(mapping, ensure_ascii=False, separators=(",", ":")))
@@ -1840,7 +1927,7 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
             spec = pprint.pformat(mapping, width=78, sort_dicts=True).replace(
                 "\n", "\n            "
             )
-        code[i] = f"        data_{i} = load_panel(db, {panel!r},\n            {spec})"
+        code[i] = prefix + f"        data_{i} = load_panel(db, {panel!r},\n            {spec})"
     source = "\n".join(code) + "\n"
     compile(source, "figure.py", "exec")
     return source

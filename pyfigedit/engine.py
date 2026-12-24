@@ -23,7 +23,7 @@ from .markers import figure_markers
 from .panel_render import PanelRender
 from .preflight import rendering_hints
 from .segments import SegmentCache
-from .snapshot import copy_figure, defer_collection, figure_snapshot, limit_callbacks
+from .snapshot import ImageStore, copy_figure, defer_collection, figure_snapshot, limit_callbacks
 from .styles import source_categories
 from .workspace import sanitize_edits
 
@@ -106,9 +106,12 @@ def _image(canvas, preview):
 
 
 def _ready_nodes(nodes):
+    from .scene_arrays import MarkerNode
+
     # _paths and scatter have already filtered invalid coordinates and
     # converted to plain floats. Avoid walking every vertex a second time.
     return [
+        node if isinstance(node, MarkerNode) else
         {k: v if k in ("paths", "points") else _json_ready(v) for k, v in node.items()}
         for node in nodes
     ]
@@ -141,10 +144,13 @@ class FigureEngine:
         self.dpi = float(fig.dpi)
         self._bulk = take_ownership and any(len(ax.lines) >= 1000 for ax in fig.axes)
         self._original = self._blob = self._first_copy = None
+        self._images = None
         calibrated = False
         try:
             with limit_callbacks(fig) as calibrated:
-                self._blob = figure_snapshot(fig, calibrated, lazy_segments=True)
+                if take_ownership and any(ax.images for ax in fig.axes):
+                    self._images = ImageStore(fig)
+                self._blob = figure_snapshot(fig, calibrated, lazy_segments=True, images=self._images)
             # A disposable worker owns its input. The immutable snapshot is
             # still the baseline for undo and export. Avoid materializing a
             # second entire line ensemble just to draw its first frame.
@@ -160,7 +166,7 @@ class FigureEngine:
                 raise ValueError(
                     "Cannot copy linked axis transforms. Check cloudpickle and referenced callbacks."
                 )
-            self._blob = None
+            self._blob = self._images = None
             self._original = fig
             try:
                 self._first_copy = self._restore()
@@ -261,7 +267,10 @@ class FigureEngine:
             fig, self._first_copy = self._first_copy, None
             return fig
         with defer_collection(self._bulk):
-            fig = pickle.loads(self._blob) if self._blob is not None else copy_figure(self._original)
+            if self._images:
+                fig = self._images.restore(self._blob)
+            else:
+                fig = pickle.loads(self._blob) if self._blob is not None else copy_figure(self._original)
         FigureCanvasAgg(fig)
         return fig
 
@@ -446,6 +455,11 @@ class FigureEngine:
         start = time.perf_counter()
         width = min(3200, max(480, int(width)))
         sanitize_edits(edits)
+        if preview and not include_ranges and self._cache and self._cache[:2] == (edits, width):
+            # Crossing the committed slider value only needs the approved pixels.
+            base = self._cache[2]
+            return {"scene": {k: base[k] for k in ("image", "width", "height")},
+                    "cached": True, "ms": 0}
         if not preview:
             if self._cache and self._cache[:2] == (edits, width):
                 self._draft = None
@@ -455,7 +469,14 @@ class FigureEngine:
                     self._recent.pop(index)
                     self._keep_recent()
                     self._draft = self._layers = self._retained = None
-                    self._screen = None
+                    # Keep a reversible screen as a working copy. The next
+                    # render compares against screen.edits separately from
+                    # the accepted scene. A layer request still uses _frame.
+                    if self._screen and self._cache[1] == width and self._screen.edits == edits:
+                        self._retained = self._screen.fig
+                    elif not (self._screen and self._cache[1] == width
+                              and self._screen.changes(self._screen.edits, edits)):
+                        self._screen = None
                     self._nodes = entry[2]["nodes"]
                     scene = {**entry[2], **self._orbit_info(edits, width, self._nodes)}
                     self._cache = entry[0], width, scene
@@ -783,7 +804,10 @@ class FigureEngine:
                     return start_group(*args, **kwargs)
 
                 target.open_group = interruptible
-            with figure_markers(fig):
+            # The proxies keep data coordinates and reference this axes'
+            # live transforms. Only a crop of this exact frame can use them.
+            blocks = screen.marker_blocks if screen and screen.fig is fig else None
+            with figure_markers(fig, blocks):
                 fig.canvas.draw()
             if stop and stop():
                 raise _DetailCancelled

@@ -5,6 +5,7 @@ import {
   contains,
   intersects,
   hitDistance,
+  pointIndex,
   normalizeGroups,
   expandIds,
   groupBounds,
@@ -120,7 +121,7 @@ export function createViewport(host, callbacks = {}) {
   let nodes = new Map(),
     groups = new Map(),
     groupParents = new Map();
-  let indexedNodes, hitRows = [], dataPanels = [], children = new Map();
+  let indexedNodes, hitRows = [], dataPanels = [], children = new Map(), filterPoints;
   let width = Math.max(1, host.clientWidth),
     height = Math.max(1, host.clientHeight);
   let view = { zoom: 1, x: 0, y: 0, fit: true };
@@ -335,6 +336,7 @@ export function createViewport(host, callbacks = {}) {
         hitRows.push({ node, x, y, right: x + w, bottom: y + h, marker,
           stroke: Math.max(marker, Number(node.props?.linewidth) || 0) });
       }
+      filterPoints = pointIndex(hitRows);
     }
     groups = normalizeGroups(state.groups);
     groupParents = new Map();
@@ -463,7 +465,10 @@ export function createViewport(host, callbacks = {}) {
       ? (s[0] * 25.4) / (Number(fig.width) * 72)
       : ((Number(fig?.dpi) || 100) / 72) * view.zoom) / 2;
     let best = null;
-    for (const row of hitRows) {
+    const skip = filterPoints?.(point, s, halfPoint);
+    for (let i = 0; i < hitRows.length; ++i) {
+      if (skip?.[i]) continue;
+      const row = hitRows[i];
       const tolerance = Math.max(5, row.stroke * halfPoint + 3);
       const px = tolerance / s[0], py = tolerance / s[1];
       if (point[0] < row.x - px || point[0] > row.right + px ||
@@ -1520,7 +1525,7 @@ export function createViewport(host, callbacks = {}) {
       }
       const movablePlot = state.tool === 'select' && nodes.get(nodes.get(hit)?.parent)?.props?.native3D &&
         !isText(nodes.get(hit)) && !isLocked(nodes.get(hit)?.parent);
-      host.dataset.cursor =
+      const cursor =
         space || state.tool === 'pan'
           ? 'pan'
           : DRAW_TOOLS.has(state.tool)
@@ -1532,6 +1537,7 @@ export function createViewport(host, callbacks = {}) {
               : movablePlot || (hit && activeNodes([hit]).length)
                 ? 'move'
                 : 'locked';
+      if (host.dataset.cursor !== cursor) host.dataset.cursor = cursor;
       return;
     }
     const g = gesture;

@@ -5,7 +5,81 @@ from contextlib import contextmanager
 from copy import deepcopy
 from copyreg import dispatch_table
 from io import BytesIO
-from pickle import HIGHEST_PROTOCOL, Pickler
+from pickle import HIGHEST_PROTOCOL, Pickler, Unpickler
+
+
+class ImageStore:
+    """Private, immutable pixel buffers shared by one worker's replay frames.
+
+    Store a large raster once. A replay gets a fresh ndarray header and mask
+    backed by immutable bytes, so a new palette, extent or set_data call cannot
+    affect any other frame. Never serialized to a user file or sent over RPC.
+    """
+
+    def __init__(self, fig):
+        import numpy as np
+        from matplotlib.colorbar import Colorbar
+        from matplotlib.image import AxesImage
+
+        self._ids = {}
+        self._arrays = []
+        if fig.canvas.callbacks.callbacks.get("draw_event"):
+            return
+        # User callbacks may intentionally mutate an array in place during
+        # a view change. Colorbar's built-in extent hooks only update ticks.
+        for ax in fig.axes:
+            if ax.child_axes or any(
+                callback is not None and not isinstance(getattr(callback, "__self__", None), Colorbar)
+                for signal in ("xlim_changed", "ylim_changed")
+                for ref in ax.callbacks.callbacks.get(signal, {}).values()
+                for callback in [ref()]
+            ):
+                return
+        for ax in fig.axes:
+            for image in ax.images:
+                if type(image) is not AxesImage:
+                    continue
+                array = image.get_array()
+                if (type(array) is not np.ma.MaskedArray or array.nbytes < 1024**2
+                        or array.dtype.kind not in "biuf" or array.dtype.metadata
+                        or array._optinfo or array._basedict or id(array) in self._ids):
+                    continue
+                mask = array.mask
+                if mask is not np.ma.nomask and type(mask) is not np.ndarray:
+                    continue
+                self._ids[id(array)] = len(self._arrays)
+                self._arrays.append((
+                    array.data.tobytes(), array.dtype, array.shape,
+                    None if mask is np.ma.nomask else mask.tobytes(),
+                    array._fill_value, array.hardmask,
+                ))
+
+    def __bool__(self):
+        return bool(self._arrays)
+
+    def persistent_id(self, obj):
+        return self._ids.get(id(obj))
+
+    def restore(self, payload):
+        import numpy as np
+
+        views = {}
+
+        def fetch(index):
+            if index not in views:
+                raw, dtype, shape, mask, fill, hard = self._arrays[index]
+                values = np.frombuffer(raw, dtype=dtype).reshape(shape)
+                if mask is None:
+                    mask = np.ma.nomask
+                else:
+                    mask = np.frombuffer(mask, dtype=bool).reshape(shape)
+                views[index] = np.ma.array(values, mask=mask, copy=False,
+                                           fill_value=fill, hard_mask=hard)
+            return views[index]
+
+        reader = Unpickler(BytesIO(payload))
+        reader.persistent_load = fetch
+        return reader.load()
 
 
 @contextmanager
@@ -121,7 +195,7 @@ def _reduce_lines(obj, lazy):
     return (*spec[:2], state, *spec[3:])
 
 
-def figure_snapshot(data, calibrated=False, *, lazy_segments=False, detached=False):
+def figure_snapshot(data, calibrated=False, *, lazy_segments=False, detached=False, images=None):
     """Use a private dispatch table, never process-wide copyreg hooks."""
     from matplotlib.category import UnitData
     from matplotlib.collections import LineCollection
@@ -166,7 +240,10 @@ def figure_snapshot(data, calibrated=False, *, lazy_segments=False, detached=Fal
             return NotImplemented
 
     stream = BytesIO()
-    FigurePickler(stream, protocol=HIGHEST_PROTOCOL).dump(data)
+    writer = FigurePickler(stream, protocol=HIGHEST_PROTOCOL)
+    if images:
+        writer.persistent_id = images.persistent_id
+    writer.dump(data)
     return stream.getvalue()
 
 

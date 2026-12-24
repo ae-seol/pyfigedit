@@ -4,12 +4,14 @@ import base64
 import re
 import struct
 import zlib
+from collections import Counter
 from contextlib import contextmanager
 
 import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.collections import LineCollection, PathCollection, PolyCollection
 from matplotlib.figure import Figure
+from matplotlib.image import AxesImage
 from matplotlib.layout_engine import ConstrainedLayoutEngine, PlaceHolderLayoutEngine, TightLayoutEngine
 from matplotlib.legend import Legend
 from matplotlib.lines import Line2D
@@ -22,6 +24,7 @@ from PIL import Image
 from . import artist_runtime as rt
 from . import artists
 from .markers import marker_batches
+from .restyle import NativeStyles
 from .segments import SegmentPaths, clip_region
 
 
@@ -86,7 +89,7 @@ class PanelRender:
         # A single panel can contain thousands of independently styled lines.
         # A fixed grid also benefits from reusing the other panels on edits.
         return all(type(ax) is Axes for ax in axes) and (
-            len(axes) >= 2 or any(len(ax.lines) for ax in axes)
+            len(axes) >= 2 or any(len(ax.lines) or len(ax.images) for ax in axes)
         )
 
     def __init__(self, fig, native_values):
@@ -123,6 +126,14 @@ class PanelRender:
         self.image = None
         self.line_data = None
         self.marker_blocks = {}
+        self.defaults = NativeStyles()
+        self.handles = {}
+        for legend, sources in self.legends:
+            for handle, source in zip(legend.legend_handles, sources):
+                if source is not None:
+                    self.handles.setdefault(id(source), []).append(handle)
+        self.initial_keys = set()
+        self.image_maps = {}
 
     @classmethod
     def create(cls, fig, edits, native_values):
@@ -165,6 +176,19 @@ class PanelRender:
         ):
             return None
         screen = cls(fig, native_values)
+        screen.initial_keys = set(edits)
+        # Only independent raster layers can change palette in place. Shared
+        # normalizations, colorbars and pre-edited maps need full replay.
+        images = [im for ax in fig.axes for im in (*ax.images, *ax.collections)
+                  if hasattr(im, "norm")]
+        norm_counts = Counter(id(im.norm) for im in images)
+        for im in images:
+            if (type(im) is AxesImage and im.colorbar is None and not screen.insets
+                    and norm_counts[id(im.norm)] == 1):
+                screen.image_maps[im] = im.get_cmap()
+        for key, props in edits.items():
+            if "cmap" in props:
+                screen.image_maps.pop(screen.mapping.get(key), None)
         screen.initial_positions = {k for k, p in edits.items() if p.keys() & {"x", "y", "w", "h"}}
         return screen
 
@@ -181,12 +205,13 @@ class PanelRender:
             # RGB setters retain the source alpha. An earlier 'none' or
             # explicit RGBA can change it. Replay from the source in that
             # case, and when a scatter marker may have changed its border.
-            if any(k in old and old[k] != props.get(k)
+            resettable = self.mapping.get(key) in self.defaults.saved
+            if not resettable and any(k in old and old[k] != props.get(k)
                    and not re.fullmatch(r"#[0-9a-fA-F]{6}", str(old[k]))
                    for k in ("color", "markerfacecolor", "markeredgecolor",
                              "facecolor", "edgecolor")):
                 return None
-            if "marker" in old and old["marker"] != props.get("marker"):
+            if not resettable and "marker" in old and old["marker"] != props.get("marker"):
                 return None
             if self.automatic:
                 line = self.mapping.get(key)
@@ -227,7 +252,7 @@ class PanelRender:
                 changed[key] = artists._validate(props, "new")
                 continue
             removed = old.keys() - props.keys()
-            if removed:
+            if removed and not resettable:
                 initial = self.native_values.get(key, {})
                 if not removed <= initial.keys():
                     return None
@@ -276,6 +301,8 @@ class PanelRender:
                     "markeredgecolor",
                     "visible",
                 }
+                if type(item) is Line2D:
+                    allowed |= {"marker", "markeredgewidth", "markevery"}
             elif (
                 type(item) in (LineCollection, Line3DCollection, PolyCollection, PathCollection)
                 and item.get_array() is None
@@ -286,6 +313,8 @@ class PanelRender:
                 if type(item) is Line3DCollection and hasattr(item, "_pfe_vectors"):
                     allowed |= {"vectorLength", "headRatio", "pivot", "normalize", "linestyle"}
                 allowed |= {"color", "size"} if type(item) is PathCollection else {"facecolor"}
+            elif type(item) is AxesImage and item in self.image_maps:
+                allowed = {"alpha", "visible", "interpolation", "cmap"}
             elif isinstance(item, Legend):
                 allowed = {
                     "dx",
@@ -352,6 +381,17 @@ class PanelRender:
                 self.line_only = False
                 continue
             item = self.mapping[key]
+            # Capture only touched, independent styles. A key already
+            # present on the initial screen has no pristine value here.
+            if (key not in self.initial_keys and not self.insets
+                    and (item in self.defaults.saved or len(self.defaults.saved) < 1024)
+                    and self.defaults.supports(item)
+                    and not (item.axes and item.axes.containers)):
+                handles = self.handles.get(id(item), ())
+                if all(self.defaults.supports(h) for h in handles):
+                    self.defaults.restore(item)
+                    for proxy in handles:
+                        self.defaults.restore(proxy)
             if type(item) is Axes3D:
                 if props.keys() & {"x", "y", "w", "h"}:
                     # Restore the authored aspect box before every absolute
@@ -361,9 +401,11 @@ class PanelRender:
                 if props.keys() & {"azimuth", "elevation", "roll", "projection"}:
                     rt._set_camera(self.fig, item, props)
             else:
+                if type(item) is AxesImage and "cmap" in props:
+                    item.set_cmap(self.image_maps[item])
                 rt._edit_existing(self.fig, item, props)
             dirty.add(self.owners.get(item, item.axes or item))
-            if not isinstance(item, (Text, Axes, Legend)):
+            if not isinstance(item, (Text, Axes, Legend, AxesImage)):
                 series.append((item, props))
             if type(item) is not Line2D:
                 self.line_only = False
@@ -498,12 +540,12 @@ class PanelRender:
         # pixels. The real draw below always uses the original artists.
         if (
             type(item) is Axes
-            and len(item._children) >= 32
+            and (len(item._children) >= 32 or len(item.images))
             and item.get_legend() is None
             and not item.child_axes
             and "get_children" not in vars(item)
             and all(
-                type(line) is Line2D
+                type(line) in (Line2D, AxesImage)
                 and "draw" not in vars(line)
                 and line.get_clip_on()
                 and line.get_clip_box() is not None
@@ -514,7 +556,7 @@ class PanelRender:
             )
         ):
             children = item.get_children()
-            frame = [child for child in children if type(child) is not Line2D]
+            frame = [child for child in children if type(child) not in (Line2D, AxesImage)]
             item.get_children = lambda: frame.copy()
             try:
                 draw(renderer)

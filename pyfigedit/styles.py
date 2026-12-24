@@ -571,11 +571,31 @@ def _series_color(node: Mapping[str, Any]) -> str | None:
 
 def source_categories(fig, *, records=None):
     """Keep palette slots distinct even after mapping all traces to one hue."""
-    from .artists import _index_records, _props
+    from .artists import _color, _index_records, _props
 
     result = {}
+    lines = {}
     for key, kind, obj, _, _ in (_index_records(fig) if records is None else records):
         if kind not in ("line", "bar", "scatter", "patch"):
+            continue
+        if kind == "line":
+            if not obj.get_visible():
+                continue
+            # Only hue and its two marker links participate in a palette.
+            # Reuse the decision for equivalent native colors in this figure.
+            colors = (obj.get_color(), obj.get_markerfacecolor(), obj.get_markeredgecolor())
+            reusable = all(isinstance(c, str) for c in colors)
+            if reusable and colors in lines:
+                chosen = lines[colors]
+            else:
+                value = _palette_rgb(_color(colors[0]))
+                chosen = (value, [prop for prop, c in zip(
+                    ("markerfacecolor", "markeredgecolor"), colors[1:]
+                ) if _palette_rgb(_color(c)) == value]) if value else None
+                if reusable and len(lines) < 256:
+                    lines[colors] = chosen
+            if chosen:
+                result[key] = (chosen[0], chosen[1].copy())
             continue
         props = _props(fig, kind, obj)
         value = _series_color({"kind": kind, "props": props})

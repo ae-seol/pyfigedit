@@ -325,6 +325,7 @@ const cameraActions = {
   },
 };
 const camera = createCamera($('camera'), cameraActions);
+let pointerFrame = 0, pointerReadout = '';
 const viewportEvents = {
   onPanHold: paintToolButtons,
   onPick3D: (panel, point, scale) => api('pick3d', { session, panel, point, scale }),
@@ -366,11 +367,18 @@ const viewportEvents = {
   onPointer(point) {
     const fig = nodes.get('fig')?.props;
     const coords = point?.panel && cursorText(nodes.get(point.panel), point);
-    $('pointer').textContent =
+    pointerReadout =
       coords ||
       (point && fig && point.x >= 0 && point.x <= 1 && point.y >= 0 && point.y <= 1
         ? 'X ' + (point.x * fig.width).toFixed(1) + '   Y ' + (point.y * fig.height).toFixed(1) + ' mm'
         : '');
+    // Pointer events can arrive much faster than the display. Avoid forcing
+    // layout between successive position reads on the same animation frame.
+    if (!pointerFrame) pointerFrame = requestAnimationFrame(() => {
+      pointerFrame = 0;
+      const target = $('pointer');
+      if (target.textContent !== pointerReadout) target.textContent = pointerReadout;
+    });
   },
 };
 const inspectorEvents = {

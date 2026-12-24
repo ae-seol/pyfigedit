@@ -64,6 +64,48 @@ export function hitDistance(node, point, scale, tolerance = 6) {
   }
   return contains(node.box, point) ? 0 : Infinity;
 }
+
+// A short marker series can span an entire panel even though the pointer
+// misses every dot. Build a bounded grid in figure space once per scene.
+// This only rejects impossible hits. The normal distance and priority tests
+// still visit all remaining rows in their original order, including ties.
+export function pointIndex(rows) {
+  if (rows.length < 512) return null;
+  const side = 128, maxPoints = 1000000;
+  const cell = n => Math.max(0, Math.min(side - 1, Math.floor(n * side)));
+  const starts = new Uint32Array(side * side + 1);
+  const indexed = new Uint8Array(rows.length);
+  let count = 0, maxStroke = 0;
+  for (let i = 0; i < rows.length; i++) {
+    const { node, stroke } = rows[i];
+    if (node.kind !== 'line' || node.props?.linestyle !== 'none' || !node.paths?.length ||
+        !Number.isFinite(stroke) || !node.paths.every(p => p.length === 1)) continue;
+    if (count + node.paths.length > maxPoints) break;
+    indexed[i] = 1;
+    count += node.paths.length;
+    maxStroke = Math.max(maxStroke, stroke);
+    for (const [p] of node.paths) starts[cell(p[1]) * side + cell(p[0]) + 1]++;
+  }
+  if (count < 512) return null;
+  for (let i = 1; i < starts.length; ++i) starts[i] += starts[i - 1];
+  const slots = new Uint32Array(count), next = starts.slice(), skip = indexed.slice();
+  for (let i = 0; i < rows.length; ++i) {
+    if (!indexed[i]) continue;
+    for (const [p] of rows[i].node.paths) slots[next[cell(p[1]) * side + cell(p[0])]++] = i;
+  }
+  return ([x, y], scale, halfPoint) => {
+    const r = Math.max(5, maxStroke * halfPoint + 3);
+    const dx = r / scale[0], dy = r / scale[1];
+    const left = cell(x - dx), right = cell(x + dx);
+    const top = cell(y - dy), bottom = cell(y + dy);
+    skip.set(indexed);
+    for (let j = top; j <= bottom; ++j) {
+      const end = starts[j * side + right + 1];
+      for (let k = starts[j * side + left]; k < end; ++k) skip[slots[k]] = 0;
+    }
+    return skip;
+  };
+}
 export function normalizeGroups(groups) {
   if (Array.isArray(groups))
     return new Map(groups.map((g) => [g.id, { ...g, children: g.children || g.members || [] }]));

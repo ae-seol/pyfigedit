@@ -267,7 +267,8 @@ class Studio:
                 doc = self.info
             self.auto = False
             doc = project(doc)
-            worker, directory, files = self._prepare_renderer()
+            reserved = self.documents.take_renderer(self) if self.documents else None
+            worker, directory, files = self._prepare_renderer(reserved)
             self._candidate = worker
         try:
             mounted = {}
@@ -403,7 +404,12 @@ class Studio:
                 for k in ("groups", "locked", "name", "names", "preset", "palette", "customColors")
                 if meta and k in meta
             }
-            proposed = project({**current.document, **changes, "edits": edits})
+            # The running session already validated the source, anchors and
+            # history. Validate only client-supplied values during gestures.
+            if changes:
+                checked = project(changes)
+                changes = {key: checked[key] for key in changes}
+            proposed = {**current.document, **changes, "edits": edits}
             previous = current.result["scene"]
             prior = previous.get("frame")
         if proposed.get("sheet") and self.documents:
@@ -600,6 +606,8 @@ class Studio:
         tiles = None
         if current.document.get("sheet") and self.documents:
             tiles = self.documents.detail_tiles(current, box, min(width,24000))
+            if tiles is None:
+                return None
         return current.worker.call("detail", box=box, width=width, tiles=tiles, optional_detail=True)
 
     def measure(self, session):
@@ -667,6 +675,10 @@ class Studio:
             active = self.active
         if candidate:
             candidate.close()
+        if self.documents:
+            spare = self.documents.take_renderer(self)
+            if spare:
+                spare.close()
         if active:
             active.worker.close()
         self.imports.close()
