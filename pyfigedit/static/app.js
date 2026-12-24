@@ -4,7 +4,7 @@ import { createOrbitPreview } from './orbit.js';
 import { createPaper } from './paper.js';
 import { preferences } from './preferences.js';
 import { createViews } from './views.js';
-import { createInspector } from './inspector.js';
+import { createInspector, isNodeGeometry } from './inspector.js';
 import { createLayers } from './layers.js';
 import { createStylePanel } from './stylepanel.js';
 import { rangeDialog } from './range-dialog.js';
@@ -146,6 +146,8 @@ let repeatingNudge = false,
 let activeTab = 'main',
   tabRows = [],
   switching = false,
+  leavingTab = false,
+  styleRequest = 0,
   currentInputs = {},
   plotKind = '',
   reviewImage = '',
@@ -1043,13 +1045,31 @@ function quickStyles() {
   const more = button('See all', 'quick-more', () => setSide('style'));
   more.append(icon('chevron-right', 12));
   head.append(el('h3', '', 'Quick styles'), more);
-  root.replaceChildren(head, el('p', 'note',
-    'Quick styles replace colors and keep the page width. Use Style for more options.'));
-  for (const id of ['nature-communications', 'prl', 'ieee']) {
+  const widths = el('div', 'psp-segments quick-width');
+  widths.setAttribute('role', 'group');
+  widths.setAttribute('aria-label', 'Quick style width');
+  root.replaceChildren(head, widths);
+  let column = null;
+  for (const [key, name] of [[null, 'Keep size'], ['single', 'Single'], ['double', 'Double']]) {
+    const option = button(name, 'psp-segment', () => {
+      column = key;
+      for (const sibling of widths.children) setPressed(sibling, sibling === option);
+      for (const row of root.querySelectorAll('[data-preset]')) {
+        const style = config.catalog.presets.find((item) => item.id === row.dataset.preset);
+        row.querySelector('small').textContent = key ? style[key] + ' mm' : '';
+      }
+    });
+    option.dataset.column = key || 'keep';
+    option.title = key ? name + ' column · keep aspect ratio' : 'Keep current figure size';
+    setPressed(option, !key);
+    widths.append(option);
+  }
+  for (const id of ['nature-communications', 'pnas', 'prl', 'ieee']) {
     const preset = config.catalog.presets.find((p) => p.id === id);
+    if (!preset) continue;
     const palette = config.catalog.palettes.find((p) => p.id === preset.palette);
     const b = button(preset.name, 'quick-choice', () =>
-      applyStyle({ preset: id, column: null, targets: null }, preset.name)
+      applyStyle({ preset: id, column, targets: null }, preset.name)
     );
     b.dataset.preset = id;
     const colors = el('div', 'quick-swatch');
@@ -1058,7 +1078,7 @@ function quickStyles() {
       chip.style.background = color;
       colors.append(chip);
     }
-    b.append(colors);
+    b.append(el('small'), colors);
     root.append(b);
   }
   root.append(
@@ -1083,7 +1103,7 @@ function remember() {
   lastGood = { ...snapshot(), undo: [...undo], redo: [...redo] };
 }
 function change(next, label = 'Edit', selectAfter = selection) {
-  if (!hasScene() || running || writing) return;
+  if (!hasScene() || running || writing || leavingTab) return;
   if (same(doc.edits, next.edits) && same(meta(doc), meta(next))) {
     cancelPreview();
     newScene({ ...scene });
@@ -1255,7 +1275,7 @@ function drawHistory() {
 $('history').onclick = () => setSide(showSide === 'history' ? 'properties' : 'history');
 
 function historyStep(back) {
-  if (running || writing || !hasScene()) return;
+  if (running || writing || leavingTab || !hasScene()) return;
   const list = back ? undo : redo;
   if (!list.length) return;
   const item = list.at(-1),
@@ -1436,22 +1456,27 @@ async function configureDefaults() {
 }
 
 async function applyStyle(request, label) {
-  if (!hasScene() || running || writing) return;
+  if (!hasScene() || running || writing || leavingTab) return;
+  const token = session, tab = activeTab, rev = revision, id = ++styleRequest;
+  const current = () => !leavingTab && !closed && token === session &&
+    tab === activeTab && rev === revision && id === styleRequest;
   try {
     await settle();
+    if (!current()) return;
     if (doc.locked.includes('fig') && request.column) {
       toast('Unlock the figure size first.');
       return;
     }
     if (request.targets?.includes('fig')) request = { ...request, targets: null };
-    const response = await api('style', { session, ...request });
-    const id = request.preset || doc.preset;
+    const response = await api('style', { session: token, ...request }, { tab });
+    if (!current()) return;
+    const preset = request.preset || doc.preset;
     const custom = Array.isArray(request.palette);
     const pal = custom
       ? 'custom'
       : request.palette ||
         (request.preset && !request.keep_colors
-          ? config.catalog.presets.find((p) => p.id === id)?.palette
+          ? config.catalog.presets.find((p) => p.id === preset)?.palette
           : '') ||
         doc.palette;
     if (!Object.keys(response.patch).length) {
@@ -1462,22 +1487,32 @@ async function applyStyle(request, label) {
       {
         ...doc,
         edits: mergeEdits(doc.edits, response.patch, scene),
-        preset: id,
+        preset,
         palette: pal,
         customColors: custom ? request.palette : doc.customColors,
       },
       label || 'Change style'
     );
   } catch (err) {
-    error(err);
+    if (current()) error(err);
   }
 }
 
+function resettableFields(id) {
+  const node = nodes.get(id);
+  if (!node || (id.startsWith('new:') && !node.authored)) return [];
+  return Object.keys(doc.edits[id] || {}).filter(
+    (key) => key !== 'kind' && !(doc.locked.includes(id) && isNodeGeometry(node, key))
+  );
+}
 function resetObjects(ids) {
   const next = { ...doc.edits };
   for (const id of ids) {
-    if (id.startsWith('new:') && !nodes.get(id)?.authored) continue;
-    delete next[id];
+    const fields = resettableFields(id);
+    if (!fields.length) continue;
+    next[id] = { ...next[id] };
+    for (const key of fields) delete next[id][key];
+    if (!Object.keys(next[id]).length) delete next[id];
   }
   change({ ...doc, edits: next }, 'Reset selection');
 }
@@ -1876,7 +1911,7 @@ function contextMenu(event, ids) {
       'Reset selected edits',
       () => resetObjects(targets),
       null,
-      !targets.some((id) => doc.edits[id] && (!id.startsWith('new:') || nodes.get(id)?.authored)),
+      !targets.some((id) => resettableFields(id).length),
     ],
     ['trash-2', 'Remove or hide', remove, 'Delete', false, 'bad'],
   ]);
@@ -2163,6 +2198,8 @@ async function switchTab(key, data = null, arrange = null) {
   if (key === activeTab && !data && !arrange && !views.external) return;
   if (running || writing || closed || switching || converting) return;
   switching = true;
+  leavingTab = true;
+  ++styleRequest;
   try {
     if (pump) await settle();
     else cancelPreview();
@@ -2187,6 +2224,8 @@ async function switchTab(key, data = null, arrange = null) {
     parked.delete(key);
     useTab(key);
     activeTab = key;
+    leavingTab = false;
+    quickStyles();
     views.activate(key, preferred);
     dock.show('');
     $('notices').replaceChildren();
@@ -2242,6 +2281,7 @@ async function switchTab(key, data = null, arrange = null) {
       else if (!data.scene) reviewProject(data.missing);
     }
   } finally {
+    leavingTab = false;
     switching = false;
     controls();
   }
@@ -3134,7 +3174,14 @@ async function togglePaper() {
     ...labelOverlaps(scene).map((pair) => ({ node: pair[0] || pair.a, description: 'Possible overlap' })),
     ...printReport(scene, doc).issues,
   ];
-  paper.show(scene, paperState, issues, config.catalog);
+  const preset = config.catalog.presets.find((p) => p.id === doc.preset);
+  const width = nodes.get('fig')?.props.width;
+  const defaults = {};
+  if (preset && ['pnas', 'prl', 'nature', 'nature-communications'].includes(preset.id)) {
+    defaults.journal = preset.id;
+    if (Math.abs(width - preset.double) < 0.1) defaults.columns = 'double';
+  }
+  paper.show(scene, { ...defaults, ...paperState }, issues, config.catalog);
 }
 async function exportFigure(pair = false, baseName = '') {
   if (!hasScene() || running || writing) return;

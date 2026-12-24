@@ -783,6 +783,7 @@ export function createStylePanel(host, callbacks = {}) {
       ['Nature Communications', 'https://www.nature.com/ncomms/submit/how-to-submit'],
       ['Nature', 'https://www.nature.com/nature/for-authors/final-submission'],
       ['PRL / APS', 'https://journals.aps.org/prl/authors'],
+      ['PNAS · Digital Figures', 'https://www.overleaf.com/latex/templates/pnas-latex-template-for-preparing-invited-submissions-on-overleaf-2025/pdtvjfpyzjtp'],
       [
         'IEEE Author Center',
         'https://journals.ieeeauthorcenter.ieee.org/create-your-ieee-journal-article/create-graphics-for-your-article/resolution-and-size/',

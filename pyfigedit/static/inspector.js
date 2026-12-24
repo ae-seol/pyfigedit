@@ -18,7 +18,7 @@ const dataKinds = new Set(['line', 'scatter', 'image', 'bar', 'patch']);
 const normalizedGeometryKeys = new Set(['x', 'y', 'w', 'h', 'dx', 'dy']);
 const horizontalGeometryKeys = new Set(['x', 'w', 'dx']);
 const resizableKinds = new Set(['axes', 'panel', 'inset', 'colorbar', 'rect', 'ellipse']);
-const isNodeGeometry = (node, key) =>
+export const isNodeGeometry = (node, key) =>
   normalizedGeometryKeys.has(key) ||
   (node.kind === 'figure' && ['width', 'height'].includes(key)) ||
   (['vline', 'hline'].includes(node.kind) && key === 'value') ||
@@ -783,6 +783,7 @@ export function commonSections(nodes) {
             const other = catalogs[index].get(f.key);
             return (
               own(node.props, f.key) &&
+              !(f.key === 'zorder' && node.autoDepthOrder) &&
               other?.type === f.type &&
               other?.unit === f.unit &&
               other?.factor === f.factor &&
@@ -2707,6 +2708,8 @@ export function createInspector(host, callbacks = {}) {
     metadata.append(selectionTag, dirtyLabel);
     fragment.append(metadata);
     if (callbacks.positionInfo && callbacks.positionBy) fragment.append(precisionPanel());
+    if (nodes.some((n) => n.autoDepthOrder))
+      fragment.append(make('p', 'pi-scale-cost', 'Matplotlib sets the drawing order of these 3D objects from camera depth.'));
     if (nodes.some(n => n.kind === 'scatter' && (!own(n.props,'marker') || !own(n.props,'linewidth'))))
       fragment.append(make('p', 'pi-scale-cost', 'This tab has older point controls. Review the source and click Run to refresh Shape and Border width.'));
     if (nodes.length === 1 && nodes[0].legendParts?.length && callbacks.onSplitLegend) {
@@ -2960,6 +2963,7 @@ export function createInspector(host, callbacks = {}) {
         n.kind,
         n.errorSeries,
         n.typeName,
+        n.autoDepthOrder,
         Object.keys(n.props || {}).sort(),
         n.props?.axis,
       ]),

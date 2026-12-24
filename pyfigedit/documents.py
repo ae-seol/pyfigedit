@@ -152,6 +152,13 @@ def unpack_book(raw, *, background=False):
             ):
                 raise ValueError("Invalid split page.")
             origin, sources = split.get("origin"), split.get("sources")
+            previous = split.get("mergedFields", {})
+            if not isinstance(previous, dict) or any(
+                not isinstance(pair, list) or len(pair) != 2
+                or not all(isinstance(fields, dict) for fields in pair)
+                for pair in previous.values()
+            ):
+                raise ValueError("Invalid split merge history.")
             if (
                 not isinstance(origin, str)
                 or not isinstance(sources, list)
@@ -245,6 +252,7 @@ class Documents:
         self.tabs = {}
         self.splits = {}
         self.folded = {}
+        self._pending_merges = {}
         self.saved_views = {}
         self._thumbs = {}
         self._pair_views = {}
@@ -514,6 +522,7 @@ class Documents:
             for key in list(self.folded):
                 if self.splits[key]["origin"] == studio.tab_id:
                     self.splits.pop(key)
+                    self._pending_merges.pop(key, None)
                     for tab, old in self.folded.pop(key).items():
                         retired.append(tab)
                         self.saved_views.pop(tab, None)
@@ -545,7 +554,7 @@ class Documents:
 
     def split_action(self, page, action):
         """Close or restore only the views created by one split. Never run tab code here."""
-        from .split_axes import merge_layout
+        from .split_axes import merge_changes, merge_layout, merge_origin
 
         with self.lock:
             if not isinstance(page, str) or page not in self.splits:
@@ -576,22 +585,31 @@ class Documents:
                 ):
                     raise ValueError("Rejoin the nested split first.")
                 if action == "merge":
+                    self._pending_merges.pop(page, None)
                     if plan.get("sourceHashes") != [
                         _source_signature(self.tabs[k].info) for k in [origin, *sources]
                     ]:
                         raise ValueError(
                             "Source code has changed. Keep the tabs and use Function + DB to combine that code."
                         )
+                    base = merge_origin(self.tabs[origin].info, plan.get("mergedFields"))
                     fields = merge_layout(
-                        self.tabs[origin].info,
+                        base,
                         self.tabs[page].info,
                         {k: self.tabs[k].info for k in sources},
                         plan,
                     )
                     checked = project({**self.tabs[origin].info, **fields})
+                    self._pending_merges[page] = (
+                        checked["edits"], merge_changes(base["edits"], checked["edits"])
+                    )
                     return {"layout": {k: checked[k] for k in fields}, "origin": origin}
                 if action != "fold":
                     raise ValueError("Choose a split operation.")
+                # Only a completed render followed by a fold advances the baseline.
+                pending = self._pending_merges.pop(page, None)
+                if pending is not None and pending[0] == self.tabs[origin].info["edits"]:
+                    plan["mergedFields"] = pending[1]
                 self.folded[page] = {k: self.tabs.pop(k) for k in items}
             return {"tab": origin, "page": page, "sourceTabs": sources, "tabs": self.info()}
 
@@ -701,6 +719,7 @@ class Documents:
             self.tabs.clear()
             self.splits.clear()
             self.folded.clear()
+            self._pending_merges.clear()
             self.saved_views.clear()
             self._thumbs.clear()
             self._pair_views.clear()
@@ -725,6 +744,7 @@ class Documents:
             for page, plan in list(self.splits.items()):
                 if key in [page, plan["origin"], *plan["sources"]]:
                     self.splits.pop(page)
+                    self._pending_merges.pop(page, None)
                     for hidden in self.folded.pop(page, {}).values():
                         hidden.close()
                         self.saved_views.pop(hidden.tab_id, None)
@@ -982,6 +1002,7 @@ class Documents:
             tabs.extend(item for batch in self.folded.values() for item in batch.values())
             self.folded.clear()
             self.splits.clear()
+            self._pending_merges.clear()
             self.tabs.clear()
             self._pair_views.clear()
         for studio in tabs:

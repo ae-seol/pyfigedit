@@ -286,7 +286,7 @@ export function createPaper(events) {
   function show(input, values, checks, catalog) {
     scene = input;
     issues = checks;
-    profiles = ['prl', 'nature', 'nature-communications']
+    profiles = ['prl', 'nature', 'nature-communications', 'pnas']
       .map((id) => catalog.presets.find((p) => p.id === id))
       .filter(Boolean);
     settings = {

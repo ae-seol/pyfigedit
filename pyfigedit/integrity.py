@@ -192,6 +192,7 @@ def coordinates(fig, *, records=None):
     from matplotlib.container import BarContainer
     from matplotlib.contour import ContourSet
     from matplotlib.patches import Ellipse, PathPatch, Polygon, Rectangle, StepPatch
+    from matplotlib.quiver import Quiver
 
     from .artists import _index_records
     from .segments import SegmentPaths, hash_segments, segment_array
@@ -252,6 +253,11 @@ def coordinates(fig, *, records=None):
             arrays = [obj.get_array(), obj.get_extent()]
         elif isinstance(obj, PathCollection):
             arrays = [obj.get_offsets(), obj.get_array()]
+        elif isinstance(obj, Quiver):
+            # The arrow polygons are empty until the first draw and depend on DPI.
+            arrays = [obj.get_offsets(), obj.U, obj.V, obj.Umask, obj.get_array()]
+            if not isinstance(obj.angles, str):
+                arrays.append(obj.angles)
         elif isinstance(obj, (LineCollection, PolyCollection)):
             paths = obj.get_paths()
             if (

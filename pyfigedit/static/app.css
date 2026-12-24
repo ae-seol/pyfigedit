@@ -664,6 +664,18 @@ code {
   gap: 2px;
   font-weight: 520;
 }
+.quick-width {
+  margin: 2px 0 9px;
+}
+.quick-choice small:not(:empty) {
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  font-size: 11px;
+}
+.quick-choice small:empty {
+  display: none;
+}
 .quick-choice {
   display: flex;
   gap: 9px;

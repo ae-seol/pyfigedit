@@ -1483,6 +1483,9 @@ def describe(fig, *, records=None, only=None):
             "resize": False,
         }
         _output_hints(kind, obj, node)
+        if (isinstance(obj, Collection) and getattr(obj.axes, "name", None) == "3d"
+                and getattr(obj.axes, "computed_zorder", False)):
+            node["autoDepthOrder"] = True
         if kind == "legend" and key.startswith("new:") and obj.texts:
             node["name"] = obj.texts[0].get_text()
         if kind == "legend" and not key.startswith("new:") and obj.get_visible():

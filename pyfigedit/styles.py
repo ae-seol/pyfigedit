@@ -17,6 +17,7 @@ from typing import Any
 _NATURE_COMMS = "https://www.nature.com/ncomms/submit/how-to-submit"
 _NATURE = "https://www.nature.com/nature/for-authors/final-submission"
 _APS = "https://journals.aps.org/files/styleguide-pr.pdf"
+_PNAS = "https://www.overleaf.com/latex/templates/pnas-latex-template-for-preparing-invited-submissions-on-overleaf-2025/pdtvjfpyzjtp"
 _IEEE = "https://journals.ieeeauthorcenter.ieee.org/create-your-ieee-journal-article/create-graphics-for-your-article/resolution-and-size/"
 _TOL = "https://sronpersonalpages.nl/~pault/"
 _OKABE_ITO = "https://jfly.uni-koeln.de/color/"
@@ -182,6 +183,28 @@ _PRESETS = [
         "frame": "open",
         "grid": False,
         "sources": [_NATURE],
+    },
+    {
+        "id": "pnas",
+        "name": "PNAS",
+        "description": "Compact sans · 7–9 pt · Okabe–Ito",
+        "palette": "okabe-ito",
+        "single": 87.0,
+        "double": 178.0,
+        "family": "sans",
+        "label": 8.0,
+        "tick": 7.0,
+        "title": 9.0,
+        "legend": 7.0,
+        "line": 1.15,
+        "spine": 0.6,
+        "gridwidth": 0.35,
+        "ticklength": 2.75,
+        "tickpad": 2.0,
+        "direction": "out",
+        "frame": "open",
+        "grid": False,
+        "sources": [_PNAS],
     },
     {
         "id": "prl",

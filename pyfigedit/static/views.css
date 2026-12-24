@@ -344,6 +344,9 @@
 .camera-head:has(.camera-mode) .camera-action span { display: none; }
 .orbit-preview {
   position: absolute;
+  /* Detail tiles can arrive after the camera canvas. Keep the live view above
+     those tiles and below the viewport selection overlay. */
+  z-index: 1;
   overflow: hidden;
   pointer-events: none;
   isolation: isolate;

@@ -283,6 +283,17 @@ def _kw(**props):
     return ", ".join(k + "=" + _lit(v) for k, v in props.items() if v is not None)
 
 
+def _patch_color(patch, part):
+    # An alpha edit overrides a transparent RGBA tuple, but never the color 'none'.
+    original = getattr(patch, "_original_" + part + "color", None)
+    rgba = getattr(patch, "get_" + part + "color")()
+    if (isinstance(original, str) and original.lower() == "none") or (
+        original is None and rgba[-1] == 0 and patch.get_alpha() != 0
+    ):
+        return "none"
+    return rgba
+
+
 def _font(text):
     import matplotlib as mpl
 
@@ -1039,6 +1050,7 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
     from matplotlib.container import BarContainer, ErrorbarContainer
     from matplotlib.contour import ContourSet
     from matplotlib.patches import Ellipse, PathPatch, Polygon, Rectangle, StepPatch
+    from matplotlib.quiver import Quiver
     from matplotlib.ticker import FixedFormatter, FixedLocator, FuncFormatter
 
     from .artist_runtime import _units, _legends, _figure_lines, _legend_handles
@@ -1155,7 +1167,7 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
     refs, owners, norms = {}, {}, {}
     line_keys = {}
     for i, (ax, panel) in enumerate(zip(axes, keys), 1):
-        if (ax.name not in ("rectilinear", "3d")
+        if (ax.name not in ("rectilinear", "3d", "polar")
                 or any(not isinstance(item, Legend) for item in ax.artists) or ax.tables):
             raise ValueError(
                 f"{panel} uses a projection, inset, table or custom artist. Use a drawing adapter."
@@ -1175,6 +1187,8 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                 shared += f", share{dim}={first}"
         if ax.name == "3d":
             shared += ", projection='3d'"
+        elif ax.name == "polar":
+            shared += ", projection='polar'"
         panel_gid = ax.get_gid() if preserve_ids else panel
         if ax in parents:
             owner, bounds = parents[ax]
@@ -1192,12 +1206,18 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                 and ax.get_adjustable() == "box"
                 and ax.get_axes_locator() is None
             )
-            bounds = ax.get_position(original=image_slot).bounds
+            bounds = ax.get_position(original=image_slot or ax.name == "polar").bounds
             emit(
                 f"ax_{i} = ax = fig.add_axes({_lit(bounds)}, gid={panel_gid!r}, facecolor={_lit(ax.get_facecolor())}{shared})"
             )
-            if image_slot:
+            if image_slot or ax.name == "polar":
                 emit(f"ax.set_anchor({_lit(ax.get_anchor())})")
+        if ax.name == "polar":
+            emit(f"ax.set_theta_direction({_lit(ax.get_theta_direction())})")
+            emit(f"ax.set_theta_offset({_lit(ax.get_theta_offset())})")
+            emit(f"ax.set_rlabel_position({_lit(ax.get_rlabel_position())})")
+            if ax.get_rorigin() != ax.get_rmin():
+                emit(f"ax.set_rorigin({_lit(ax.get_rorigin())})")
         if not ax.patch.get_visible():
             emit("ax.patch.set_visible(False)")
         for peer in axes[: i - 1]:
@@ -1311,6 +1331,10 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                     **_marker_style(obj),
                     drawstyle=obj.get_drawstyle(),
                 )
+                if obj.get_solid_capstyle() != "projecting":
+                    options["solid_capstyle"] = obj.get_solid_capstyle()
+                if obj.get_dash_capstyle() != "butt":
+                    options["dash_capstyle"] = obj.get_dash_capstyle()
                 if compact_lines:
                     options.pop("label")
                     style = _line_style(styles, transform, options)
@@ -1349,14 +1373,20 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                 # Axes.bar computes widths by subtraction during unit conversion,
                 # even on plain numeric axes. Restore the exact supplied bounds.
                 emit("    rect.set_bounds(s['x'][n], s['y'][n], s['w'][n], s['h'][n])")
+                for part in ("edge", "face"):
+                    absent = [i for i, bar in enumerate(rects) if _patch_color(bar, part) == "none"]
+                    if len(absent) == len(rects):
+                        emit(f"    rect.set_{part}color('none')")
+                    elif absent:
+                        emit(f"    if n in {set(absent)!r}: rect.set_{part}color('none')")
                 if not preserve_ids:
                     emit(f"    rect.set_gid({key!r} + '_' + str(n))")
             elif isinstance(obj, (Polygon, StepPatch)):
                 if obj.get_data_transform() != ax.transData:
                     raise ValueError(f"{key} has custom geometry.")
                 options.update(
-                    facecolor=obj.get_facecolor(),
-                    edgecolor=obj.get_edgecolor(),
+                    facecolor=_patch_color(obj, "face"),
+                    edgecolor=_patch_color(obj, "edge"),
                     fill=obj.get_fill(),
                     linewidth=obj.get_linewidth(),
                     hatch=obj.get_hatch(),
@@ -1383,8 +1413,9 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                 if obj.get_data_transform() != ax.transData:
                     raise ValueError(f"Custom patch transform on {key}.")
                 options.update(
-                    facecolor=obj.get_facecolor(),
-                    edgecolor=obj.get_edgecolor(),
+                    facecolor=_patch_color(obj, "face"),
+                    edgecolor=_patch_color(obj, "edge"),
+                    fill=obj.get_fill(),
                     linewidth=obj.get_linewidth(),
                     linestyle=obj.get_linestyle(),
                     hatch=obj.get_hatch(),
@@ -1408,15 +1439,28 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                         f"{ref} = ax.add_patch(PathPatch(MplPath(s['vertices'],s.get('codes')),{_kw(gid=gid, **options)}))"
                     )
             elif isinstance(obj, Rectangle):
-                if obj.get_data_transform() != ax.transData or obj.angle:
+                transform = obj.get_data_transform()
+                if obj.angle:
+                    raise ValueError(f"{key} uses a transformed rectangle. Use a drawing adapter.")
+                if transform == ax.transData:
+                    coords = ""
+                elif ax.name == "rectilinear" and transform == ax.get_xaxis_transform():
+                    coords = "transform=ax.get_xaxis_transform(), "
+                elif ax.name == "rectilinear" and transform == ax.get_yaxis_transform():
+                    coords = "transform=ax.get_yaxis_transform(), "
+                else:
                     raise ValueError(f"{key} uses a transformed rectangle. Use a drawing adapter.")
                 save(xy=obj.get_xy(), width=obj.get_width(), height=obj.get_height())
+                options.update(facecolor=_patch_color(obj, "face"), edgecolor=_patch_color(obj, "edge"),
+                               fill=obj.get_fill(), linewidth=obj.get_linewidth(),
+                               linestyle=obj.get_linestyle(), hatch=obj.get_hatch())
                 emit(
-                    f"{ref} = ax.add_patch(Rectangle(s['xy'], float(s['width']), float(s['height']), {_kw(gid=gid, facecolor=obj.get_facecolor(), edgecolor=obj.get_edgecolor(), linewidth=obj.get_linewidth(), **options)}))"
+                    f"{ref} = ax.add_patch(Rectangle(s['xy'], float(s['width']), float(s['height']), "
+                    f"{coords}{_kw(gid=gid, **options)}))"
                 )
-            elif obj in images or isinstance(obj, (PathCollection, QuadMesh)):
+            elif obj in images or isinstance(obj, (PathCollection, QuadMesh, Quiver)):
                 arr = obj.get_array()
-                mapped = arr is not None and (isinstance(obj, PathCollection) or arr.ndim == 2)
+                mapped = arr is not None and (isinstance(obj, (PathCollection, Quiver)) or arr.ndim == 2)
                 palette = {}
                 scale = ""
                 if mapped:
@@ -1429,6 +1473,33 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                     save(values=arr, **palette)
                     emit(
                         f"{ref} = ax.imshow(s['values'], {_kw(gid=gid, extent=obj.get_extent(), origin=obj.origin, interpolation=obj.get_interpolation(), aspect=ax.get_aspect(), **options)}{scale})"
+                    )
+                elif isinstance(obj, Quiver):
+                    # Rebuild the vector field from its inputs. The polygons in
+                    # get_paths() are transient, screen-dependent arrowheads.
+                    if obj.get_offset_transform() != ax.transData or np.any(obj.Umask):
+                        raise ValueError(f"{key} needs an adapter for transformed or masked vectors.")
+                    xy = obj.get_offsets()
+                    vectors = dict(x=xy[:, 0], y=xy[:, 1], u=obj.U, v=obj.V, **palette)
+                    values = ""
+                    if mapped:
+                        vectors["values"] = arr
+                        values = ", s['values']"
+                    else:
+                        vectors["colors"] = obj.get_facecolors()
+                        values = ", color=s['colors']"
+                    if isinstance(obj.angles, str):
+                        options["angles"] = obj.angles
+                    else:
+                        vectors["angles"] = obj.angles
+                        values += ", angles=s['angles']"
+                    for name in ("scale", "scale_units", "units", "width", "pivot", "minlength",
+                                 "minshaft", "headwidth", "headlength", "headaxislength"):
+                        options[name] = getattr(obj, name)
+                    save(**vectors, edges=obj.get_edgecolors(), widths=obj.get_linewidths())
+                    emit(
+                        f"{ref} = ax.quiver(s['x'], s['y'], s['u'], s['v']{values}, "
+                        f"edgecolors=s['edges'], linewidths=s['widths'], {_kw(gid=gid, **options)}{scale})"
                     )
                 elif isinstance(obj, QuadMesh):
                     coords = obj.get_coordinates()
@@ -1457,8 +1528,10 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                     save(**values, **palette)
                     emit("from matplotlib.path import Path as MarkerPath")
                     emit("marker = MarkerPath(s['marker'], s.get('codes'))")
+                    edge = getattr(obj, "_original_edgecolor", None)
+                    edge_arg = "'face'" if isinstance(edge, str) and edge == "face" else "s['edges']"
                     emit(
-                        f"{ref} = ax.scatter(s['x'], s['y'], s=s['sizes'], marker=marker, c=s['colors'], edgecolors=s['edges'], linewidths=s['widths'], {_kw(gid=gid, **options)}{scale})"
+                        f"{ref} = ax.scatter(s['x'], s['y'], s=s['sizes'], marker=marker, c=s['colors'], edgecolors={edge_arg}, linewidths=s['widths'], {_kw(gid=gid, **options)}{scale})"
                     )
                 if getattr(obj, "colorbar", None) is not None:
                     cb = obj.colorbar
@@ -1669,8 +1742,14 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                     emit(
                         f"ax.grid(True, axis={dim!r}, {_kw(color=grid.get_color(), linestyle=grid.get_linestyle(), linewidth=grid.get_linewidth(), alpha=grid.get_alpha())})"
                     )
+            if isinstance(axis.get_major_formatter(), mpl.ticker.NullFormatter):
+                emit(f"ax.{dim}axis.set_major_formatter(plt.NullFormatter())")
+            locator = axis.get_major_locator()
+            # Polar axes may wrap even a deliberately empty FixedLocator.
+            if ax.name == "polar" and dim == "y":
+                locator = getattr(locator, "base", locator)
             if (
-                isinstance(axis.get_major_locator(), FixedLocator)
+                isinstance(locator, FixedLocator)
                 or axis.get_converter() is not None
                 or isinstance(axis.get_major_formatter(), (FixedFormatter, FuncFormatter))
             ):

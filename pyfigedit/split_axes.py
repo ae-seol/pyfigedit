@@ -412,6 +412,39 @@ def split(engine, doc, plan):
     return output.getvalue()
 
 
+def merge_changes(before, after):
+    """Remember just the fields written by this merge, including removals."""
+    changes = {}
+    for key in before.keys() | after.keys():
+        a, b = before.get(key, {}), after.get(key, {})
+        fields = {k for k in a.keys() | b.keys() if k not in a or k not in b or a[k] != b[k]}
+        if fields:
+            changes[key] = [{k: row[k] for k in fields if k in row} for row in (a, b)]
+    return changes
+
+
+def merge_origin(original, previous):
+    """Undo a previous split contribution without undoing unrelated original edits."""
+    if not previous:
+        return original
+    edits = original["edits"].copy()
+    missing = object()
+    for key, (before, applied) in previous.items():
+        current = edits.get(key, {}).copy()
+        for k in before.keys() | applied.keys():
+            if current.get(k, missing) != applied.get(k, missing):
+                continue  # The original was edited independently after the last merge.
+            if k in before:
+                current[k] = before[k]
+            else:
+                current.pop(k, None)
+        if current:
+            edits[key] = current
+        else:
+            edits.pop(key, None)
+    return {**original, "edits": edits}
+
+
 def merge_layout(original, page, sources, plan):
     """Map independent tab edits to their original artists, in page coordinates."""
     from copy import deepcopy

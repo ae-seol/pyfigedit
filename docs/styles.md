@@ -6,6 +6,13 @@
 
 ## Starting points
 
+Select **Keep size**, **Single** or **Double** in Quick styles, then click a journal.
+Single and Double resize the figure at its existing aspect ratio. Nature Communications
+uses 88 or 180 mm. The [PNAS template](https://www.overleaf.com/latex/templates/pnas-latex-template-for-preparing-invited-submissions-on-overleaf-2025/pdtvjfpyzjtp) gives 87 or 178 mm for one or two columns.
+For its intermediate 114 mm option, enter that width in Page. PNAS uses 7–9 pt sans-serif
+text and an Okabe–Ito palette as starting choices here. In Preflight, check the final size,
+labels and caption. A previously selected proof layout takes precedence.
+
 | Choice | Typeface and intended use |
 |---|---|
 | NCS | Liberation Sans is the free sans-serif shortcut. The [Nature artwork guide](https://research-figure-guide.nature.com/figures/preparing-figures-our-specifications/) prefers Helvetica or Arial. [Nature Communications](https://www.nature.com/ncomms/submit/how-to-submit) also recommends a clear sans-serif. NCS is a convenient label for this family, not a common specification for Nature, Cell and Science. |

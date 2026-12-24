@@ -447,7 +447,10 @@ export function createLayers(host, callbacks = {}) {
   const visibilityIds = (id) =>
     memberIds(id).filter((child) => Object.hasOwn(tree.native.get(child)?.props || {}, 'visible'));
   const canShow = (id) => visibilityIds(id).length > 0;
-  const canLock = (id) => memberIds(id).some((child) => !!tree.native.get(child)?.move);
+  const canLock = (id) => memberIds(id).some((child) => {
+    const node = tree.native.get(child);
+    return node?.kind === 'figure' || !!node?.move;
+  });
   const actionIds = (id, supported) =>
     (state.selection.includes(id) ? state.selection : [id]).filter(supported);
   function visible(id) {
@@ -847,7 +850,7 @@ export function createLayers(host, callbacks = {}) {
         movable
           ? isLocked
             ? 'Unlock object'
-            : 'Lock position'
+            : node.kind === 'figure' ? 'Lock figure size' : 'Lock position'
           : fixedData(node)
             ? 'Data coordinates are fixed'
             : 'This object cannot move',
