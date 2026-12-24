@@ -194,6 +194,10 @@ class FigureEngine:
         entries = _index_records(fig)
         self._coordinates = coordinates(fig, records=entries)
         panels = {key: obj for key, kind, obj, _, _ in entries if kind == "axes"}
+        self._source_spines = {
+            key: artists.visible_spines(ax) for key, ax in panels.items()
+            if ax.name == "rectilinear"
+        }
         panel_units = {key: _units(panel) for key, panel in panels.items()}
         # Undo may remove a property entirely. Capture native values before
         # applying a saved document's placements or camera settings.
@@ -650,6 +654,8 @@ class FigureEngine:
             nodes = _ready_nodes(nodes)
             rendering_hints(fig, nodes)
             for node in nodes:
+                if node["id"] in self._source_spines:
+                    node["sourceSpines"] = self._source_spines[node["id"]]
                 if node["kind"] == "panel":
                     node["sourceSize"] = self._panel_sizes.get(node["props"].get("sourceTab"), {})
                 if node["id"] in self._series:

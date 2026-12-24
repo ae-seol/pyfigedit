@@ -423,11 +423,19 @@ def merge_changes(before, after):
     return changes
 
 
-def merge_origin(original, previous):
-    """Undo a previous split contribution without undoing unrelated original edits."""
+def merge_metadata(doc):
+    """Index layer metadata by object, so a merge only owns the entries it changed."""
+    return {
+        "locked": dict.fromkeys(doc["locked"], True),
+        "groups": {g["id"]: g for g in doc["groups"]},
+        "names": doc["names"],
+    }
+
+
+def _revert_fields(current_state, previous):
     if not previous:
-        return original
-    edits = original["edits"].copy()
+        return current_state
+    edits = current_state.copy()
     missing = object()
     for key, (before, applied) in previous.items():
         current = edits.get(key, {}).copy()
@@ -442,7 +450,20 @@ def merge_origin(original, previous):
             edits[key] = current
         else:
             edits.pop(key, None)
-    return {**original, "edits": edits}
+    return edits
+
+
+def merge_origin(original, previous, metadata=None):
+    """Undo a previous split contribution without undoing unrelated original edits."""
+    result = {**original, "edits": _revert_fields(original["edits"], previous)}
+    if metadata:
+        fields = _revert_fields(merge_metadata(original), metadata)
+        result.update(
+            names=fields.get("names", {}),
+            locked=sorted(fields.get("locked", {})),
+            groups=list(fields.get("groups", {}).values()),
+        )
+    return result
 
 
 def merge_layout(original, page, sources, plan):

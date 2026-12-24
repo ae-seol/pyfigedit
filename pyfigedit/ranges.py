@@ -75,7 +75,7 @@ def _coordinate(ax, point):
     return np.asarray(values, dtype=float)
 
 
-def _nearest(ax, pointer):
+def _nearest(ax, pointer, *, allow_empty=False):
     """Search the underlying samples, never the reduced browser hit paths."""
     nearest = None
     distance = math.inf
@@ -117,6 +117,8 @@ def _nearest(ax, pointer):
                 nearest = xy[valid][i]
                 source = artist
     if nearest is None:
+        if allow_empty:
+            return None
         raise ValueError("No visible line or scatter sample to attach.")
     return nearest, source
 
@@ -339,7 +341,20 @@ def proposal(fig, operation):
         )
     elif tool == "pointlabel":
         if operation.get("snapSample") is True:
-            (x, y), artist = _nearest(ax, start)
+            preview = operation.get("previewSample") is True
+            match = _nearest(ax, start, allow_empty=preview)
+            if match is None:
+                return {"sample": None}
+            (x, y), artist = match
+            if preview:
+                # The canvas uses figure fractions with its origin at the top left.
+                sx, sy = fig.transFigure.inverted().transform(ax.transData.transform((x, y)))
+                label = artist.get_label()
+                return {"sample": {
+                    "point": [float(sx), float(1 - sy)],
+                    "text": f"({_format_value(ax.xaxis, x)}, {_format_value(ax.yaxis, y)})",
+                    "label": label[:48] if isinstance(label, str) and not label.startswith("_") else "",
+                }}
             kind = "scatter" if isinstance(artist, PathCollection) else "line"
             for by, value in (("gid", artist.get_gid()), ("label", artist.get_label())):
                 if not isinstance(value, str) or not value or len(value) > 256:

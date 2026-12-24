@@ -328,6 +328,46 @@ def _tex_settings(fig):
     }
 
 
+def _number_format(formatter):
+    """Recognize a literal numeric str.format(x) without serializing a callback."""
+    from types import FunctionType
+    from matplotlib.ticker import FuncFormatter
+
+    if not isinstance(formatter, FuncFormatter) or type(formatter.func) is not FunctionType:
+        return None
+    func = formatter.func.__code__
+    pattern = (lambda x, pos: "{:,.0f}".format(x)).__code__
+    if (func.co_code != pattern.co_code or func.co_names != pattern.co_names
+            or func.co_argcount != 2 or len(func.co_consts) != 2):
+        return None
+    template = func.co_consts[1]
+    if isinstance(template, str) and re.fullmatch(r"\{:[,]?\.\d{1,2}[efg%]\}", template):
+        return template
+    return None
+
+
+def _text_box(text):
+    """Serialize native annotation frames as literals, without user callables."""
+    from matplotlib.patches import BoxStyle
+
+    patch = text.get_bbox_patch()
+    if patch is None:
+        return ""
+    style = patch.get_boxstyle()
+    key = next((k for k, cls in BoxStyle.get_styles().items() if type(style) is cls), None)
+    if key is None:
+        raise ValueError("Custom text box style needs a drawing adapter.")
+    spec = key + "".join(
+        f",{k}={v}" for k, v in vars(style).items() if isinstance(v, (float, int))
+    )
+    fields = _kw(
+        boxstyle=spec, facecolor=_patch_color(patch, "face"), edgecolor=_patch_color(patch, "edge"),
+        linewidth=patch.get_linewidth(), linestyle=patch.get_linestyle(), alpha=patch.get_alpha(),
+        hatch=patch.get_hatch(), fill=patch.get_fill(),
+    )
+    return f", bbox=dict({fields})"
+
+
 def _text(text, owner, name, transform):
     from matplotlib.text import Annotation
 
@@ -353,11 +393,11 @@ def _text(text, owner, name, transform):
                     "Complex annotation arrow. Port this annotation in a drawing adapter."
                 )
             options += ", arrowprops=" + repr(dict(text.arrowprops))
-        return f"{owner}.annotate({text.get_text()!r}, {options})"
+        return f"{owner}.annotate({text.get_text()!r}, {options}{_text_box(text)})"
     options = _kw(
         **_font(text), ha=text.get_ha(), va=text.get_va(), gid=name, zorder=text.get_zorder()
     )
-    return f"{owner}.text(*{_lit(text.get_position())}, {text.get_text()!r}, transform={transform}, {options})"
+    return f"{owner}.text(*{_lit(text.get_position())}, {text.get_text()!r}, transform={transform}, {options}{_text_box(text)})"
 
 
 def _palette(obj, columns):
@@ -518,6 +558,27 @@ def _bar_type(cb, axis, emit):
         emit(f"bar.outline.set_linewidth({float(cb.outline.get_linewidth())!r})")
 
 
+def _collection_scale(obj, norms, palette, emit):
+    ident = id(obj.norm)
+    if ident not in norms:
+        norms[ident] = f"norm_{len(norms) + 1}"
+        emit(f"{norms[ident]} = {_norm(obj)}")
+    return f", cmap={_palette(obj, palette)}, norm={norms[ident]}"
+
+
+def _attached_colorbar(obj, ref, emit):
+    cb = getattr(obj, "colorbar", None)
+    if cb is None:
+        return
+    cax = cb.ax
+    axis = cax.yaxis if cb.orientation == "vertical" else cax.xaxis
+    emit(
+        f"bar = fig.colorbar({ref}, cax=fig.add_axes({_lit(cax.get_position().bounds)}), orientation={cb.orientation!r})"
+    )
+    emit(f"bar.set_label({axis.label.get_text()!r}, {_kw(**_font(axis.label))})")
+    _bar_type(cb, axis, emit)
+
+
 def _contour_artist(obj, ref, gid, options, emit, save, norms):
     """Recreate a native contour set from the final paths, without interpolating a grid."""
     import matplotlib as mpl
@@ -610,12 +671,27 @@ def _contour_artist(obj, ref, gid, options, emit, save, norms):
         _bar_type(cb, axis, emit)
 
 
+def _line_pattern(line):
+    """get_linestyle collapses custom dashes to '--'. Keep their unscaled lengths."""
+    style = line.get_linestyle()
+    if style == "--":
+        offset, dashes = line._unscaled_dash_pattern
+        if dashes is not None:
+            return offset, tuple(dashes)
+    return style
+
+
 def _marker_style(obj):
     # getters resolve "auto" against the old line color. Preserve that link
     # so that later color changes also reach the face, border and legend.
     def color(key):
         value = getattr(obj, "_" + key, None)
         if isinstance(value, str) and value.lower() == "auto":
+            if key == "markeredgecolor":
+                import matplotlib as mpl
+
+                if mpl.rcParams["_internal.classic_mode"]:
+                    return obj.get_markeredgecolor()
             return "auto"
         return getattr(obj, "get_" + key)()
 
@@ -659,7 +735,7 @@ def _spatial_artist(obj, ref, gid, options, emit, save):
             **options,
             gid=gid,
             color=obj.get_color(),
-            linestyle=obj.get_linestyle(),
+            linestyle=_line_pattern(obj),
             linewidth=obj.get_linewidth(),
             marker=obj.get_marker(),
             **_marker_style(obj),
@@ -879,7 +955,7 @@ def _legend_artwork(legend):
                 options = _kw(
                     linewidth=obj.get_linewidth(),
                     color=obj.get_color(),
-                    linestyle=obj.get_linestyle(),
+                    linestyle=_line_pattern(obj),
                     marker=obj.get_marker(),
                     markersize=obj.get_markersize(),
                     markerfacecolor=obj.get_markerfacecolor(),
@@ -991,7 +1067,7 @@ def _capture_figure_lines(fig, lines, db, panel, emit, unique, preserve_ids, cro
         _put(db, panel, key, x=line.get_xdata(orig=False), y=line.get_ydata(orig=False))
         options = dict(
             **_artist_style(line), **_marker_style(line), gid=gid, color=line.get_color(),
-            linestyle=line.get_linestyle(), linewidth=line.get_linewidth(), marker=line.get_marker(),
+            linestyle=_line_pattern(line), linewidth=line.get_linewidth(), marker=line.get_marker(),
             drawstyle=line.get_drawstyle(), solid_capstyle=line.get_solid_capstyle(),
             dash_capstyle=line.get_dash_capstyle(), clip_on=line.get_clip_on(),
         )
@@ -1326,7 +1402,7 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                 options.update(
                     color=obj.get_color(),
                     linewidth=obj.get_linewidth(),
-                    linestyle=obj.get_linestyle(),
+                    linestyle=_line_pattern(obj),
                     marker=marker,
                     **_marker_style(obj),
                     drawstyle=obj.get_drawstyle(),
@@ -1455,20 +1531,14 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                                fill=obj.get_fill(), linewidth=obj.get_linewidth(),
                                linestyle=obj.get_linestyle(), hatch=obj.get_hatch())
                 emit(
-                    f"{ref} = ax.add_patch(Rectangle(s['xy'], float(s['width']), float(s['height']), "
+                    f"{ref} = ax.add_patch(Rectangle(s['xy'], s['width'][()], s['height'][()], "
                     f"{coords}{_kw(gid=gid, **options)}))"
                 )
             elif obj in images or isinstance(obj, (PathCollection, QuadMesh, Quiver)):
                 arr = obj.get_array()
                 mapped = arr is not None and (isinstance(obj, (PathCollection, Quiver)) or arr.ndim == 2)
                 palette = {}
-                scale = ""
-                if mapped:
-                    ident = id(obj.norm)
-                    if ident not in norms:
-                        norms[ident] = f"norm_{len(norms) + 1}"
-                        emit(f"{norms[ident]} = {_norm(obj)}")
-                    scale = f", cmap={_palette(obj, palette)}, norm={norms[ident]}"
+                scale = _collection_scale(obj, norms, palette, emit) if mapped else ""
                 if obj in images:
                     save(values=arr, **palette)
                     emit(
@@ -1533,22 +1603,41 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                     emit(
                         f"{ref} = ax.scatter(s['x'], s['y'], s=s['sizes'], marker=marker, c=s['colors'], edgecolors={edge_arg}, linewidths=s['widths'], {_kw(gid=gid, **options)}{scale})"
                     )
-                if getattr(obj, "colorbar", None) is not None:
-                    cb = obj.colorbar
-                    cax = cb.ax
-                    axis = cax.yaxis if cb.orientation == "vertical" else cax.xaxis
-                    emit(
-                        f"bar = fig.colorbar({ref}, cax=fig.add_axes({_lit(cax.get_position().bounds)}), orientation={cb.orientation!r})"
-                    )
-                    emit(f"bar.set_label({axis.label.get_text()!r}, {_kw(**_font(axis.label))})")
-                    _bar_type(cb, axis, emit)
+                _attached_colorbar(obj, ref, emit)
 
             elif isinstance(obj, (PolyCollection, LineCollection)):
-                if obj.get_array() is not None or obj.get_transform() != ax.transData:
+                if obj.get_transform() != ax.transData:
                     raise ValueError(
-                        f"{key} uses mapped colors or transformed geometry. Port this collection explicitly."
+                        f"{key} uses transformed geometry. Port this collection explicitly."
                     )
                 poly = isinstance(obj, PolyCollection)
+                extra, args = {}, ""
+                edge = getattr(obj, "_original_edgecolor", None)
+                edge_arg = "s['edge']"
+                if isinstance(edge, str) and edge == "face":
+                    edge_arg = "'face'"
+                elif edge is None and obj.get_array() is not None:
+                    # Explicit RGBA would turn off scalar mapping on line strokes.
+                    edge_arg = "None"
+                if obj.get_array() is not None:
+                    # Keep scalar samples live. Saving the post-draw RGBA values
+                    # alone would break the link to the scale and its colorbar.
+                    extra["values"] = obj.get_array()
+                    args = ", array=s['values']" + _collection_scale(obj, norms, extra, emit)
+                if getattr(obj, "_offsets", None) is not None:
+                    transform = obj.get_offset_transform()
+                    if (isinstance(transform, mpl.transforms.AffineDeltaTransform)
+                            and transform._base_transform == ax.transData):
+                        emit("from matplotlib.transforms import AffineDeltaTransform")
+                        offset_transform = "AffineDeltaTransform(ax.transData)"
+                    elif transform == ax.transData:
+                        offset_transform = "ax.transData"
+                    elif isinstance(transform, mpl.transforms.IdentityTransform):
+                        offset_transform = "None"
+                    else:
+                        raise ValueError(f"{key} uses a custom collection offset transform.")
+                    extra["offsets"] = obj.get_offsets()
+                    args += f", offsets=s['offsets'], offset_transform={offset_transform}"
                 if obj._capstyle is not None:
                     options["capstyle"] = obj.get_capstyle()
                 if obj._joinstyle is not None:
@@ -1563,7 +1652,7 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
 
                 block = segment_array(obj)
                 parts = [] if block is not None else [path.vertices for path in obj.get_paths()]
-                band = _band(obj) if poly else None
+                band = _band(obj) if poly and not extra else None
                 if band is not None:
                     save(**band)
                     face = obj.get_facecolors()
@@ -1582,14 +1671,16 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                         segments=block if block is not None else np.asarray(parts),
                         edge=obj.get_edgecolors(),
                         width=obj.get_linewidths(),
+                        **extra,
                     )
                     dense = block is not None or (len(parts) >= 1024 and parts[0].shape == (2, 2))
                     limits = ", autolim=False" if dense else ""
                     emit(
-                        f"{ref} = ax.add_collection(LineCollection(s['segments'], colors=s['edge'], linewidths=s['width'], {_kw(gid=gid, **options)}){limits})"
+                        f"{ref} = ax.add_collection(LineCollection(s['segments'], colors={edge_arg}, linewidths=s['width'], {_kw(gid=gid, **options)}{args}){limits})"
                     )
                     if dense:
                         emit("ax.update_datalim(s['segments'].reshape(-1, 2))")
+                    _attached_colorbar(obj, ref, emit)
                     continue
                 vals = {f"part_{k}": v for k, v in enumerate(parts)}
                 save(
@@ -1597,6 +1688,7 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                     face=obj.get_facecolors(),
                     edge=obj.get_edgecolors(),
                     width=obj.get_linewidths(),
+                    **extra,
                 )
                 kind = "PolyCollection" if poly else "LineCollection"
                 emit("parts = [s['part_' + str(k)] for k in range(" + str(len(parts)) + ")]")
@@ -1605,9 +1697,11 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                     emit(
                         "parts = [p[:-1] if len(p) and np.array_equal(p[0], p[-1]) else p for p in parts]"
                     )
+                face_arg = "'none'" if not len(obj.get_facecolors()) else "s['face']"
                 emit(
-                    f"{ref} = ax.add_collection({kind}(parts, facecolors=s['face'],edgecolors=s['edge'],linewidths=s['width'],{_kw(gid=gid, **options)}))"
+                    f"{ref} = ax.add_collection({kind}(parts, facecolors={face_arg},edgecolors={edge_arg},linewidths=s['width'],{_kw(gid=gid, **options)}{args}))"
                 )
+                _attached_colorbar(obj, ref, emit)
             else:
                 raise ValueError(
                     f"Unsupported {name} in {panel}. Port it as an explicit result series."
@@ -1745,10 +1839,16 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
             if isinstance(axis.get_major_formatter(), mpl.ticker.NullFormatter):
                 emit(f"ax.{dim}axis.set_major_formatter(plt.NullFormatter())")
             locator = axis.get_major_locator()
+            number_format = _number_format(axis.get_major_formatter())
             # Polar axes may wrap even a deliberately empty FixedLocator.
             if ax.name == "polar" and dim == "y":
                 locator = getattr(locator, "base", locator)
-            if (
+            if number_format and not isinstance(locator, FixedLocator) and axis.get_converter() is None:
+                emit(
+                    f"ax.{dim}axis.set_major_formatter(plt.FuncFormatter("
+                    f"lambda x, pos: {number_format!r}.format(x)))"
+                )
+            elif (
                 isinstance(locator, FixedLocator)
                 or axis.get_converter() is not None
                 or isinstance(axis.get_major_formatter(), (FixedFormatter, FuncFormatter))
@@ -1928,9 +2028,20 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                 by_label = {h.get_label(): h for h in handles}
                 if len(by_label) == len(handles) and all(label in by_label for label in labels):
                     handles = [by_label[label] for label in labels]
+            implicit_composite = False
             if not handles and owner is not fig:
                 # legend(["A", "B"]) uses implicit artist order even with no labels.
-                handles = _legend_handles(owner, implicit=True)[:len(labels)]
+                implicit = _legend_handles(owner, implicit=True)
+                handles = implicit[:len(labels)]
+                if len(implicit) > len(labels):
+                    from matplotlib.offsetbox import DrawingArea
+
+                    # A tuple legend can draw multiple plotted artists per entry.
+                    # Truncating to the label count would associate the wrong lines.
+                    implicit_composite = any(
+                        len(box.get_children()) > 1
+                        for box in lg._legend_handle_box.findobj(DrawingArea)
+                    )
             if handles and len(handles) == len(labels):
                 # An explicitly reordered legend must not switch series on export.
                 names = [h.get_label() for h in handles]
@@ -1957,6 +2068,7 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                 or len(handles) != len(labels)
                 or not all(h in refs for h in handles)
                 or getattr(lg, "_custom_handler_map", None)
+                or implicit_composite
                 or custom_lines
             ):
                 glyphs = _legend_artwork(lg)

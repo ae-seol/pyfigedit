@@ -4,12 +4,47 @@
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy_Me_a_Coffee-FFDD00?logo=buymeacoffee&logoColor=181818)](https://buymeacoffee.com/ae_seol)
 [한국어](README.ko.md)
 
-**Edit AI-generated plots by hand. Export Python code that reproduces your edits.**<br>
-PyFigEdit is an interactive Matplotlib figure editor and Codex plugin. Start with a Python script or Jupyter notebook, adjust curves and axes with your mouse, rotate 3D plots, and assemble multi-panel figures for publication.
+**Edit existing Matplotlib figures. Export reproducible Python code.**
 
-**Working with multiple panels?** Click a curve or axis directly on the full canvas. PyFigEdit reuses unchanged panels while you edit supported 2D grids. For more room, use **Split by axes** to open a row or axis in its own tab, then **Merge** your changes.
+Drag a legend, adjust axis limits, or click a curve to change its line style. PyFigEdit is an interactive Matplotlib figure editor with a local GUI for Python scripts and Jupyter notebooks. Export the edited plotting function and its data while keeping your original script intact.
 
-**Install or update with Codex**
+**Already have a figure in Jupyter?** [Install PyFigEdit in the same Python environment](docs/guide.md#edit-a-figure-in-jupyter), then open your existing `fig` object.
+
+~~~python
+import pyfigedit as pfe
+editor = pfe.edit(fig)
+~~~
+
+![PyFigEdit open in a browser with a time trace and an energy–time map on one page](docs/images/pyfigedit-page.png)
+
+<a name="run-it-without-codex"></a>
+
+## Run locally with Python
+
+Use Python 3.10+ and a browser. Codex is optional. Substitute `python3` if needed.
+
+~~~sh
+git clone https://github.com/ae-seol/pyfigedit.git
+cd pyfigedit
+python install.py
+python launch.py --demo measurements
+~~~
+
+To edit your own plot, choose **Open** and select your script or notebook with its input files. Review Python before running it and keep the local link private. [Platform checks](docs/guide.md#where-weve-tested-pyfigedit)
+
+## Edit and export
+
+**Editing a multi-panel figure?** Double-click a panel to open its source. Use **Split by axes** to edit a row or axis in its own tab, then **Merge** the changes. For custom legend keys, click a line end or its center marker.
+
+Try one of the 24 plots in **File → Examples**. Start with **Traces** for 2D or **Wave interference** for 3D.
+
+**Export → Function + DB** gives you a ZIP containing `figure.py` and `results.sqlite`. Run the plotting function with the saved data to reproduce your edits. [Python example](docs/guide.md#convert-an-existing-analysis)
+
+**Ctrl+S** pins the current layout and preview in **History** without a download. Use **Save** to keep them in a `.pyfig.zip` project. **Export** creates a PDF, SVG or PNG.
+
+## Use the Codex plugin (optional)
+
+Send this request to Codex to install or update the editor, [skill](skills/pyfigedit/SKILL.md) and plugin.
 
 ~~~text
 Install https://github.com/ae-seol/pyfigedit
@@ -24,42 +59,12 @@ Follow [AGENTS.md](AGENTS.md) for both first installs and updates. Review the la
 
 </details>
 
-## How to use
+### Make an AI-generated plot editable
 
-Ask Codex in the project where you created `figure.png`, or attach the plotting code and data in a new chat.
+Ask Codex in the project where you created `figure.png`, or attach the original plotting code and data. A PNG alone doesn't contain editable curves or axes.
 
-> Transfer the code and data behind `figure.png` to PyFigEdit. Open it with editable curves, axes, legends and panels, and keep any 3D plots rotatable.
+> Make the plot in `figure.png` editable in PyFigEdit using the original code and data. I want to move the legend and change line styles myself. Keep any 3D plots rotatable.
 
 **3D looks flat?** A 2D projection loses depth. Ask Codex to “find the original XYZ coordinates and camera settings and rebuild this panel in 3D.”
-
-![PyFigEdit open in a browser with a time trace and an energy–time map on one page](docs/images/pyfigedit-page.png)
-
-**Edit it your way.** Click a curve to style it, drag a legend or double-click a panel to open its source. For hand-drawn legend keys, click a line end or the marker at its center.
-
-Try one of the 24 plots in **File → Examples**. Start with **Traces** for 2D or **Wave interference** for 3D.
-
-## How it works
-
-Codex uses the [PyFigEdit skill](skills/pyfigedit/SKILL.md) to open trusted plotting code and data directly as editable objects in your browser. Ask for “files only” to get a verified plotting function (`figure.py`) and its data (`results.sqlite`) without opening the editor. **Function + DB** bundles the pair in a ZIP.
-
-**Ctrl+S** pins the current layout and preview in **History** without a download. Use **Save** to keep them in a `.pyfig.zip` project. **Export** creates a PDF, SVG or PNG, or gives you the edited code and data through **Function + DB**.
-
-<a name="run-it-without-codex"></a>
-
-<details>
-<summary><strong>Run it without Codex</strong></summary>
-
-Use Python 3.10+ and a browser. If your Python command is `python3`, use it below.
-
-~~~sh
-git clone https://github.com/ae-seol/pyfigedit.git
-cd pyfigedit
-python install.py
-python launch.py --demo measurements
-~~~
-
-The editor runs on your computer. Keep its local link private and review Python before running it. Tested on Windows and Ubuntu 22.04 under WSL 2. We checked macOS compatibility without a physical Mac or Safari.
-
-</details>
 
 [Guide](docs/guide.md) · [Codex setup](docs/codex-skill.md) · [Sources and licenses](pyfigedit/DATA-NOTICES.md) · [Test coverage](docs/validation/README.md)

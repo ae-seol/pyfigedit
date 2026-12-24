@@ -13,6 +13,7 @@ import {
   movePatch,
   resizePatch,
   resizeBox,
+  prepareSnap,
   snapMove,
   alignmentPlan,
   distributionDeltas,
@@ -62,6 +63,8 @@ const DATA_LABELS = {
   inset: 'Inset',
 };
 let viewportSequence = 0;
+// Matches the .pfe-vp-snap.is-entering animation in viewport.css.
+const SNAP_FADE_MS = 140;
 const HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
 const CURSORS = {
   nw: 'nwse-resize',
@@ -130,6 +133,7 @@ export function createViewport(host, callbacks = {}) {
     space = false,
     pointerInside = false;
   let dataHover = null;
+  let samplePending = false;
   let pickSerial = 0, lastPick = null;
   let frame = 0,
     destroyed = false,
@@ -137,6 +141,8 @@ export function createViewport(host, callbacks = {}) {
     awaitingScene = false,
     previews = new Map(),
     guides = [];
+  // The alignment last drawn on each axis, so redraws do not restart its fade.
+  let shownSnaps = [];
   let lastImage = null,
     imageReady = false,
     ghostRecords = [],
@@ -303,6 +309,7 @@ export function createViewport(host, callbacks = {}) {
     if (!frame && !destroyed) frame = scheduler.requestAnimationFrame(draw);
   };
   const notifyView = () => {
+    dataHover = null;
     emit('onView', { zoom: view.zoom, fit: view.fit });
     queueDetail();
   };
@@ -605,38 +612,119 @@ export function createViewport(host, callbacks = {}) {
     overlay.append(element);
     return element;
   }
-  function drawGuide(guide) {
-    const s = scale();
-    if (guide.kind === 'gap') {
-      for (const span of guide.spans) {
-        const a = guide.axis === 0 ? [span[0], guide.value] : [guide.value, span[0]];
-        const b = guide.axis === 0 ? [span[1], guide.value] : [guide.value, span[1]];
-        const p = screenPoint(a),
-          q = screenPoint(b);
-        overlay.append(svg('line', { x1: p[0], y1: p[1], x2: q[0], y2: q[1], class: 'pfe-vp-guide' }));
-        for (const k of [p, q])
-          overlay.append(
-            svg(
-              'line',
-              guide.axis === 0
-                ? { x1: k[0], x2: k[0], y1: k[1] - 3, y2: k[1] + 3, class: 'pfe-vp-guide' }
-                : { x1: k[0] - 3, x2: k[0] + 3, y1: k[1], y2: k[1], class: 'pfe-vp-guide' }
-            )
-          );
-        const label = svg('text', {
-          x: (p[0] + q[0]) / 2 + (guide.axis ? 6 : 0),
-          y: (p[1] + q[1]) / 2 - (guide.axis ? 0 : 5),
-          'text-anchor': guide.axis ? 'start' : 'middle',
-          class: 'pfe-vp-guide-label',
-        });
-        label.textContent = `${Math.round(guide.gap * s[guide.axis])}`;
-        overlay.append(label);
-      }
+  // Only the current two axes can produce guides. Reuse their SVG even when
+  // the main selection overlay is rebuilt or the closest target changes.
+  const snapLayers = [];
+  function snapLayer(axis, kind) {
+    const previous = snapLayers[axis];
+    if (previous?.kind === kind) return previous;
+    const group = svg('g');
+    const path = svg('path', { class: 'pfe-vp-snap-marks' });
+    const item = { kind, group, path };
+    if (kind === 'align') {
+      item.halo = svg('line', { class: 'pfe-vp-guide-halo' });
+      item.line = svg('line', { class: 'pfe-vp-guide' });
+      group.append(item.halo, item.line, path);
+    } else {
+      group.append(path);
+      item.badges = [0, 1].map(() => {
+        const badge = svg('g');
+        const rect = svg('rect', { y: -8, height: 16, rx: 4 });
+        const text = svg('text', { y: 3.5, 'text-anchor': 'middle' });
+        badge.append(rect, text);
+        group.append(badge);
+        return { badge, rect, text };
+      });
+    }
+    snapLayers[axis] = item;
+    return item;
+  }
+  function drawAlignment(guide, layer, sizes) {
+    const cross = 1 - guide.axis;
+    let { from, to } = guide;
+    if (gesture?.type === 'resize') {
+      from = Math.min(from, gesture.after[cross]);
+      to = Math.max(to, gesture.after[cross] + gesture.after[cross + 2]);
+    }
+    const vertical = guide.axis === 0;
+    const origin = vertical ? view.y : view.x;
+    const length = sizes[cross];
+    const a = origin + length * from, b = origin + length * to;
+    const reach = Math.max(48, (200 - (b - a)) / 2);
+    const start = Math.max(a - reach, Math.min(a, origin));
+    const end = Math.min(b + reach, Math.max(b, origin + length));
+    const at = (vertical ? view.x : view.y) + sizes[guide.axis] * guide.value;
+    // The red crosses identify the actual aligned extents, not the extended ends.
+    const mark = pos => vertical
+      ? 'M' + (at - 3) + ' ' + (pos - 3) + 'l6 6m0 -6l-6 6'
+      : 'M' + (pos - 3) + ' ' + (at - 3) + 'l6 6m0 -6l-6 6';
+    layer.path.setAttribute('d', b - a < 10 ? mark((a+b)/2) : mark(a) + mark(b));
+    for (const line of [layer.halo, layer.line]) {
+      line.setAttribute('x1', vertical ? at : start);
+      line.setAttribute('x2', vertical ? at : end);
+      line.setAttribute('y1', vertical ? start : at);
+      line.setAttribute('y2', vertical ? end : at);
+    }
+  }
+  function drawSpacing(guide, layer, sizes) {
+    const vertical = guide.axis === 1;
+    const at = (vertical ? view.x : view.y) + sizes[1-guide.axis] * guide.value;
+    const label = String(Math.round(guide.gap * sizes[guide.axis]));
+    const badgeWidth = label.length * 7 + 10;
+    let path = '';
+    guide.spans.forEach(([a,b], i) => {
+      const start = (vertical ? view.y : view.x) + a * sizes[guide.axis];
+      const end = (vertical ? view.y : view.x) + b * sizes[guide.axis];
+      path += vertical
+        ? 'M'+at+' '+start+'V'+end+'M'+(at-3)+' '+start+'h6M'+(at-3)+' '+end+'h6'
+        : 'M'+start+' '+at+'H'+end+'M'+start+' '+(at-3)+'v6M'+end+' '+(at-3)+'v6';
+      const { badge, rect, text } = layer.badges[i];
+      const fits = end - start >= (vertical ? 24 : badgeWidth + 8);
+      badge.setAttribute('display', fits ? 'inline' : 'none');
+      if (!fits) return;
+      const center = (start + end) / 2;
+      const x = vertical ? at : center;
+      const y = vertical ? center : at;
+      badge.setAttribute('transform', 'translate(' + clamp(x, badgeWidth/2, width-badgeWidth/2) +
+        ' ' + clamp(y, 8, height-8) + ')');
+      rect.setAttribute('x', -badgeWidth / 2);
+      rect.setAttribute('width', badgeWidth);
+      if (text.textContent !== label) text.textContent = label;
+    });
+    layer.path.setAttribute('d', path);
+  }
+  function drawSnapGuides() {
+    if (!guides.length) {
+      shownSnaps.length = 0;
       return;
     }
+    const now = owner.performance?.now() ?? Date.now(), sizes = scale(), shown = [];
+    for (const guide of guides) {
+      const { axis, kind } = guide;
+      const v = kind === 'gap' ? guide.spans[0][0] : guide.value;
+      const w = kind === 'gap' ? guide.spans[1][1] : v;
+      const previous = shownSnaps[axis];
+      const same = previous?.kind === kind && Math.abs(v-previous.v) < 1e-6 && Math.abs(w-previous.w) < 1e-6;
+      const since = same ? previous.since : now;
+      shown[axis] = { kind, v, w, since };
+      const layer = snapLayer(axis, kind), group = layer.group;
+      const entering = now - since < SNAP_FADE_MS;
+      group.setAttribute('class', entering ? 'pfe-vp-snap is-entering' : 'pfe-vp-snap');
+      if (entering) group.style.animationDelay = '-' + (now - since) + 'ms';
+      else group.style.animationDelay = '';
+      if (kind === 'align') drawAlignment(guide, layer, sizes);
+      else drawSpacing(guide, layer, sizes);
+      // Paint the distance badges last so a perpendicular guide cannot cover the number.
+      if (kind === 'align') overlay.append(group);
+    }
+    for (const guide of guides)
+      if (guide.kind === 'gap') overlay.append(snapLayers[guide.axis].group);
+    shownSnaps = shown;
+  }
+  function drawGuide(guide, layer = overlay) {
     const a = screenPoint(guide.axis === 0 ? [guide.value, guide.from] : [guide.from, guide.value]);
     const b = screenPoint(guide.axis === 0 ? [guide.value, guide.to] : [guide.to, guide.value]);
-    overlay.append(
+    layer.append(
       svg('line', {
         x1: a[0] - (guide.axis ? 8 : 0),
         y1: a[1] - (guide.axis ? 0 : 8),
@@ -745,15 +833,20 @@ export function createViewport(host, callbacks = {}) {
       );
     if (gesture?.type === 'draw') drawNewElement(gesture);
     if (gesture?.type === 'data' || gesture?.type === 'dataMove') drawDataGesture(gesture);
-    else if (dataHover && DATA_TOOLS.has(state.tool) && !space)
+    else if (dataHover && DATA_TOOLS.has(state.tool) && !space && !gesture) {
+      if (dataHover.snapSample && !samplePending && !('sample' in dataHover))
+        previewSample(dataHover);
       drawDataGesture({
         tool: state.tool,
         panel: dataHover.panel,
         startFigure: dataHover.point,
         currentFigure: dataHover.point,
+        snapSample: dataHover.snapSample,
+        sample: dataHover.sample,
         hovering: true,
       });
-    for (const guide of guides) drawGuide(guide);
+    }
+    drawSnapGuides();
     if (alignmentPreview && !gesture) {
       for (const box of alignmentPreview.moved) drawRect(box, 'pfe-align-preview');
       drawRect(alignmentPreview.target, 'pfe-align-target');
@@ -838,6 +931,24 @@ export function createViewport(host, callbacks = {}) {
       controls.append(dot);
     }
   }
+  // One read-only query at a time. A completed query wakes only the latest hover.
+  async function previewSample(target) {
+    samplePending = true;
+    try {
+      target.sample = await emit('onSamplePreview', target.panel, target.point, state.scene);
+    } catch {
+      // A tab switch or redraw can invalidate the frame while the worker is busy.
+      target.sample = undefined;
+    } finally {
+      samplePending = false;
+      if (!destroyed && dataHover?.snapSample) requestDraw();
+    }
+  }
+  function sampleModifier(pressed) {
+    if (state.tool !== 'pointlabel' || !dataHover || dataHover.snapSample === pressed) return;
+    dataHover = { panel: dataHover.panel, point: dataHover.point, snapSample: pressed };
+    requestDraw();
+  }
   function drawDataGesture(g) {
     const panel = nodes.get(g.panel);
     if (!panel?.box) return;
@@ -880,7 +991,9 @@ export function createViewport(host, callbacks = {}) {
       const start = screenPoint(a);
       layer.append(svg('circle', { cx: start[0], cy: start[1], r: 3, class: 'pfe-vp-data-origin' }));
     }
-    const guidePoint = DATA_CLICK_TOOLS.has(tool) ? a : b;
+    const snapping = tool === 'pointlabel' && g.snapSample;
+    const sample = snapping && g.sample;
+    const guidePoint = sample ? sample.point : DATA_CLICK_TOOLS.has(tool) ? a : b;
     if (!['hline', 'rangeY', 'hspan'].includes(tool))
       line(
         [guidePoint[0], box[1]],
@@ -893,7 +1006,14 @@ export function createViewport(host, callbacks = {}) {
         [box[0] + box[2], guidePoint[1]],
         tool === 'hline' ? 'pfe-vp-data-reference' : undefined
       );
-    if (tool === 'pointlabel') {
+    if (sample) {
+      const [cx, cy] = screenPoint(sample.point);
+      // Draw outside the panel clip so markers on a boundary still have a full ring.
+      overlay.append(
+        svg('circle', { cx, cy, r: 7, class: 'pfe-vp-sample-halo' }),
+        svg('circle', { cx, cy, r: 7, class: 'pfe-vp-sample-ring' })
+      );
+    } else if (tool === 'pointlabel' && !snapping) {
       const c = screenPoint(a);
       layer.append(svg('circle', { cx: c[0], cy: c[1], r: 3.5, class: 'pfe-vp-data-origin' }));
     }
@@ -902,9 +1022,13 @@ export function createViewport(host, callbacks = {}) {
       line(a, c, 'pfe-vp-data-reference');
       for (const k of [a, c]) line([k[0], k[1] - 4 / s[1]], [k[0], k[1] + 4 / s[1]], 'pfe-vp-data-reference');
     }
-    const current = screenPoint(b);
-    const title = g.type === 'dataMove' ? 'Move guide' : DATA_LABELS[tool];
-    const details = emit('onDataReadout', panel, g);
+    const current = screenPoint(sample ? sample.point : b);
+    const title = snapping ? 'Shift' : g.type === 'dataMove' ? 'Move guide' : DATA_LABELS[tool];
+    const details = snapping
+      ? sample ? [sample.label, sample.text].filter(Boolean).join('  ')
+        : g.sample === null ? 'No visible samples' : 'Nearest sample'
+      : emit('onDataReadout', panel, g);
+    dataTip.classList.toggle?.('is-snapped', !!sample);
     dataTip.textContent =
       title +
       ' · ' +
@@ -1142,7 +1266,7 @@ export function createViewport(host, callbacks = {}) {
       .map((node) => ({ id: node.id, box: node.box }));
     result.unshift(...grouped);
     result.push({ id: '__page', box: [0, 0, 1, 1] });
-    return result;
+    return prepareSnap(result);
   }
   function setMovePreview(g, delta) {
     previews = new Map();
@@ -1247,9 +1371,12 @@ export function createViewport(host, callbacks = {}) {
         event.preventDefault();
         return;
       }
+      const sample = dataHover?.panel === panel.id && dataHover.point.every((v, i) => v === world[i])
+        ? dataHover.sample : undefined;
       dataHover = null;
       capture(event, {
         type: 'data',
+        sample,
         tool: state.tool,
         panel: panel.id,
         startFigure: world,
@@ -1510,7 +1637,9 @@ export function createViewport(host, callbacks = {}) {
       );
       if (DATA_TOOLS.has(state.tool) && !space) {
         const panel = pointerPanel;
-        dataHover = panel ? { panel: panel.id, point: world } : null;
+        dataHover = panel ? {
+          panel: panel.id, point: world, snapSample: state.tool === 'pointlabel' && !!event.shiftKey,
+        } : null;
         hover = null;
         host.dataset.cursor = panel ? (state.tool === 'rangePan' ? 'pan' : 'draw') : 'locked';
         requestDraw();
@@ -2149,6 +2278,7 @@ export function createViewport(host, callbacks = {}) {
   }
   function setState(patch) {
     if (destroyed) return;
+    if ('documentId' in patch && patch.documentId !== state.documentId) dataHover = null;
     if ('documentId' in patch && patch.documentId !== state.documentId && gesture) cancel();
     const oldScene = state.scene,
       oldTool = state.tool;
@@ -2311,7 +2441,11 @@ export function createViewport(host, callbacks = {}) {
       event.stopPropagation();
     }
   });
+  listen(owner, 'keydown', (event) => {
+    if (event.key === 'Shift' && !event.repeat && !isInput(event.target)) sampleModifier(true);
+  });
   listen(owner, 'keyup', (event) => {
+    if (event.key === 'Shift') sampleModifier(false);
     if (event.code === 'Space' && space) {
       space = false;
       host.dataset.cursor = toolCursor();
@@ -2319,6 +2453,7 @@ export function createViewport(host, callbacks = {}) {
   });
   listen(owner, 'blur', () => {
     space = false;
+    sampleModifier(false);
     if (gesture) cancel();
   });
   let observer = null;

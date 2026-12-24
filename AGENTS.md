@@ -1,4 +1,10 @@
-# Install or update PyFigEdit in Codex
+# Using PyFigEdit
+
+PyFigEdit is a local Matplotlib figure editor. Python and a browser are enough to use the editor. For the editor alone, use the Python installation steps in [README.md](README.md) and verify with `python install.py --check` from the checkout. For a notebook, install the package in the kernel's environment. If the user already has a Matplotlib Figure, open it with `pyfigedit.edit(fig)` to avoid rerunning the analysis.
+
+For an existing plot, use its plotting code and data or the live Figure. A flat image alone does not provide editable curves or axes. Review Python before execution. Preserve the original files and keep private editor links out of logs. Use **Export → Function + DB** for a plotting function and its data.
+
+## Install or update the Codex integration
 
 When the user asks `Install https://github.com/ae-seol/pyfigedit`, install the editor, the local Codex plugin and the skill. If PyFigEdit is already installed, use the same procedure to update it. An existing installation still needs an update check.
 
@@ -8,5 +14,3 @@ When the user asks `Install https://github.com/ae-seol/pyfigedit`, install the e
 4. Run `python install.py --codex --check` in the same folder. Report the installed version, path and whether the installation was new, updated or already current. Start a new Codex chat to use the tools. Restart Codex if they are missing.
 
 If local edits or an unfamiliar checkout block an update, preserve them and report the exact reason. Never reset, delete or overwrite user work to resolve an installation conflict. Keep the installed checkout in place. Only the temporary download is disposable.
-
-If the user explicitly requests the Python editor alone, follow the editor-only instructions in README.md. Keep private editor links out of files and logs.

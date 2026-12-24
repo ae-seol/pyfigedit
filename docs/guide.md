@@ -10,7 +10,22 @@ PyFigEdit opens a local browser editor. Its **Export → Function + DB** option 
 
 ## Install from this repository
 
-For both installation and updates, give Codex the [one-line request](../README.md). Save your work and quit the editor before updating. To do it manually, download and review the [current installer](https://raw.githubusercontent.com/ae-seol/pyfigedit/main/install.py) in a temporary folder, then run these commands there.
+For the local editor, follow the [Python quick start](../README.md#run-it-without-codex). From a complete checkout, `python install.py` creates a virtual environment and `python install.py --check` verifies it. In the editor, choose **Open** and select a trusted Python script or notebook and its input files.
+
+### Edit a figure in Jupyter
+
+From the repository folder, run `python -m pip install -e ".[tables]"` using the Python environment of your notebook kernel. If the notebook already has a Matplotlib Figure named `fig`, edit a copy without rerunning your analysis.
+
+```python
+import pyfigedit as pfe
+editor = pfe.edit(fig)
+```
+
+Use `editor.get_figure()` to retrieve the edited copy, or choose **Export → Function + DB** to [reproduce the figure from Python and the saved data](#convert-an-existing-analysis).
+
+### Optional Codex integration
+
+For both installation and updates, give Codex the [one-line request](../README.md#use-the-codex-plugin-optional). Save your work and quit the editor before updating. To do it manually, download and review the [current installer](https://raw.githubusercontent.com/ae-seol/pyfigedit/main/install.py) in a temporary folder, then run these commands there.
 
 ```sh
 python install.py --codex
@@ -19,7 +34,7 @@ python install.py --codex --check
 
 The installer creates or updates a dedicated checkout, installs the editor in its `.venv`, installs the `pyfigedit` skill, and registers the local `pyfigedit@pyfigedit-local` plugin with the Codex CLI. Use a new Codex chat. Restart Codex if its tool list is stale. Keep the checkout in place. You can discard the temporary download.
 
-For the Python editor alone, run `python install.py` from the full source folder. To add just the skill, use `python install.py --skill` there. On systems where the Python command is `python3`, use that spelling throughout. Windows also has `Setup.cmd` and `PyFigEdit.cmd`. The prebuilt frontend needs no Node installation at runtime.
+To add just the skill, use `python install.py --skill` in the checkout. On systems where the Python command is `python3`, use that spelling throughout. Windows also has `Setup.cmd` and `PyFigEdit.cmd`. The prebuilt frontend needs no Node installation at runtime.
 
 Requires Python 3.10 or later, a compatible Matplotlib 3.10 or 3.11 wheel and a browser. The plugin requires a Codex CLI with `plugin add` and `plugin marketplace add`. [Codex setup and troubleshooting](codex-skill.md) includes the CLI fallback.
 
@@ -40,6 +55,12 @@ python launch.py examples/page/figure-1.pyfig.zip
 Review the Trace and Map source tabs, then choose **Run linked figures** on the page. Double-click the map, select **Image 1** in Layers, then choose **3D surface**. Turn on **Camera** and drag the surface to rotate it. Switch back to **2D** or use **History** to revisit an earlier edit.
 
 Hold the middle mouse button to activate **Pan (H)** even over objects, handles and 3D axes. Release to return to the previous tool. Scroll to zoom, then pause to redraw the visible area at higher resolution. Bitmap detail is limited by the original pixels.
+
+### Label a measured point
+
+Choose **Annotate → Point label** in a 2D Cartesian plot. Hold **Shift** near a line or scatter series to see a ring and the coordinates of the nearest visible sample. Keep Shift down and click to label that sample. Release Shift to label the cursor position instead.
+
+Distance is measured on screen. To label a peak, check that the ring is on the desired sample. The toolbar magnet controls layout alignment separately.
 
 ### Edit a large figure in parts
 

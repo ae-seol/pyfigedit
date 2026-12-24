@@ -4,12 +4,47 @@
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy_Me_a_Coffee-FFDD00?logo=buymeacoffee&logoColor=181818)](https://buymeacoffee.com/ae_seol)
 [English](README.md)
 
-**AI가 그린 그래프를 직접 편집하고, 결과를 재현할 수 있는 Python 코드를 받으세요.**<br>
-PyFigEdit은 Matplotlib 그래프 편집기이자 Codex 플러그인입니다. Python 스크립트나 Jupyter 노트북으로 그린 그래프의 선과 축을 마우스로 조정하세요. 3D 그래프를 회전하거나 여러 패널을 한 장의 논문 그림으로 구성할 수도 있습니다.
+**이미 그린 Matplotlib 그래프를 직접 편집하고 Python 코드로 재현하세요.**
 
-**여러 패널을 편집할 때는** 전체 그림에서 바꿀 선이나 축을 바로 클릭하세요. 지원되는 2D 그림에서는 바뀌지 않은 패널의 화면을 재사용합니다. 작업 공간이 더 필요하면 **Split by axes**로 행이나 축을 별도 탭에 열고, **Merge**로 변경 사항을 원본에 반영하세요.
+범례를 끌어 옮기고 축 범위를 조정하거나 선을 클릭해 점선으로 바꿔 보세요. PyFigEdit은 Python 스크립트와 Jupyter 노트북으로 만든 그래프를 내 컴퓨터의 브라우저에서 편집하는 도구입니다. 원본 코드는 그대로 두고 수정한 그림을 재현할 함수와 데이터를 함께 내보낼 수 있습니다.
 
-**Codex로 설치하거나 업데이트하기**
+**Jupyter에 이미 그린 그림이 있나요?** [노트북 환경에 PyFigEdit을 설치](docs/guide.ko.md#내-그림-편집하기)한 뒤 기존 `fig` 객체를 여세요.
+
+~~~python
+import pyfigedit as pfe
+editor = pfe.edit(fig)
+~~~
+
+![브라우저에서 열린 PyFigEdit 편집기에 시간에 따른 신호와 에너지 지도가 나란히 놓인 모습](docs/images/pyfigedit-page.png)
+
+<a name="codex-없이-실행"></a>
+
+## Python으로 실행하기
+
+Python 3.10 이상과 브라우저로 실행할 수 있습니다. Codex는 선택 사항입니다. 환경에 따라 `python3`을 사용하세요.
+
+~~~sh
+git clone https://github.com/ae-seol/pyfigedit.git
+cd pyfigedit
+python install.py
+python launch.py --demo measurements
+~~~
+
+내 그림을 편집하려면 **Open**에서 Python 스크립트나 노트북을 입력 파일과 함께 여세요. 실행 전에 코드를 확인하고 접속 링크는 비공개로 유지하세요. [운영체제별 검증 범위](docs/guide.md#where-weve-tested-pyfigedit)
+
+## 편집과 내보내기
+
+**여러 패널을 편집할 때는** 패널을 더블클릭해 원본 탭을 여세요. **Split by axes**로 행이나 축을 별도 탭에서 편집하고 **Merge**로 변경 사항을 반영할 수 있습니다. 직접 그린 범례는 선 끝이나 가운데 마커를 클릭해 선택하세요.
+
+**File → Examples**에서 기본 예제 24개를 바로 열 수 있습니다. 2D는 **Traces**, 3D는 **Wave interference**로 시작해 보세요.
+
+**Export → Function + DB**로 내보낸 ZIP에는 `figure.py`와 `results.sqlite`가 들어 있습니다. 저장된 데이터로 함수를 실행하면 수정한 그림을 다시 그릴 수 있습니다. [Python 예제](docs/guide.ko.md#코드와-수치로-다시-그리기)
+
+**Ctrl+S**를 누르면 파일 다운로드 없이 현재 탭의 편집 상태와 미리보기가 **History → Pinned**에 고정됩니다. 다음에 다시 열 때도 보려면 **Save**로 `.pyfig.zip` 프로젝트를 저장하세요. **Export**에서는 PDF·SVG·PNG를 선택할 수 있습니다.
+
+## Codex 플러그인 사용하기 (선택 사항)
+
+편집기와 [스킬](skills/pyfigedit/SKILL.md), 플러그인을 설치하거나 업데이트하려면 아래 문장을 Codex에 보내세요.
 
 ~~~text
 Install https://github.com/ae-seol/pyfigedit
@@ -24,42 +59,12 @@ Install https://github.com/ae-seol/pyfigedit
 
 </details>
 
-## 사용 방법
+### AI가 그린 그래프를 편집 가능한 그림으로 바꾸기
 
-`figure.png`를 만든 프로젝트에서 Codex에 아래처럼 요청하세요. 새 대화라면 그림을 그린 코드와 데이터를 함께 첨부하세요.
+`figure.png`를 만든 프로젝트에서 Codex에 요청하거나 원본 코드와 데이터를 함께 첨부하세요. PNG만으로는 곡선이나 축을 개별 요소로 편집할 수 없습니다.
 
-> `figure.png`를 그린 코드와 데이터를 PyFigEdit으로 옮겨서 열어 줘. 곡선, 축, 범례, 패널을 각각 편집할 수 있게 하고, 3D 그래프는 회전할 수 있게 해 줘.
+> 원래 코드와 데이터로 `figure.png`를 PyFigEdit에서 편집할 수 있게 열어 줘. 범례는 내가 옮기고 선 스타일도 직접 바꿀게. 3D 그래프는 회전할 수 있게 해 줘.
 
 **3D 그림이 평면으로 보이나요?** 2D로 투영하면 깊이 정보가 사라집니다. Codex에 “투영 전 XYZ 좌표와 카메라 설정을 찾아서 이 패널을 회전 가능한 3D로 다시 만들어 줘”라고 요청하세요.
-
-![브라우저에서 열린 PyFigEdit 편집기에 시간에 따른 신호와 에너지 지도가 나란히 놓인 모습](docs/images/pyfigedit-page.png)
-
-**원하는 대로 편집하세요.** 곡선을 클릭해 스타일을 바꾸고 범례를 끌어 옮겨 보세요. 직접 그린 범례는 선 끝이나 가운데 마커를 클릭해 각각 선택하세요. 패널을 더블클릭하면 원본 탭이 열립니다.
-
-**File → Examples**에서 기본 예제 24개를 바로 열 수 있습니다. 2D는 **Traces**, 3D는 **Wave interference**로 시작해 보세요.
-
-## 작동 방식
-
-Codex가 [PyFigEdit 스킬](skills/pyfigedit/SKILL.md)로 검토된 코드와 데이터를 브라우저에서 바로 열어 곡선과 축, 범례를 하나씩 편집할 수 있게 합니다. “파일로만 변환해 줘”라고 하면 창을 열지 않고 재실행 검증을 마친 그림 함수(`figure.py`)와 데이터(`results.sqlite`)를 저장합니다. 편집기에서는 **Function + DB**로 두 파일을 ZIP에 묶을 수 있습니다.
-
-**Ctrl+S**를 누르면 파일 다운로드 없이 현재 탭의 편집 상태와 미리보기가 **History → Pinned**에 고정됩니다. 다음에 다시 열 때도 보려면 **Save**로 `.pyfig.zip` 프로젝트를 저장하세요. **Export**에서는 PDF·SVG·PNG나 **Function + DB**를 선택할 수 있습니다.
-
-<a name="codex-없이-실행"></a>
-
-<details>
-<summary><strong>Codex 없이 실행</strong></summary>
-
-Python 3.10 이상과 브라우저가 필요합니다. Python 실행 명령이 `python3`이면 아래의 `python`을 바꿔 쓰세요.
-
-~~~sh
-git clone https://github.com/ae-seol/pyfigedit.git
-cd pyfigedit
-python install.py
-python launch.py --demo measurements
-~~~
-
-편집기는 내 컴퓨터에서 실행됩니다. 접속 링크는 공유하지 말고 실행 전에 Python 코드를 확인하세요. Windows와 WSL 2의 Ubuntu 22.04에서 테스트했습니다. macOS는 호환성만 확인했고 실제 Mac과 Safari에서는 테스트하지 않았습니다.
-
-</details>
 
 [사용 안내](docs/guide.ko.md) · [Codex 설정](docs/codex-skill.md) · [출처와 라이선스](pyfigedit/DATA-NOTICES.md) · [검증 범위](docs/validation/README.md)

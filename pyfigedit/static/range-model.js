@@ -7,7 +7,7 @@ export const rangeTools = [
 ];
 export const annotationTools = [
   ['inset', 'panels-top-left', 'Zoom inset', 'I', 'Drag the source region.'],
-  ['pointlabel', 'crosshair', 'Point label', '', 'Click a point. Hold Shift to snap to a sample.'],
+  ['pointlabel', 'crosshair', 'Point label', '', 'Hold Shift to preview the nearest sample. Click to label it.'],
   ['scalebar', 'ruler', 'Scale bar', '', 'Click the start point. Check length and units in Properties.'],
   ['vline', 'align-center-vertical', 'Vertical guide', '', 'Click an X position.'],
   ['hline', 'align-center-horizontal', 'Horizontal guide', '', 'Click a Y position.'],

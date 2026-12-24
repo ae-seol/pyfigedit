@@ -361,6 +361,13 @@ const viewportEvents = {
   onCommit: patch,
   onCreate: addObject,
   onDataGesture: safe(dataGesture),
+  async onSamplePreview(panel, start, source) {
+    if (!session || scene !== source || running || switching || writing || converting) return;
+    const token = session, rev = revision;
+    const operation = { tool: 'pointlabel', panel, start, snapSample: true, previewSample: true };
+    const result = await api('range', { session: token, operation });
+    if (session === token && revision === rev && scene === source) return result.sample;
+  },
   onDataReadout: gestureText,
   onDataWheel: dataWheel,
   onDataMove: safe((operation) => dataGesture({ ...operation, tool: 'dataMove' })),

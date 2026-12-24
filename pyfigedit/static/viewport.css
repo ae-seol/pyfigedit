@@ -103,18 +103,48 @@
 }
 .pfe-vp-guide {
   fill: none;
-  stroke: #db3ca4;
+  stroke: #f13954;
   stroke-width: 1;
   vector-effect: non-scaling-stroke;
   shape-rendering: crispEdges;
 }
-.pfe-vp-guide-label {
-  font: 10px var(--mono, Consolas, monospace);
-  fill: #bd2687;
-  paint-order: stroke;
-  stroke: #f9f7fa;
+/* A single warm guide stands apart from the blue selection and plot ink. */
+.pfe-vp-snap {
+  color: #f13954;
+  pointer-events: none;
+}
+.pfe-vp-snap > .pfe-vp-guide {
+  stroke: currentColor;
+  stroke-opacity: .91;
+}
+.pfe-vp-guide-halo {
+  stroke: #fff;
   stroke-width: 3;
-  stroke-linejoin: round;
+  stroke-opacity: .5;
+  vector-effect: non-scaling-stroke;
+  shape-rendering: crispEdges;
+}
+.pfe-vp-snap-marks {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.35;
+  vector-effect: non-scaling-stroke;
+}
+.pfe-vp-snap rect {
+  fill: #d82547;
+  stroke: white;
+  stroke-width: 1;
+}
+.pfe-vp-snap text {
+  font: 600 10px var(--mono, Consolas, monospace);
+  fill: #fff;
+}
+.pfe-vp-snap.is-entering {
+  animation: pfe-vp-snap-in 140ms ease-out both;
+}
+@keyframes pfe-vp-snap-in {
+  from { opacity: .32; }
+  to { opacity: 1; }
 }
 .pfe-vp-ghosts {
   position: absolute;
@@ -239,6 +269,25 @@
   stroke-width: 1.5;
   vector-effect: non-scaling-stroke;
 }
+.pfe-vp-sample-ring,
+.pfe-vp-sample-halo {
+  fill: none;
+  stroke: #1260da;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+.pfe-vp-sample-halo {
+  stroke: white;
+  stroke-width: 5;
+}
+.pfe-vp-data-tip.is-snapped {
+  border-color: #7caff3;
+  color: #173e79;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  max-width: min(242px, calc(100% - 16px));
+}
 .pfe-vp-data-tip {
   position: absolute;
   z-index: 6;
@@ -314,6 +363,9 @@
 @media (prefers-reduced-motion: reduce) {
   .pfe-vp-paper {
     will-change: auto;
+  }
+  .pfe-vp-snap.is-entering {
+    animation: none;
   }
 }
 .pfe-viewport[data-cursor='panning'] .pfe-vp-overlay * {

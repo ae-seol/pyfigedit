@@ -349,70 +349,108 @@ export function resizeBox(box, handle, delta, constrain = false, centered = fals
 }
 
 /* Snap in physical screen pixels; figure x/y scales may be different. */
+// Call once at drag start and pass the result to snapMove: a packed [x, y, width, height, ...] snapshot.
+export function prepareSnap(candidates) {
+  if (candidates instanceof Float64Array) return candidates;
+  const count = candidates.length,
+    packed = new Float64Array(count * 4);
+  for (let i = 0, k = 0; i < count; i++, k += 4) {
+    const item = candidates[i],
+      target = rect(item.box || item);
+    packed[k] = target[0];
+    packed[k + 1] = target[1];
+    packed[k + 2] = target[2];
+    packed[k + 3] = target[3];
+  }
+  return packed;
+}
+
+// Takes prepareSnap() output or a plain array; plain arrays are re-read on every call, never cached.
 export function snapMove(box, candidates, scale, tolerance = 5) {
-  const moving = rect(box),
+  const packed = prepareSnap(candidates),
+    length = packed.length,
+    moving = rect(box),
     corrections = [0, 0],
     guides = [];
   for (let axis = 0; axis < 2; axis++) {
-    const extent = axis + 2,
-      anchors = [moving[axis], moving[axis] + moving[extent] / 2, moving[axis] + moving[extent]];
-    let best = tolerance / scale[axis] + EPSILON,
-      winner = null;
-    for (const item of candidates) {
-      const target = rect(item.box || item);
-      const targetAnchors = [target[axis], target[axis] + target[extent] / 2, target[axis] + target[extent]];
-      for (const a of anchors)
-        for (const v of targetAnchors) {
-          const delta = v - a;
-          if (Math.abs(delta) < best) {
-            best = Math.abs(delta);
-            corrections[axis] = delta;
-            winner = {
-              axis,
-              value: v,
-              from: Math.min(moving[1 - axis], target[1 - axis]),
-              to: Math.max(moving[1 - axis] + moving[3 - axis], target[1 - axis] + target[3 - axis]),
-              kind: 'align',
-            };
-          }
-        }
-    }
-    // An object centered in an open interval gives exactly equal adjacent gaps.
     const cross = 1 - axis,
-      crossExtent = cross + 2;
-    const nearby = candidates
-      .map((item) => rect(item.box || item))
-      .filter(
-        (target) =>
-          target[cross] <= moving[cross] + moving[crossExtent] &&
-          target[cross] + target[crossExtent] >= moving[cross]
-      );
-    const left = nearby
-      .filter((target) => target[axis] + target[extent] <= moving[axis] + tolerance / scale[axis])
-      .sort((a, b) => b[axis] + b[extent] - a[axis] - a[extent])[0];
-    const right = nearby
-      .filter((target) => target[axis] >= moving[axis] + moving[extent] - tolerance / scale[axis])
-      .sort((a, b) => a[axis] - b[axis])[0];
-    if (left && right) {
-      const start = left[axis] + left[extent],
-        end = right[axis];
-      const value = (start + end - moving[extent]) / 2,
-        delta = value - moving[axis];
-      if (Math.abs(delta) < best) {
-        corrections[axis] = delta;
-        winner = {
-          axis,
-          kind: 'gap',
-          value: moving[cross] + moving[crossExtent] / 2,
-          spans: [
-            [start, value],
-            [value + moving[extent], end],
-          ],
-          gap: Math.max(0, (end - start - moving[extent]) / 2),
-        };
+      origin = moving[axis],
+      size = moving[axis + 2],
+      anchors = [origin, origin + size / 2, origin + size],
+      crossStart = moving[cross],
+      crossEnd = crossStart + moving[cross + 2],
+      reach = tolerance / scale[axis],
+      leftLimit = origin + reach,
+      rightLimit = origin + size - reach;
+    let best = reach + EPSILON,
+      delta = 0,
+      value = 0,
+      hit = -1,
+      leftEnd = -Infinity,
+      rightStart = Infinity;
+    for (let k = 0; k < length; k += 4) {
+      const start = packed[k + axis],
+        extent = packed[k + axis + 2],
+        middle = start + extent / 2,
+        end = start + extent,
+        side = packed[k + cross];
+      // Original visiting order with strict <, so the first of any tie still wins.
+      for (let i = 0; i < 3; i++) {
+        const anchor = anchors[i];
+        let d = start - anchor;
+        if (Math.abs(d) < best) {
+          best = Math.abs(d);
+          delta = d;
+          value = start;
+          hit = k;
+        }
+        d = middle - anchor;
+        if (Math.abs(d) < best) {
+          best = Math.abs(d);
+          delta = d;
+          value = middle;
+          hit = k;
+        }
+        d = end - anchor;
+        if (Math.abs(d) < best) {
+          best = Math.abs(d);
+          delta = d;
+          value = end;
+          hit = k;
+        }
+      }
+      if (side <= crossEnd && side + packed[k + cross + 2] >= crossStart) {
+        // The closest boundaries on each side are sufficient, irrespective of input order.
+        if (end <= leftLimit && end > leftEnd) leftEnd = end;
+        if (start >= rightLimit && start < rightStart) rightStart = start;
       }
     }
-    if (winner) guides.push(winner);
+    // An object centered in an open interval gives exactly equal adjacent gaps.
+    // A missing side is still infinite here, so its delta is infinite or NaN and never wins.
+    const gapStart = (leftEnd + rightStart - size) / 2,
+      gapDelta = gapStart - origin;
+    if (Math.abs(gapDelta) < best) {
+      corrections[axis] = gapDelta;
+      guides.push({
+        axis,
+        kind: 'gap',
+        value: crossStart + moving[cross + 2] / 2,
+        spans: [
+          [leftEnd, gapStart],
+          [gapStart + size, rightStart],
+        ],
+        gap: Math.max(0, (rightStart - leftEnd - size) / 2),
+      });
+    } else if (hit >= 0) {
+      corrections[axis] = delta;
+      guides.push({
+        axis,
+        value,
+        from: Math.min(crossStart, packed[hit + cross]),
+        to: Math.max(crossEnd, packed[hit + cross] + packed[hit + cross + 2]),
+        kind: 'align',
+      });
+    }
   }
   return { delta: corrections, guides };
 }

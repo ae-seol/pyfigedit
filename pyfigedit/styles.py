@@ -703,6 +703,9 @@ def _frame_spines(
         return existing  # Preserve a deliberately frameless axes.
     if boxed:
         return "lrtb"
+    if existing == "lrtb":
+        # A boxed preset may have added spines absent from the plot.
+        existing = node.get("sourceSpines", existing)
     # A right or upper axis must retain its own baseline, including twinx/y.
     horizontal, vertical = "b", "l"
     for child in children.get(node["id"], []):

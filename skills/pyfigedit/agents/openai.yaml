@@ -1,5 +1,7 @@
 interface:
   display_name: "PyFigEdit"
+  icon_small: "./assets/mark.svg"
+  icon_large: "./assets/mark.svg"
   short_description: "Edit paper figures from plots, notebooks or final data"
   default_prompt: "Use $pyfigedit to turn the requested plot and its final data into an editable figure and open it in the local editor."
 

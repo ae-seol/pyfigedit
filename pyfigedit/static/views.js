@@ -659,6 +659,8 @@ export function createViews(events) {
         return;
       }
       events.select(key, () => {
+        // Dropping a parked tab in the center moves it out of its saved split.
+        discardLayout(key);
         const source = local(key);
         if (source) source.key = p.key;
         return p;

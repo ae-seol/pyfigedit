@@ -13,6 +13,7 @@ from pyfigedit import __version__
 ROOT = Path(__file__).resolve().parent
 MARKET = ROOT / ".pyfigedit" / "marketplace"
 SELECTOR = "pyfigedit@pyfigedit-local"
+MARK = ROOT / "pyfigedit/static/mark.svg"
 
 
 def write(path, value):
@@ -24,15 +25,19 @@ def write(path, value):
 
 def plugin_version():
     fingerprint = hashlib.sha256(
-        Path(__file__).read_bytes() + sys.executable.encode()
+        Path(__file__).read_bytes() + sys.executable.encode() + MARK.read_bytes()
     ).hexdigest()[:12]
     return f"{__version__}+local.{fingerprint}"
 
 
 def build():
     path = MARKET / "plugins" / "pyfigedit"
+    (path / "assets").mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(MARK, path / "assets" / MARK.name)
     interface = {
         "displayName": "PyFigEdit",
+        "logo": "./assets/mark.svg",
+        "composerIcon": "./assets/mark.svg",
         "shortDescription": "Edit local Matplotlib figures",
         "longDescription": "Open a local plot or project for editing, or convert a reviewed Matplotlib script and its data once to a verified Python and SQLite pair.",
         "category": "Scientific Research",

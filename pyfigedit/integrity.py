@@ -260,15 +260,19 @@ def coordinates(fig, *, records=None):
                 arrays.append(obj.angles)
         elif isinstance(obj, (LineCollection, PolyCollection)):
             paths = obj.get_paths()
+            # A hexbin reuses one polygon at data-valued bin centers. Matplotlib
+            # returns a synthetic zero for get_offsets() when none were set.
+            offsets = getattr(obj, "_offsets", None)
             if (
                 isinstance(paths, SegmentPaths)
                 and paths.block is not None
                 and obj.get_array() is None
+                and offsets is None
             ):
                 values[key] = paths.fingerprint
                 continue
             segments = segment_array(obj)
-            arrays = [obj.get_array()]
+            arrays = [obj.get_array(), offsets]
             if segments is None:
                 arrays.extend(path.vertices for path in obj.get_paths())
         else:

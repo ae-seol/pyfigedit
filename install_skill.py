@@ -15,6 +15,7 @@ SKILL = "pyfigedit"
 RESOURCES = (
     "SKILL.md",
     "agents/openai.yaml",
+    "assets/mark.svg",
     "assets/plot.py",
     "references/authoring.md",
     "references/delivery.md",

@@ -152,13 +152,14 @@ def unpack_book(raw, *, background=False):
             ):
                 raise ValueError("Invalid split page.")
             origin, sources = split.get("origin"), split.get("sources")
-            previous = split.get("mergedFields", {})
-            if not isinstance(previous, dict) or any(
-                not isinstance(pair, list) or len(pair) != 2
-                or not all(isinstance(fields, dict) for fields in pair)
-                for pair in previous.values()
-            ):
-                raise ValueError("Invalid split merge history.")
+            for field in ("mergedFields", "mergedMetadata"):
+                previous = split.get(field, {})
+                if not isinstance(previous, dict) or any(
+                    not isinstance(pair, list) or len(pair) != 2
+                    or not all(isinstance(fields, dict) for fields in pair)
+                    for pair in previous.values()
+                ):
+                    raise ValueError("Invalid split merge history.")
             if (
                 not isinstance(origin, str)
                 or not isinstance(sources, list)
@@ -554,7 +555,7 @@ class Documents:
 
     def split_action(self, page, action):
         """Close or restore only the views created by one split. Never run tab code here."""
-        from .split_axes import merge_changes, merge_layout, merge_origin
+        from .split_axes import merge_changes, merge_layout, merge_metadata, merge_origin
 
         with self.lock:
             if not isinstance(page, str) or page not in self.splits:
@@ -592,7 +593,9 @@ class Documents:
                         raise ValueError(
                             "Source code has changed. Keep the tabs and use Function + DB to combine that code."
                         )
-                    base = merge_origin(self.tabs[origin].info, plan.get("mergedFields"))
+                    base = merge_origin(
+                        self.tabs[origin].info, plan.get("mergedFields"), plan.get("mergedMetadata")
+                    )
                     fields = merge_layout(
                         base,
                         self.tabs[page].info,
@@ -601,15 +604,20 @@ class Documents:
                     )
                     checked = project({**self.tabs[origin].info, **fields})
                     self._pending_merges[page] = (
-                        checked["edits"], merge_changes(base["edits"], checked["edits"])
+                        {k: checked[k] for k in fields},
+                        merge_changes(base["edits"], checked["edits"]),
+                        merge_changes(merge_metadata(base), merge_metadata(checked)),
                     )
                     return {"layout": {k: checked[k] for k in fields}, "origin": origin}
                 if action != "fold":
                     raise ValueError("Choose a split operation.")
                 # Only a completed render followed by a fold advances the baseline.
                 pending = self._pending_merges.pop(page, None)
-                if pending is not None and pending[0] == self.tabs[origin].info["edits"]:
+                if pending is not None and all(
+                    self.tabs[origin].info[key] == value for key, value in pending[0].items()
+                ):
                     plan["mergedFields"] = pending[1]
+                    plan["mergedMetadata"] = pending[2]
                 self.folded[page] = {k: self.tabs.pop(k) for k in items}
             return {"tab": origin, "page": page, "sourceTabs": sources, "tabs": self.info()}
 

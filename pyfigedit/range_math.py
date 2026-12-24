@@ -330,7 +330,11 @@ def _fit_view(obj, dimension, mode, margin):
                         collect(vertices, True, codes)
         for container in ax.containers:
             if isinstance(container, BarContainer):
-                bars = [bar.get_bbox().extents for bar in container.patches if supported(bar)]
+                # A missing bar still has a finite baseline and width.
+                bars = [
+                    bounds for bar in container.patches
+                    if supported(bar) and np.isfinite(bounds := bar.get_bbox().extents).all()
+                ]
                 if bars:
                     rectangles(*np.asarray(bars).T[[0, 2, 1, 3]])
         for image in ax.images:

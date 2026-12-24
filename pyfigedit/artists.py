@@ -838,6 +838,14 @@ def _patch_props(obj):
     }
 
 
+def visible_spines(ax):
+    return "".join(
+        letter
+        for name, letter in (("left", "l"), ("right", "r"), ("top", "t"), ("bottom", "b"))
+        if name in ax.spines and ax.spines[name].get_visible()
+    )
+
+
 def _props(fig, kind, obj):
     if kind == "figure":
         w, h = fig.get_size_inches() * 25.4
@@ -849,11 +857,7 @@ def _props(fig, kind, obj):
         }
     if kind == "axes":
         box = obj.get_position()
-        visible = "".join(
-            letter
-            for name, letter in (("left", "l"), ("right", "r"), ("top", "t"), ("bottom", "b"))
-            if name in obj.spines and obj.spines[name].get_visible()
-        )
+        visible = visible_spines(obj)
         spine = next(iter(obj.spines.values()), None)
         xgrid, ygrid = obj.get_xgridlines(), obj.get_ygridlines()
         grid = next(

@@ -477,7 +477,7 @@ def make_figure(database='results.sqlite', span=1.0):
                                     collect(vertices, True, codes)
                     for container in ax.containers:
                         if isinstance(container, BarContainer):
-                            bars = [bar.get_bbox().extents for bar in container.patches if supported(bar)]
+                            bars = [bounds for bar in container.patches if supported(bar) and np.isfinite((bounds := bar.get_bbox().extents)).all()]
                             if bars:
                                 rectangles(*np.asarray(bars).T[[0, 2, 1, 3]])
                     for image in ax.images:
