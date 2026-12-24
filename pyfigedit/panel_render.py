@@ -9,6 +9,7 @@ from contextlib import contextmanager
 
 import numpy as np
 from matplotlib.axes import Axes
+from matplotlib.axis import XAxis, YAxis
 from matplotlib.collections import LineCollection, PathCollection, PolyCollection
 from matplotlib.figure import Figure
 from matplotlib.image import AxesImage
@@ -100,10 +101,21 @@ class PanelRender:
         self.cost = 0
         self.records = {rec[0]: rec for rec in artists._index_records(fig)}
         self.mapping = {key: rec[2] for key, rec in self.records.items()}
-        self.insets = {child.get_gid(): ax for ax in fig.axes for child in ax.child_axes}
+        self.insets = {
+            child.get_gid(): ax for ax in fig.axes for child in ax.child_axes
+            if getattr(child, "_pfe_inset_parent", None) is ax
+        }
+        # A native inset has its own artists, unlike an editor-created
+        # inset which duplicates a series. It shares its parent's raster.
+        self.embedded = {
+            child: ax for ax in fig.axes for child in ax.child_axes
+            if not hasattr(child, "_pfe_inset_parent")
+        }
+        self.raster = None
+        self.positions = {}
         self.owners = {
             obj: ax
-            for ax in fig.axes
+            for ax in (*fig.axes, *self.embedded)
             for obj in (
                 ax.title,
                 ax._left_title,
@@ -154,8 +166,13 @@ class PanelRender:
                 or len(ax.child_axes) > 1
                 or any(
                     child.child_axes
-                    or getattr(child, "_pfe_inset_parent", None) is not ax
-                    or edits.get(child.get_gid(), {}).get("kind") != "inset"
+                    or not (
+                        (getattr(child, "_pfe_inset_parent", None) is ax
+                         and edits.get(child.get_gid(), {}).get("kind") == "inset")
+                        or (type(child) is Axes and rt._native(child)
+                            and not hasattr(child, "_pfe_inset_parent")
+                            and not child.get_agg_filter() and "draw" not in vars(child))
+                    )
                     for child in ax.child_axes
                 )
                 or any(not isinstance(child, Legend) for child in ax.artists)
@@ -262,14 +279,25 @@ class PanelRender:
                 }
             item = self.mapping.get(key)
             if type(item) is Axes:
+                locator = item.get_axes_locator()
+                native_inset = item in self.embedded and (
+                    locator is None or type(locator).__name__ == "_TransformedBoundsLocator"
+                )
                 if (
                     key not in self.native_values
                     or item.get_aspect() != "auto"
-                    or item.get_axes_locator() is not None
+                    or (locator is not None and not native_inset)
+                    or (item in self.embedded and (not native_inset or key in self.initial_positions))
                     or len(item._twinned_axes.get_siblings(item)) > 1
                 ):
                     return None
-                allowed = {"x", "y", "w", "h"}
+                allowed = {"x", "y", "w", "h", "facecolor", "spines", "spinewidth",
+                           "spinecolor", "gridX", "gridY", "gridwidth", "gridcolor",
+                           "gridstyle", "gridalpha"}
+                if any(k in old and old[k] != props.get(k)
+                       and not re.fullmatch(r"#[0-9a-fA-F]{6}", str(old[k]))
+                       for k in ("gridcolor", "spinecolor")):
+                    return None
                 limits = {"xmin", "xmax", "ymin", "ymax"}
                 if props.keys() & limits:
                     # Shared axes, annotations and custom callbacks can move
@@ -286,6 +314,12 @@ class PanelRender:
                     ):
                         return None
                     allowed |= limits
+            elif type(item) in (XAxis, YAxis) and type(item.axes) is Axes:
+                if (item.axes.child_axes or item.axes.get_axes_locator() is not None
+                        or any(len(g.get_siblings(item.axes)) > 1
+                               for g in getattr(self.fig, "_align_label_groups", {}).values())):
+                    return None
+                allowed = {"size", "rotation", "pad", "length", "width", "direction", "color"}
             elif type(item) is Axes3D:
                 allowed = {"azimuth", "elevation", "roll", "projection"}
                 if item in self.spatial_boxes and key not in self.initial_positions:
@@ -350,7 +384,7 @@ class PanelRender:
             if not props.keys() <= allowed or any(v is None for v in props.values()):
                 return None
             owner = self.owners.get(item, item.axes or item)
-            if owner not in self.fig.axes and owner not in self.fig.texts:
+            if owner not in self.embedded and owner not in self.fig.axes and owner not in self.fig.texts:
                 return None
             if (
                 isinstance(owner, Axes3D)
@@ -401,11 +435,30 @@ class PanelRender:
                 if props.keys() & {"azimuth", "elevation", "roll", "projection"}:
                     rt._set_camera(self.fig, item, props)
             else:
+                if (type(item) is Axes and key not in self.initial_positions
+                        and props.keys() & {"x", "y", "w", "h"}):
+                    # Always derive a partial placement from the exact authored
+                    # box. Converting y and height back and forth loses an ulp
+                    # and can move a marker by a pixel on the next edit.
+                    if item not in self.positions:
+                        self.positions[item] = (item.get_position(original=True).frozen(),
+                                                item.get_in_layout(), item.get_axes_locator())
+                    box, in_layout, locator = self.positions[item]
+                    item.set_position(box)
+                    if locator is not None:
+                        item.set_axes_locator(locator)
+                    item.set_in_layout(in_layout)
+                    original = edits.get(key, {})
+                    props = {k: v for k, v in props.items()
+                             if k not in ("x", "y", "w", "h") or k in original}
                 if type(item) is AxesImage and "cmap" in props:
                     item.set_cmap(self.image_maps[item])
                 rt._edit_existing(self.fig, item, props)
-            dirty.add(self.owners.get(item, item.axes or item))
-            if not isinstance(item, (Text, Axes, Legend, AxesImage)):
+            owner = self.owners.get(item, item.axes or item)
+            dirty.add(self.embedded.get(owner, owner))
+            if owner in self.embedded:
+                self.line_only = False
+            if not isinstance(item, (Text, Axes, Legend, AxesImage, XAxis, YAxis)):
                 series.append((item, props))
             if type(item) is not Line2D:
                 self.line_only = False
@@ -426,7 +479,17 @@ class PanelRender:
         return dirty
 
     def describe(self, changes):
-        panels = {k for k in changes if self.records[k][1] == "axes"}
+        panels = {k for k, p in changes.items()
+                  if self.records[k][1] == "axes"
+                  and p.keys() - {"spines", "spinecolor", "spinewidth", "facecolor",
+                                  "gridX", "gridY", "gridwidth", "gridstyle", "gridalpha",
+                                  "gridcolor"}}
+        panels.update(self.records[k][3] for k in changes if self.records[k][1] == "ticks")
+        if panels and self.embedded:
+            # A native inset moves along with its parent, including its own
+            # labels and hit paths. Recompute both levels without splitting.
+            panels.update(k for k, rec in self.records.items()
+                          if rec[1] == "axes" and rec[3] in panels)
         if panels or any(type(self.mapping[key]) is Text for key in changes):
             affected = set(changes)
             affected.update(k for k, rec in self.records.items() if rec[3] in panels)
@@ -435,7 +498,7 @@ class PanelRender:
                 if kind in ("xlabel", "ylabel", "title"):
                     affected.add(parent)
             return artists.describe(self.fig, only=affected)
-        if self.insets:
+        if self.insets or any(self.records[key][1] == "axes" for key in changes):
             return artists.describe(self.fig, only=changes)
         return artists.describe(self.fig, records=[self.records[key] for key in changes])
 
@@ -458,7 +521,8 @@ class PanelRender:
             while self.records[key][3] != "fig":
                 key = self.records[key][3]
             item = self.mapping[key]
-            dirty.add(item.ax if self.records[key][1] == "colorbar" else item)
+            target = item.ax if self.records[key][1] == "colorbar" else item
+            dirty.add(self.embedded.get(target, target))
         return self.reuse(dirty, temporary=True)
 
     @contextmanager
@@ -511,6 +575,7 @@ class PanelRender:
                 item.draw = paint
             yield
         finally:
+            self.raster = None
             self.fig._layout_engine = layout
             for item, original in saved.items():
                 if original is None:
@@ -601,6 +666,20 @@ class PanelRender:
         if self.cost > 48 * 1024**2:
             with marker_batches(item, self.marker_blocks):
                 return draw(renderer)
+        if (not old and type(item) is Axes and (len(self.fig.axes) >= 6 or len(item.lines) >= 512)
+                and not item.child_axes and not self.automatic
+                and not any(isinstance(c.get_paths(), SegmentPaths) for c in item.collections)):
+            from .raster import PanelRaster
+
+            if self.raster is None:
+                self.raster = PanelRaster(renderer)
+            with marker_batches(item, self.marker_blocks):
+                tile = self.raster.capture(item, renderer, draw)
+            if tile is not None:
+                self.layers[item] = tile
+                self.cost += tile[1].nbytes * 2
+                return
+            pixels[:] = self.raster.background
         if old:
             self.cost -= old[1].nbytes * 2
             region, mask = old[0], old[3]

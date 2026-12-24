@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Mapping
+from functools import lru_cache
 
 import numpy as np
 
@@ -122,6 +123,64 @@ def geometry_3d(obj):
     return None
 
 
+def transfer_line_records(fig):
+    """Index plain transfer panels in one pass, with identical coordinate IDs.
+
+    transfer() needs neither tree labels nor hit geometry. Rebuild this list
+    independently on each side of draw. Fall back to the complete artist
+    index on duplicate or ambiguous IDs, overlays, or any mixed content.
+    """
+    from urllib.parse import quote
+
+    from matplotlib.axes import Axes
+    from matplotlib.figure import Figure
+    from matplotlib.lines import Line2D
+
+    if (type(fig) is not Figure or fig.lines or fig.artists or fig.legends or fig.images
+            or fig.texts or fig.patches or fig.subfigs or fig.get_gid()
+            or "get_children" in vars(fig) or not fig.axes
+            or len(fig.axes[0]._children) < 512):
+        return None
+    seen = set()
+    result = []
+    for index, ax in enumerate(fig.axes):
+        if (type(ax) is not Axes or ax.child_axes or ax.containers or ax.get_legend() is not None
+                or "get_children" in vars(ax) or hasattr(ax, "_colorbar")
+                or hasattr(ax, "_pfe_overlay_owner") or hasattr(ax, "_pfe_new_props")
+                or any(obj.get_gid() or hasattr(obj, "_pfe_new_props") for obj in (
+                    ax.title, ax._left_title, ax._right_title, ax.xaxis, ax.yaxis,
+                    ax.xaxis.label, ax.yaxis.label, ax.patch, *ax.spines.values()))):
+            return None
+        gid = ax.get_gid()
+        if gid:
+            if type(gid) is not str or gid in seen:
+                return None
+            seen.add(gid)
+            prefix = "gid:" + quote(gid, safe="") + "/line"
+        else:
+            prefix = f"ax{index}:line"
+        for i, line in enumerate(ax._children):
+            if (type(line) is not Line2D or line.axes is not ax
+                    or hasattr(line, "_pfe_overlay_owner") or hasattr(line, "_pfe_new_props")):
+                return None
+            gid = line.get_gid()
+            if gid:
+                if type(gid) is not str or gid in seen:
+                    return None
+                seen.add(gid)
+                key = "gid:" + quote(gid, safe="")
+            else:
+                key = prefix + str(i)
+            result.append((key, "line", line, None, ""))
+    return result
+
+
+@lru_cache(maxsize=128)
+def _line_header(length):
+    """Cache the digest format only. Re-read both arrays on every check."""
+    return repr((np.dtype(float).str, (length,))).encode("ascii")
+
+
 def coordinates(fig, *, records=None):
     """Hash data arrays and masks, omitting style, transforms, tick text and editor overlays."""
     from matplotlib.collections import (
@@ -162,7 +221,17 @@ def coordinates(fig, *, records=None):
         elif isinstance(obj, ContourSet):
             arrays = contour_geometry(obj).values()
         elif kind == "line":
-            arrays = [obj.get_xdata(orig=False), obj.get_ydata(orig=False)]
+            x, y = obj.get_xdata(orig=False), obj.get_ydata(orig=False)
+            if (type(x) is np.ndarray and type(y) is np.ndarray and x.ndim == 1
+                    and x.shape == y.shape and len(x) <= 1000
+                    and x.dtype == y.dtype == np.dtype(float)):
+                # Matplotlib's converted columns are strided views of _xy.
+                # tobytes() takes the same C-order snapshot as ascontiguousarray
+                # without allocating an intermediate ndarray per short vector.
+                header = _line_header(len(x))
+                values[key] = hashlib.sha256(header + x.tobytes() + header + y.tobytes()).hexdigest()
+                continue
+            arrays = [x, y]
         elif kind == "bar" and isinstance(obj, BarContainer):
             arrays = [
                 np.asarray([(*p.get_xy(), p.get_width(), p.get_height()) for p in obj.patches])

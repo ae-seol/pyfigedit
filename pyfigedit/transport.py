@@ -165,12 +165,17 @@ def _json_list(values):
     return f"json.loads({serialized!r})"
 
 
+_LINE_SCALARS = {bool, float, int, str, type(None)}
+
+
 def _line_style(cache, transform, options):
     """Format shared scalar options once. Keep arbitrary markers on the literal path."""
-    if all(type(v) in (bool, float, int, str, type(None))
-           or (type(v) is tuple and all(type(c) in (float, int) for c in v))
-           for v in options.values()):
-        key = transform, tuple((type(v), v) for v in options.values())
+    values = tuple(options.values())
+    kinds = tuple(map(type, values))
+    if set(kinds) <= _LINE_SCALARS or all(
+            t in _LINE_SCALARS or t is tuple and all(type(c) in (float, int) for c in v)
+            for t, v in zip(kinds, values)):
+        key = transform, kinds, values
         if key in cache:
             return cache[key]
         if len(cache) < 256:
@@ -1007,7 +1012,7 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
     from matplotlib.patches import Ellipse, PathPatch, Polygon, Rectangle, StepPatch
     from matplotlib.ticker import FixedFormatter, FixedLocator, FuncFormatter
 
-    from .artist_runtime import _units, _legends, _figure_lines
+    from .artist_runtime import _units, _legends, _figure_lines, _legend_handles
     from matplotlib.legend import Legend
 
     # Layout and transforms are needed, the source raster is not. Avoid
@@ -1802,7 +1807,7 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
             handles = [
                 h
                 for group in (axes if owner is fig else [owner])
-                for h in group.get_legend_handles_labels()[0]
+                for h in _legend_handles(group)[0]
             ]
             labels = [t.get_text() for t in lg.get_texts()]
             if len(legends) > 1 and handles:
@@ -1811,9 +1816,7 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                     handles = [by_label[label] for label in labels]
             if not handles and owner is not fig:
                 # legend(["A", "B"]) uses implicit artist order even with no labels.
-                from matplotlib.legend import _get_legend_handles
-
-                handles = list(_get_legend_handles([owner]))[: len(labels)]
+                handles = _legend_handles(owner, implicit=True)[:len(labels)]
             if handles and len(handles) == len(labels):
                 # An explicitly reordered legend must not switch series on export.
                 names = [h.get_label() for h in handles]
@@ -1897,9 +1900,10 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
     if line_keys:
         import inspect
         from textwrap import indent
-        from .line_batch import draw_lines
+        from .line_batch import _line_copier, draw_lines
 
-        helper = indent(inspect.getsource(draw_lines), "    ") + "\n"
+        helper = "\n".join(inspect.getsource(fn) for fn in (_line_copier, draw_lines))
+        helper = indent(helper, "    ") + "\n"
         code[0] = code[0].replace("    def load_panel(", helper + "    def load_panel(")
 
     for i, panel in enumerate(keys, 1):
@@ -2020,7 +2024,7 @@ def check_transfer(expected, actual):
         )
 
 
-def write_pair(raw, out, expected=None, *, verifier=None):
+def write_pair(raw, out, expected=None, *, verifier=None, ready=None):
     """Commit the two outputs together after a clean replay. Never replace user files."""
     from .studio import Studio
 
@@ -2038,23 +2042,28 @@ def write_pair(raw, out, expected=None, *, verifier=None):
         or nodes[0].name != "make_figure"
     ):
         raise ValueError("Renderer must contain one make_figure function.")
-    check = Studio(
-        {"source": source, "filename": "figure.py", "entry": "make_figure"},
+    with closing(Studio(
+        {"source": source, "filename": "figure.py", "entry": "make_figure", "name": "figure"},
         {"results.sqlite": contents},
-    )
-    try:
-        actual, _ = check._transfer(replay=True, verifier=verifier)
+    )) as check:
+        if ready is None:
+            actual, _ = check._transfer(replay=True, verifier=verifier)
+        else:
+            # --open keeps this independent verification interpreter alive.
+            # It receives only the generated pair, never the author's globals.
+            frame = check.run(_renderer=verifier)
+            actual = transfer_contract(frame["scene"])
         check_transfer(expected, actual)
-    finally:
-        check.close()
-    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
-        stage = Path(tmp) / "result"
-        stage.mkdir()
-        (stage / "results.sqlite").write_bytes(contents)
-        (stage / "figure.py").write_text(source, encoding="utf8")
-        if os.path.lexists(target):
-            raise FileExistsError(target)
-        stage.rename(target)
+        with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+            stage = Path(tmp) / "result"
+            stage.mkdir()
+            (stage / "results.sqlite").write_bytes(contents)
+            (stage / "figure.py").write_text(source, encoding="utf8")
+            if os.path.lexists(target):
+                raise FileExistsError(target)
+            stage.rename(target)
+        if ready is not None:
+            ready(check, target)
     return target / "figure.py", target / "results.sqlite"
 
 
@@ -2080,7 +2089,7 @@ def _capture_live_figure(source):
     return expected, raw
 
 
-def freeze(source, /, *args, out, require_3d=False, **options):
+def freeze(source, /, *args, out, require_3d=False, _ready=None, **options):
     """Capture a trusted source. require_3d accepts True or required 3D panel gids."""
     from .process import Worker
 
@@ -2090,11 +2099,11 @@ def freeze(source, /, *args, out, require_3d=False, **options):
     # Import Matplotlib in the isolated verifier while the source is drawn.
     # It receives only the finished pair and never runs the author's analysis.
     with tempfile.TemporaryDirectory() as root, closing(Worker(root, rendering=True)) as verifier:
-        return _freeze(source, args, target, require_3d, options, verifier)
+        return _freeze(source, args, target, require_3d, options, verifier, _ready)
 
 
-def _freeze(source, args, out, require_3d, options, verifier):
-    from matplotlib.figure import Figure
+def _freeze(source, args, out, require_3d, options, verifier, ready=None):
+    import sys
 
     from .app import Editor, edit
 
@@ -2104,7 +2113,9 @@ def _freeze(source, args, out, require_3d, options, verifier):
         source = from_plotly_3d(source)
         require_3d = require_3d or True
     if (
-        type(source) is Figure
+        # A live Figure already has its class loaded. Avoid importing a
+        # third Matplotlib instance in the parent for path/text inputs.
+        type(source) is getattr(sys.modules.get("matplotlib.figure"), "Figure", None)
         and not args
         and not options
         and not hasattr(source, "_pyfigedit_panels")
@@ -2115,6 +2126,15 @@ def _freeze(source, args, out, require_3d, options, verifier):
             raise ValueError("Run the source in this editor first.")
         expected = transfer_contract(source.studio.active.result["scene"])
         raw = source.studio.capture(source.studio.active.token)
+    elif (options.keys() <= {"entry", "cwd", "timeout", "files", "arguments", "data"}
+          and (callable(source) or isinstance(source, (str, os.PathLike))
+               and ("\n" in str(source) or str(source).lower().endswith((".py", ".pyw"))))):
+        # A one-shot conversion needs no listener or window for the source.
+        from .app import _prepare_studio
+
+        studio, _ = _prepare_studio(source, *args, **options)
+        with closing(studio):
+            expected, raw = studio._transfer()
     else:
         with edit(source, *args, **options, block=False, open_browser=False) as session:
             expected, raw = session.studio._transfer()
@@ -2135,7 +2155,7 @@ def _freeze(source, args, out, require_3d, options, verifier):
         import warnings
 
         warnings.warn(expected["notice"], UserWarning, stacklevel=2)
-    return write_pair(raw, out, expected, verifier=verifier)
+    return write_pair(raw, out, expected, verifier=verifier, ready=ready)
 
 
 def main(argv=None):
@@ -2159,9 +2179,17 @@ def main(argv=None):
         parser.error(
             "Choose a trusted Python source file. For a project, review and run it in the editor first."
         )
+    def open_checked(studio, target):
+        from .app import _serve
+
+        print(f"Saved {target / 'figure.py'} and {target / 'results.sqlite'}. "
+              "Review annotations, scales and styling.")
+        _serve(studio, 0, False, not args.no_browser, True, True)
+
     try:
         script, database = freeze(
             args.source,
+            _ready=open_checked if args.open else None,
             out=args.out,
             entry=args.entry,
             arguments=args.arguments,
@@ -2172,11 +2200,8 @@ def main(argv=None):
         )
     except (OSError, ValueError, RuntimeError, TypeError) as exc:
         parser.error(str(exc))
-    print(f"Saved {script} and {database}. Review annotations, scales and styling.")
-    if args.open:
-        from .app import edit
-
-        edit(script, files=[database], block=True, print_url=True, open_browser=not args.no_browser)
+    if not args.open:
+        print(f"Saved {script} and {database}. Review annotations, scales and styling.")
 
 
 if __name__ == "__main__":

@@ -71,6 +71,15 @@ def pack_nodes(nodes):
 
 
 def unpack_nodes(wire):
+    from .snapshot import defer_collection
+
+    # A short-lived block can create hundreds of thousands of small Python
+    # lists. Avoid scanning the other tabs once per collection generation.
+    with defer_collection(True):
+        return _expand_nodes(wire)
+
+
+def _expand_nodes(wire):
     import numpy as np
 
     result = SceneNodes()

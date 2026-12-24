@@ -7,7 +7,7 @@
 **Edit AI-generated plots by hand. Export Python code that reproduces your edits.**<br>
 PyFigEdit is an interactive Matplotlib figure editor and Codex plugin. Start with a Python script or Jupyter notebook, adjust curves and axes with your mouse, rotate 3D plots, and assemble multi-panel figures for publication.
 
-**Working with multiple panels?** Editing feels fastest with one or a few plots per canvas. Thousands of separate lines or markers can slow even a small grid. Use **Split by axes** to edit one row or axis per tab alongside the full page, then **Merge** your changes.
+**Working with multiple panels?** Click a curve or axis directly on the full canvas. PyFigEdit reuses unchanged panels while you edit supported 2D grids. For more room, use **Split by axes** to open a row or axis in its own tab, then **Merge** your changes.
 
 **Install or update with Codex**
 

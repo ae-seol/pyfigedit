@@ -187,10 +187,13 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def _json(self, value, status=200):
-        if self.headers.get("X-PyFigEdit-Scene") == "blocks-1" and isinstance(value, dict):
+        protocol = self.headers.get("X-PyFigEdit-Scene")
+        if protocol in ("blocks-1", "blocks-2") and isinstance(value, dict):
             scene = value.get("scene")
             if isinstance(scene, dict) and hasattr(scene.get("nodes"), "wire"):
                 value = {**value, "scene": {**scene, "nodes": scene["nodes"].wire}}
+            if protocol == "blocks-2" and hasattr(value.get("updates"), "wire"):
+                value = {**value, "updates": value["updates"].wire}
         raw = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode(
             "utf-8"
         )

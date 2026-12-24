@@ -142,11 +142,15 @@ class Worker:
                 )
             if optional_detail and result["data"].get("cancelled"):
                 return None
-            if action == "start" and isinstance((result["data"].get("scene") or {}).get("nodes"), dict):
+            if action in ("start", "render"):
                 from .scene_wire import unpack_nodes
 
-                scene = result["data"]["scene"]
-                scene["nodes"] = unpack_nodes(scene["nodes"])
+                data = result["data"]
+                scene = data.get("scene") or {}
+                if isinstance(scene.get("nodes"), dict):
+                    scene["nodes"] = unpack_nodes(scene["nodes"])
+                if isinstance(data.get("updates"), dict):
+                    data["updates"] = unpack_nodes(data["updates"])
             return result.get("binary", result["data"])
         finally:
             with self._sending:

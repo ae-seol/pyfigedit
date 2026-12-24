@@ -257,7 +257,7 @@ class Studio:
             worker.close()
             self.workspace._drop(directory)
 
-    def run(self, doc=None, width=1500):
+    def run(self, doc=None, width=1500, *, _renderer=None):
         """Compile in a candidate worker and swap only after its first frame succeeds."""
         with self._lock:
             self._editable()
@@ -267,7 +267,7 @@ class Studio:
                 doc = self.info
             self.auto = False
             doc = project(doc)
-            reserved = self.documents.take_renderer(self) if self.documents else None
+            reserved = self.documents.take_renderer(self) if self.documents else _renderer
             worker, directory, files = self._prepare_renderer(reserved)
             self._candidate = worker
         try:

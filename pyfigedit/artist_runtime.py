@@ -1126,16 +1126,38 @@ def _edit_ticks(fig, obj, p):
             colorbar.formatter = obj.get_major_formatter()
 
 
+def _legend_handles(ax, implicit=False):
+    """Inspect existing keys without asking users to make a mesh legend.
+
+    Matplotlib skips an unhandled QuadMesh and warns even when the actual
+    legend was explicitly built from lines alone. Let Matplotlib pick its
+    usual handles, including registered custom handlers, without relabeling
+    the heatmap or its colorbar.
+    """
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore", r"^Legend does not support handles for QuadMesh instances\.(?:\nSee: .*)?$",
+            UserWarning,
+        )
+        if implicit:
+            from matplotlib.legend import _get_legend_handles
+
+            return list(_get_legend_handles([ax]))
+        return ax.get_legend_handles_labels()
+
+
 def _legend_sources(fig):
     pairs = []
     for owner in [fig] + _axes(fig):
         legends = _legends(owner)
         if not legends:
             continue
-        handles, labels = ([], []) if owner is fig else owner.get_legend_handles_labels()
+        handles, labels = ([], []) if owner is fig else _legend_handles(owner)
         if owner is fig:
             for ax in _axes(fig):
-                h, l = ax.get_legend_handles_labels()
+                h, l = _legend_handles(ax)
                 handles.extend(h)
                 labels.extend(l)
         for legend in legends:

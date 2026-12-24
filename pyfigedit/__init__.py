@@ -1,6 +1,6 @@
 """PyFigEdit public API. Importing this module does not choose a Matplotlib backend."""
 
-__version__ = "0.4.6"
+__version__ = "0.4.7"
 
 
 def load_results(database="results.sqlite"):
@@ -108,19 +108,34 @@ def apply_layout(fig, project):
     register_fonts()
     from .artists import apply_edits
     from .identity import checked_edits
-    from .integrity import coordinates, verify_coordinates
-
-    before = coordinates(fig)
+    from .integrity import DenseLineData, coordinates, verify_coordinates
 
     if isinstance(project, (str, Path)):
         project = json.loads(Path(project).read_text(encoding="utf-8-sig"))
     edits, stale = checked_edits(fig, project)
+    # A common generated layout only changes the canvas background. There
+    # is no need to resolve twenty thousand artist keys to find the figure.
+    # Still compare every coordinate byte on either side of the setter.
+    canvas_only = (
+        type(edits) is dict and edits.keys() == {"fig"}
+        and type(edits["fig"]) is dict and edits["fig"].keys() == {"facecolor"}
+        and not fig.lines and not fig.artists
+    )
+    dense = None
+    if canvas_only:
+        dense = DenseLineData.capture(fig, {"checked": sum(len(ax.lines) for ax in fig.axes)})
+    if dense is None:
+        before = coordinates(fig)
     if stale:
         warnings.warn(
             "Skipped changed units, ambiguous series, or missing targets: " + ", ".join(stale),
             stacklevel=2,
         )
-    for warning in apply_edits(fig, edits):
+    for warning in apply_edits(fig, edits, mapping={"fig": fig} if dense else None):
         warnings.warn(warning, stacklevel=2)
-    verify_coordinates(fig, before)
+    if dense:
+        if not dense.matches(fig):
+            raise ValueError("Plot values changed. Edit canceled.")
+    else:
+        verify_coordinates(fig, before)
     return fig

@@ -142,7 +142,8 @@ class FigureEngine:
         FigureCanvasAgg(fig)
         _shape(fig)
         self.dpi = float(fig.dpi)
-        self._bulk = take_ownership and any(len(ax.lines) >= 1000 for ax in fig.axes)
+        many = len(fig.axes) >= 6 and fig.get_layout_engine() is None
+        self._bulk = take_ownership and (many or any(len(ax.lines) >= 1000 for ax in fig.axes))
         self._original = self._blob = self._first_copy = None
         self._images = None
         calibrated = False
@@ -150,7 +151,10 @@ class FigureEngine:
             with limit_callbacks(fig) as calibrated:
                 if take_ownership and any(ax.images for ax in fig.axes):
                     self._images = ImageStore(fig)
-                self._blob = figure_snapshot(fig, calibrated, lazy_segments=True, images=self._images)
+                self._blob = figure_snapshot(
+                    fig, calibrated, lazy_segments=True, images=self._images,
+                    compact_lines=take_ownership and self._bulk and not many,
+                )
             # A disposable worker owns its input. The immutable snapshot is
             # still the baseline for undo and export. Avoid materializing a
             # second entire line ensemble just to draw its first frame.
@@ -160,7 +164,13 @@ class FigureEngine:
                 and all(ax.name == "rectilinear" and not ax.collections and not ax.child_axes
                         for ax in fig.axes)
             )
-            self._first_copy = fig if owned_lines else self._restore()
+            owned_grid = (
+                take_ownership and many and not calibrated
+                and type(fig) is mpl.figure.Figure and not fig.subfigs
+                and all(type(ax) is mpl.axes.Axes for ax in fig.axes)
+                and not fig.canvas.callbacks.callbacks.get("draw_event")
+            )
+            self._first_copy = fig if owned_lines or owned_grid else self._restore()
         except Exception:
             if calibrated:
                 raise ValueError(
@@ -360,10 +370,42 @@ class FigureEngine:
         if fig.dpi != dpi:
             fig.set_dpi(dpi)
 
+    def _resume_grid(self):
+        """Reactivate an undo image only when new interaction needs its artists."""
+        screen = self._screen
+        if (self._retained is not None or not screen or not self._cache
+                or len(screen.fig.axes) < 6 or screen.automatic or self._panels):
+            return
+        edits, _, scene = self._cache
+        delta = screen.changes(screen.edits, edits)
+        if not delta:
+            return
+        # No uncommitted pixels escape. Reuse the working copy only if it
+        # exactly reproduces the already accepted frame, including the PNG.
+        self._screen = self._layers = None
+        try:
+            dirty = screen.apply(delta, edits)
+            with screen.reuse(dirty):
+                self._strokes.draw(screen.fig.canvas)
+            image = screen.png.encode(screen.fig.canvas)
+            if image != scene["image"]:
+                return
+            from .integrity import verify_coordinates
+
+            verify_coordinates(screen.fig, self._coordinates)
+            screen.image = image
+            screen.edits = deepcopy(edits)
+            self._screen = screen
+            self._retained = screen.fig
+        except (AttributeError, TypeError, RuntimeError, ValueError, IndexError, KeyError):
+            # The original snapshot remains the authoritative fallback.
+            return
+
     @property
     def _frame(self):
         # Undo only needs the cached pixels and inspector state. Reconstitute
         # a worker-side Figure lazily for layer, query and orbit operations.
+        self._resume_grid()
         if self._retained is None and self._cache:
             self._screen = None
             edits, width, _ = self._cache
@@ -517,7 +559,11 @@ class FigureEngine:
         if already_drawn:
             image = screen.image
         elif screen:
-            with screen.reuse(dirty):
+            from .tick_frame import frame_ticks
+
+            axes = dirty if dirty else fig.axes
+            ticks = frame_ticks(axes) if not screen.automatic and (self._bulk or len(fig.axes) >= 6) else nullcontext()
+            with screen.reuse(dirty), ticks:
                 self._strokes.draw(fig.canvas)
             image = screen.image = screen.png.encode(fig.canvas)
             screen.edits = deepcopy(edits)
@@ -692,6 +738,9 @@ class FigureEngine:
         x, y, w, h = box
         if min(x,y) < 0 or min(w,h) <= 0 or max(x+w,y+h) > 1.000001:
             raise ValueError("Zoom region is outside the figure.")
+        if stop and stop():
+            return {"cancelled": True}
+        self._resume_grid()
         screen = self._screen
         # An uncommitted preview may have moved a panel outside this crop.
         if screen and (screen.edits != self._cache[0] or screen.fig is not self._retained):
@@ -707,17 +756,25 @@ class FigureEngine:
     @contextmanager
     def _detail_frame(self, screen, tiles):
         from matplotlib.axes import Axes
+        from .zoom import family, reusable_grid, settle
 
         # The worker serializes calls. A fixed rectilinear plot can lend its
         # transforms to a private Agg canvas without cloning thousands of
-        # Line2Ds. A legend caches its patch and key positions at draw time.
-        # Keep its screen layout isolated from the temporary zoom DPI.
-        if not (screen and screen.fig.get_layout_engine() is None and not tiles and not self._panels and all(
+        # Line2Ds. A mixed grid needs an extra display-layout restore for its
+        # legends, colorbars, inset axes, notes and transformed collections.
+        fixed = screen and screen.fig.get_layout_engine() is None and not tiles and not self._panels
+        simple = fixed and all(
             type(ax) is Axes and ax.get_axes_locator() is None and not ax.child_axes
             and ax.get_aspect() == "auto" and not hasattr(ax, "_colorbar")
             and ax.get_legend() is None
             for ax in screen.fig.axes
-        )):
+        )
+        # Dense plain Line2D scenes already meet the constraints above.
+        # Mixed artists may retain scale-dependent state even without a legend.
+        reuse = fixed and (simple or len(screen.fig.axes) >= 6) and (
+            (simple and screen.line_data is not None) or reusable_grid(screen.fig)
+        )
+        if not reuse:
             fig = self._compose(self._cache[0])
             self._page_tiles(fig, tiles)
             self._set_resolution(fig, self._cache[1])
@@ -725,12 +782,13 @@ class FigureEngine:
             return
         fig = screen.fig
         canvas, dpi = fig.canvas, fig.dpi
+        original_dpi = fig._original_dpi
         visibility = [(item, item.get_visible()) for item in (*fig.axes, *fig.texts)]
         # Matplotlib stores some label positions in display pixels. A later
         # layer drag can read them before the native axes have drawn again.
         labels = [
             (text, text.get_position())
-            for ax in fig.axes
+            for ax in family(fig.axes)
             for text in (ax.xaxis.label, ax.yaxis.label, ax.xaxis.offsetText,
                          ax.yaxis.offsetText, ax.title, ax._left_title, ax._right_title)
         ]
@@ -744,13 +802,26 @@ class FigureEngine:
             self._retained = self._screen = self._layers = None
             raise
         finally:
-            fig.set_dpi(dpi)
-            fig.set_canvas(canvas)
-            for text, position in labels:
-                text.set_position(position)
-            for item, visible in visibility:
-                if item.get_visible() != visible:
-                    item.set_visible(visible)
+            crop = fig.canvas
+            drawn = [ax for ax in fig.axes if ax.get_visible()]
+            try:
+                fig.set_dpi(dpi)
+                fig.set_canvas(canvas)
+                fig._original_dpi = original_dpi
+                for text, position in labels:
+                    text.set_position(position)
+                for item, visible in visibility:
+                    if item.get_visible() != visible:
+                        item.set_visible(visible)
+                if not simple:
+                    settle(fig, drawn, canvas.get_renderer())
+                # Each visible Text may retain the last renderer. Drop its
+                # temporary pixel storage before the next pan.
+                if crop is not canvas and getattr(crop, "renderer", None) is not None:
+                    crop.renderer.__init__(1, 1, dpi)
+            except Exception:
+                self._retained = self._screen = self._layers = None
+                raise
 
     @staticmethod
     def _detail_png(fig, box, width, screen, stop=None):
@@ -763,19 +834,24 @@ class FigureEngine:
         elif screen:
             # A fixed panel wholly outside the requested region contributes
             # no pixels. Use the measured ink bounds, including its labels.
-            mapping = screen.mapping if screen.fig is fig else artists.artist_map(fig)
             cw, ch = fig.canvas.get_width_height()
-            for key, kind, item, parent, _ in screen.records.values():
-                if kind not in ("axes", "text") or parent != "fig":
-                    continue
+            # Include colorbar axes, even though only their Colorbar is
+            # exposed in the inspector. Use index correspondence only for
+            # the same committed view with identical top-level structure.
+            source = screen.fig
+            pairs = []
+            if len(source.axes) == len(fig.axes) and len(source.texts) == len(fig.texts):
+                pairs = zip((*source.axes, *source.texts), (*fig.axes, *fig.texts))
+            for item, target in pairs:
                 cached = screen.layers.get(item)
                 if cached:
                     rows, cols = cached[0]
-                    if rows.start is not None and (
-                        rows.stop + 8 < y * ch or rows.start - 8 > (y+h) * ch or
-                        cols.stop + 8 < x * cw or cols.start - 8 > (x+w) * cw
-                    ):
-                        mapping[key].set_visible(False)
+                    if rows.start is not None:
+                        dx = 8 + .02 * (cols.stop - cols.start)
+                        dy = 8 + .02 * (rows.stop - rows.start)
+                        if (rows.stop + dy < y * ch or rows.start - dy > (y+h) * ch
+                                or cols.stop + dx < x * cw or cols.start - dx > (x+w) * cw):
+                            target.set_visible(False)
         if fig.get_layout_engine() is not None:
             fig.set_layout_engine("none")
         iw, ih = _shape(fig)
@@ -811,8 +887,9 @@ class FigureEngine:
                 fig.canvas.draw()
             if stop and stop():
                 raise _DetailCancelled
-            image = Image.frombuffer("RGBA", fig.canvas.get_width_height(), fig.canvas.buffer_rgba(), "raw", "RGBA", 0, 1)
-            return _png_bytes(image)
+            from .zoom import png_bytes
+
+            return png_bytes(np.asarray(fig.canvas.buffer_rgba()))
         finally:
             if target is not None and "open_group" in vars(target):
                 del target.open_group

@@ -125,8 +125,16 @@ class Runner:
         else:
             from .author_runtime import paper_environment
             from .native3d import capture_vectors
+            from .snapshot import defer_collection
 
-            with paper_environment(paper, self.folder) as variables, capture_vectors():
+            # Large generated renderers create a fully reachable graph.
+            # Collecting its partially built axes repeatedly just rescans it.
+            bulk_pair = (
+                doc["source"].startswith('def make_figure(database="results.sqlite")')
+                and len(doc["source"]) >= 40000
+                and (self.folder / "results.sqlite").is_file()
+            )
+            with paper_environment(paper, self.folder) as variables, capture_vectors(), defer_collection(bulk_pair):
                 result = build(
                     doc["source"],
                     doc["entry"],
@@ -134,6 +142,7 @@ class Runner:
                     filename,
                     {**ns, **variables},
                     module_dir=module_dir,
+                    numeric_plots=not paper and kw.get("transfer") != "replay",
                 )
             if paper:
                 result.fig._pyfigedit_gallery_key = "paper:" + paper
@@ -165,23 +174,27 @@ class Runner:
         ):
             from matplotlib.backends.backend_agg import FigureCanvasAgg
 
-            from .integrity import coordinates, native_views, verify_coordinates
+            from .integrity import coordinates, native_views, transfer_line_records, verify_coordinates
             from .transport import capture
 
             fig = result.fig
             FigureCanvasAgg(fig)
-            baseline = coordinates(fig)
-            if transfer == "capture":
-                self._pair = capture(fig, measure_only=True, transient=True)
-            else:
-                FigureEngine._set_resolution(fig, width)
-                with figure_markers(fig):
-                    fig.canvas.draw()
-            return {"scene": {"integrity": verify_coordinates(fig, baseline),
+            records = transfer_line_records(fig)
+            with defer_collection(records is not None):
+                baseline = coordinates(fig, records=records)
+                if transfer == "capture":
+                    self._pair = capture(fig, measure_only=True, transient=True)
+                else:
+                    FigureEngine._set_resolution(fig, width)
+                    with figure_markers(fig):
+                        fig.canvas.draw()
+                integrity = verify_coordinates(fig, baseline, records=transfer_line_records(fig))
+            return {"scene": {"integrity": integrity,
                               "nativeViews": native_views(fig), "projectionNotice": notice}}
-        bulk = any(len(ax.lines) >= 1000 for ax in result.fig.axes)
+        dense = any(len(ax.lines) >= 1000 for ax in result.fig.axes)
+        bulk = dense or len(result.fig.axes) >= 6
         with defer_collection(bulk):
-            if bulk:
+            if dense:
                 compact_worker_lines(result.fig)
             self.engine = FigureEngine(result.fig, take_ownership=True)
         self.split_view = bool(getattr(result.fig, "_pfe_split_view", False))
@@ -239,6 +252,13 @@ class Runner:
         if action == "plot-finish":
             return self.reader.finish(params["preview"])
         if action == "start" and self.engine is None:
+            # The clean verifier builds and draws the generated renderer only
+            # once before its interpreter exits. Avoid rescanning that graph.
+            if params.get("transfer") == "replay":
+                from .snapshot import defer_collection
+
+                with defer_collection(True):
+                    return self.start(**params)
             return self.start(**params)
         if action == "capture" and hasattr(self, "_pair"):
             return self._pair
@@ -456,17 +476,31 @@ def main():
                 warnings.catch_warnings(record=True) as messages,
             ):
                 warnings.simplefilter("default")
+                # A source can also call ax.legend() itself before we inspect
+                # the plot. Keep all unrelated warnings, including missing data.
+                warnings.filterwarnings(
+                    "ignore", r"^Legend does not support handles for QuadMesh instances\.(?:\nSee: .*)?$",
+                    UserWarning,
+                )
                 answer = runner.dispatch(cmd["action"], cmd["params"])
                 collect = (
                     cmd["action"] == "start" and runner.engine and runner.engine._screen is not None
                 )
             if isinstance(answer, bytes):
                 binary, answer = answer, {}
-            if cmd["action"] == "start" and len(answer.get("scene", {}).get("nodes", ())) >= 256:
+            if cmd["action"] in ("start", "render") and (
+                len(answer.get("scene", {}).get("nodes", ())) >= 256
+                or len(answer.get("updates", ())) >= 256
+            ):
                 from .scene_wire import pack_nodes
+                from .snapshot import defer_collection
 
-                scene = answer["scene"]
-                answer = {**answer, "scene": {**scene, "nodes": pack_nodes(scene["nodes"])}}
+                with defer_collection(True):
+                    if "updates" in answer:
+                        answer = {**answer, "updates": pack_nodes(answer["updates"])}
+                    else:
+                        scene = answer["scene"]
+                        answer = {**answer, "scene": {**scene, "nodes": pack_nodes(scene["nodes"])}}
             issues = answer.get("warnings", [])
             issues.extend(
                 str(w.message)[:1200]

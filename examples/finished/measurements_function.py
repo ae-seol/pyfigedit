@@ -1069,6 +1069,22 @@ def make_figure(database='results.sqlite', span=1.0):
                     axes.extend((child for child in ax.child_axes if isinstance(child, Axes) and _native(child) and (child not in axes)))
                 return axes
 
+            def _legend_handles(ax, implicit=False):
+                """Inspect existing keys without asking users to make a mesh legend.
+
+        Matplotlib skips an unhandled QuadMesh and warns even when the actual
+        legend was explicitly built from lines alone. Let Matplotlib pick its
+        usual handles, including registered custom handlers, without relabeling
+        the heatmap or its colorbar.
+        """
+                import warnings
+                with warnings.catch_warnings():
+                    warnings.filterwarnings('ignore', '^Legend does not support handles for QuadMesh instances\\.(?:\\nSee: .*)?$', UserWarning)
+                    if implicit:
+                        from matplotlib.legend import _get_legend_handles
+                        return list(_get_legend_handles([ax]))
+                    return ax.get_legend_handles_labels()
+
             def _same_color(a, b):
                 try:
                     return bool(np.allclose(to_rgba(a), to_rgba(b), rtol=0, atol=1e-10))
@@ -1122,10 +1138,10 @@ def make_figure(database='results.sqlite', span=1.0):
                     legends = _legends(owner)
                     if not legends:
                         continue
-                    handles, labels = ([], []) if owner is fig else owner.get_legend_handles_labels()
+                    handles, labels = ([], []) if owner is fig else _legend_handles(owner)
                     if owner is fig:
                         for ax in _axes(fig):
-                            h, l = ax.get_legend_handles_labels()
+                            h, l = _legend_handles(ax)
                             handles.extend(h)
                             labels.extend(l)
                     for legend in legends:

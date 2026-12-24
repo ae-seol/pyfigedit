@@ -195,11 +195,53 @@ def _reduce_lines(obj, lazy):
     return (*spec[:2], state, *spec[3:])
 
 
-def figure_snapshot(data, calibrated=False, *, lazy_segments=False, detached=False, images=None):
+def _restore_line(shared, label, gid, x, y, path):
+    from matplotlib.cbook import CallbackRegistry
+    from matplotlib.lines import Line2D
+
+    line = Line2D.__new__(Line2D)
+    xy = path.vertices
+    line.__dict__ = dict(shared, _label=label, _gid=gid, _xorig=x, _yorig=y,
+                         _xy=xy, _x=xy[:, 0], _y=xy[:, 1], _path=path,
+                         _callbacks=CallbackRegistry(signals=["pchanged"]))
+    return line
+
+
+def _short_line(obj, templates):
+    """Factor identical native state out of short generated Line2Ds.
+
+    Only on the worker's private snapshot. Never collapse object identity,
+    source data, or path metadata, and never modify the figure being saved.
+    """
+    import numpy as np
+
+    xy = obj._xy
+    if (obj._invalidx or obj._invalidy or obj._transformed_path is not None
+            or obj._path is None or type(obj._x) is not np.ndarray or type(obj._y) is not np.ndarray
+            or type(xy) is not np.ndarray or obj._path.vertices is not xy
+            or obj._x.base is not xy or obj._y.base is not xy
+            or obj._callbacks.callbacks or obj._callbacks._pickled_cids
+            or obj._sticky_edges is not None or obj.axes is None):
+        return NotImplemented
+    state = obj.__getstate__()
+    for field in ("_x", "_y", "_xy", "_xorig", "_yorig", "_path", "_callbacks", "_label", "_gid"):
+        del state[field]
+    key = id(obj.axes), id(obj._marker), id(obj.clipbox)
+    if len(templates) >= 128 and key not in templates:
+        return NotImplemented
+    base = templates.setdefault(key, state)
+    if len(base) != len(state) or any(base.get(k, base) is not v for k, v in state.items()):
+        return NotImplemented
+    return _restore_line, (base, obj._label, obj._gid, obj._xorig, obj._yorig, obj._path)
+
+
+def figure_snapshot(data, calibrated=False, *, lazy_segments=False, detached=False, images=None,
+                    compact_lines=False):
     """Use a private dispatch table, never process-wide copyreg hooks."""
     from matplotlib.category import UnitData
     from matplotlib.collections import LineCollection
     from matplotlib.figure import Figure
+    from matplotlib.lines import Line2D
     from matplotlib.transforms import TransformNode
 
     base = Pickler
@@ -210,10 +252,14 @@ def figure_snapshot(data, calibrated=False, *, lazy_segments=False, detached=Fal
         base = cloudpickle.CloudPickler
         table = base.dispatch_table
 
+    templates = {}
+
     class FigurePickler(base):
         dispatch_table = {**table, UnitData: _reduce_unit_data}
 
         def reducer_override(self, obj):
+            if compact_lines and not calibrated and type(obj) is Line2D:
+                return _short_line(obj, templates)
             if detached and type(obj) is Figure:
                 # Never register a temporary in-process conversion with pyplot.
                 spec = obj.__reduce_ex__(HIGHEST_PROTOCOL)

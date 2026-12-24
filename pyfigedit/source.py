@@ -281,6 +281,7 @@ def build(
     namespace: dict | None = None,
     *,
     module_dir="",
+    numeric_plots=False,
 ) -> BuildResult:
     """Build one Figure from trusted source, preserving normal Python diagnostics.
 
@@ -352,6 +353,10 @@ def build(
             __file__=str(path),
             __package__=package or None,
         )
+        if numeric_plots and ".plot" in source and "for" in source:
+            from .numeric_plot import prepare_plot_loops
+
+            prepare_plot_loops(tree, env, source)
         with _Capture() as capture:
             called_during_setup = False
             prior_profile = sys.getprofile()

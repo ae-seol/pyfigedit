@@ -48,6 +48,15 @@ export function hitDistance(node, point, scale, tolerance = 6) {
   if (node.clipBox && !contains(node.clipBox, point, [0.5 / scale[0], 0.5 / scale[1]])) return Infinity;
   const padding = [tolerance / scale[0], tolerance / scale[1]];
   if (!contains(node.box, point, padding)) return Infinity;
+  if (node._markerPairs?.length) {
+    let nearest = Infinity;
+    const points = node._markerPairs;
+    for (let i = 0; i < points.length; i += 2) {
+      const p = [points[i], points[i + 1]];
+      nearest = Math.min(nearest, distanceToSegment(point, p, p, scale));
+    }
+    return nearest <= tolerance ? nearest : Infinity;
+  }
   if (node.paths?.length) {
     let nearest = Infinity;
     for (const path of node.paths) {
@@ -75,23 +84,34 @@ export function pointIndex(rows) {
   const cell = n => Math.max(0, Math.min(side - 1, Math.floor(n * side)));
   const starts = new Uint32Array(side * side + 1);
   const indexed = new Uint8Array(rows.length);
+  function visit(node, put) {
+    const points = node._markerPairs;
+    if (points) {
+      for (let j = 0; j < points.length; j += 2)
+        put(cell(points[j + 1]) * side + cell(points[j]));
+    } else {
+      for (const [p] of node.paths) put(cell(p[1]) * side + cell(p[0]));
+    }
+  }
   let count = 0, maxStroke = 0;
   for (let i = 0; i < rows.length; i++) {
     const { node, stroke } = rows[i];
-    if (node.kind !== 'line' || node.props?.linestyle !== 'none' || !node.paths?.length ||
-        !Number.isFinite(stroke) || !node.paths.every(p => p.length === 1)) continue;
-    if (count + node.paths.length > maxPoints) break;
+    if (node.kind !== 'line' || node.props?.linestyle !== 'none' || !Number.isFinite(stroke)) continue;
+    const size = node._markerPairs ? node._markerPairs.length / 2 :
+      (node.paths?.every(p => p.length === 1) ? node.paths.length : 0);
+    if (!size) continue;
+    if (count + size > maxPoints) break;
     indexed[i] = 1;
-    count += node.paths.length;
+    count += size;
     maxStroke = Math.max(maxStroke, stroke);
-    for (const [p] of node.paths) starts[cell(p[1]) * side + cell(p[0]) + 1]++;
+    visit(node, slot => starts[slot + 1]++);
   }
   if (count < 512) return null;
   for (let i = 1; i < starts.length; ++i) starts[i] += starts[i - 1];
   const slots = new Uint32Array(count), next = starts.slice(), skip = indexed.slice();
   for (let i = 0; i < rows.length; ++i) {
     if (!indexed[i]) continue;
-    for (const [p] of rows[i].node.paths) slots[next[cell(p[1]) * side + cell(p[0])]++] = i;
+    visit(rows[i].node, slot => { slots[next[slot]++] = i; });
   }
   return ([x, y], scale, halfPoint) => {
     const r = Math.max(5, maxStroke * halfPoint + 3);

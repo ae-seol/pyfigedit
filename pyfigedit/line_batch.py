@@ -1,14 +1,63 @@
 """Restore native lines. This function is also embedded in standalone renderers."""
 
 
+def _line_copier():
+    """Make independent, short numeric Line2Ds from one native line's state."""
+    import matplotlib as mpl
+    import numpy as np
+    from matplotlib.cbook import CallbackRegistry
+    from matplotlib.lines import Line2D
+    from matplotlib.path import Path
+
+    # In Matplotlib 3.11 a default Line2D path directly references _xy.
+    # 3.10, steps and masks keep their version-specific native recache().
+    shared_xy = mpl.__version_info__[:2] == (3, 11)
+
+    def clone(state, x, y, gid, label):
+        line = Line2D.__new__(Line2D)
+        line.__dict__ = state.copy()
+        line._callbacks = CallbackRegistry(signals=["pchanged"])
+        if line._sticky_edges is not None:
+            line._sticky_edges = type(line._sticky_edges)([], [])
+        line._gid = gid
+        line._label = str(label)
+        if (shared_xy and line._drawstyle == "default"
+                and type(x) is np.ndarray and type(y) is np.ndarray):
+            # Inputs are equally sized one-dimensional numeric vectors below
+            # the native subslicing threshold. Keep original dtype AND the
+            # separate floating display coordinates, including NaNs and inf.
+            line._xorig, line._yorig = x.copy(), y.copy()
+            xy = np.empty((len(x), 2), dtype=float)
+            xy[:, 0], xy[:, 1] = x, y
+            line._xy = xy
+            line._x, line._y = xy[:, 0], xy[:, 1]
+            path = state["_path"]
+            # Below 128 vertices native Path simplification is always off.
+            # Reuse its flags only when the current rc threshold still matches.
+            if (len(x) < 128 and not path.should_simplify and path._interpolation_steps == 1
+                    and path.simplify_threshold == mpl.rcParams._get("path.simplify_threshold")):
+                line._path = Path._fast_from_codes_and_verts(xy, None, path)
+            else:
+                line._path = Path(xy)
+            line._transformed_path = None
+            line._invalidx = line._invalidy = False
+        else:
+            line.stale_callback = None
+            line.set_data(x, y)
+            line.get_path()
+            line.stale_callback = state["stale_callback"]
+        return line
+
+    return clone
+
+
 def draw_lines(ax, data, pairs, *, plot=False, labels=None, styles=None, order=None, **style):
     """Share the work of applying a style while retaining one Line2D per series."""
-    from copy import copy, deepcopy
+    from copy import deepcopy
 
     import matplotlib as mpl
     import numpy as np
     from matplotlib.axes import Axes
-    from matplotlib.cbook import CallbackRegistry
     from matplotlib.lines import Line2D
 
     def short_vectors(series):
@@ -38,6 +87,7 @@ def draw_lines(ax, data, pairs, *, plot=False, labels=None, styles=None, order=N
         and (not plot or fixed_cycle())
         and all(short_vectors(data[key]) for key, _ in pairs)
     )
+    clone = _line_copier()
     templates = [None] * len(styles)
     vertices = []
     mutable = (list, dict, np.ndarray)
@@ -54,25 +104,15 @@ def draw_lines(ax, data, pairs, *, plot=False, labels=None, styles=None, order=N
             if plot:
                 lines = ax.plot(x, y, gid=gid, label=label, **opts)
                 if reusable:
-                    templates[index], = lines
+                    templates[index] = vars(lines[0]).copy()
             else:
                 line = ax.add_line(Line2D(x, y, gid=gid, label=label, **opts))
                 if reusable:
-                    templates[index] = line
+                    templates[index] = vars(line).copy()
             continue
 
-        # Inherit the axes clip, removal hook and autoscale policy from a
-        # normally attached line. Rebuild mutable state before attaching a
-        # copy. Matplotlib 3.11 allocates sticky edges lazily, 3.10 eagerly.
-        line = copy(template)
-        line._callbacks = CallbackRegistry(signals=["pchanged"])
-        if line._sticky_edges is not None:
-            line._sticky_edges = type(line._sticky_edges)([], [])
-        line.set_data(x, y)
-        line.set_gid(gid)
-        line.set_label(label or f"_child{len(ax._children)}")
+        line = clone(template, x, y, gid, label or f"_child{len(ax._children)}")
         vertices.append(line.get_path().vertices)
-        line.stale_callback = template.stale_callback
         ax._children.append(line)
         # Let Matplotlib handle masked points, log minima and step paths.
         # Bound the temporary vertex array even for a large ensemble.

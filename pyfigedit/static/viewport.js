@@ -196,7 +196,7 @@ export function createViewport(host, callbacks = {}) {
       detailJob = loadDetail(box, Math.ceil(target * 1.2), state.scene, version, retries);
       await detailJob;
       detailJob = null;
-    }, 180);
+    }, 76);
   }
   async function loadDetail(box, resolution, scene, version, retries) {
     let url;
@@ -503,7 +503,7 @@ export function createViewport(host, callbacks = {}) {
           : markerHit ? 3.75
           : node.move === 'data' && ['vline', 'hline'].includes(node.kind)
             ? 3.5
-            : node.paths?.length || node.points?.length
+            : (node._markerPairs?.length ?? node.paths?.length) || node.points?.length
               ? 3
               : node.kind === 'axes' || node.kind === 'colorbar' || node.kind === 'inset'
                 ? 1

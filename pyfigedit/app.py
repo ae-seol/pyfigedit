@@ -232,6 +232,18 @@ def edit(
     layout accepts an editor.layout dictionary or a saved .pyfig-layout.json.
     Code executes in a worker with the caller's local permissions.
     """
+    studio, original = _prepare_studio(
+        source, *args, data=data, arguments=arguments, files=files, entry=entry, cwd=cwd,
+        layout=layout, timeout=timeout, example=example, auto=auto,
+    )
+    return _serve(studio, port, original, open_browser, block, print_url)
+
+
+def _prepare_studio(
+    source, /, *args, data=None, arguments=None, files=None, entry="", cwd=None,
+    layout=None, timeout=120, example="spectrum", auto=True,
+):
+    """Stage inputs identically for conversion and interactive use."""
     ns = dict(data or {})
     if not all(isinstance(k, str) and k.isidentifier() and not k.startswith("__") for k in ns):
         raise ValueError("Use Python identifiers for data keys.")
@@ -339,9 +351,13 @@ def edit(
     studio.pending_view = view
     studio.plot_file = plot_file
     studio.starter = source is None and not any((ns, files, entry, cwd, layout, arguments)) and auto
+    return studio, ns.get("original_figure") is source and source is not None
+
+
+def _serve(studio, port, original, open_browser, block, print_url):
     try:
         editor = Editor(studio, port)
-        if ns.get("original_figure") is source and source is not None and studio.initial:
+        if original and studio.initial:
             editor._input_figure = Path(studio.initial).read_bytes()
     except Exception:
         studio.close()

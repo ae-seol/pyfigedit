@@ -31,11 +31,12 @@ def compact_worker_lines(fig):
         if type(ax) is not Axes or len(ax.lines) < 128:
             continue
         clip = None
+        checked = None
         for line in ax.lines:
             if type(line) is not Line2D:
                 continue
             box = line.get_clip_box()
-            if type(box) is TransformedBbox:
+            if type(box) is TransformedBbox and box is not checked:
                 t = box._transform
                 if (
                     type(t) is CompositeGenericTransform
@@ -53,6 +54,7 @@ def compact_worker_lines(fig):
                         clip = box
                     else:
                         line.clipbox = clip
+                    checked = clip
             marker = line._marker
             if (
                 type(marker) is MarkerStyle

@@ -57,7 +57,7 @@ export function connect() {
   if (fragment) window.history.replaceState(null, '', location.pathname);
 }
 export async function api(route, body, options = {}) {
-  const headers = { 'X-PyFigEdit-Key': token, 'X-PyFigEdit-Scene': 'blocks-1' };
+  const headers = { 'X-PyFigEdit-Key': token, 'X-PyFigEdit-Scene': 'blocks-2' };
   const target = options.tab || tabKey;
   if (target) headers['X-PyFigEdit-Tab'] = target;
   const request = { cache: 'no-store', headers, credentials: 'omit', signal: options.signal };
@@ -86,6 +86,7 @@ export async function api(route, body, options = {}) {
   const value = await response.json();
   const blocks = value?.scene?.nodes?.markerBlocks;
   if (blocks) value.scene.nodes = unpackMarkerBlocks(blocks);
+  if (value?.updates?.markerBlocks) value.updates = unpackMarkerBlocks(value.updates.markerBlocks);
   return value;
 }
 
@@ -93,6 +94,16 @@ export async function api(route, body, options = {}) {
 // part of application state, checkpoints or downloaded projects.
 export function unpackMarkerBlocks(blocks) {
   const nodes = [];
+  const littleEndian = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+  // Keep the immutable transfer buffer until a caller needs the ordinary
+  // nested path arrays. The viewport can index and hit-test it directly.
+  function paths() {
+    const points = this._markerPairs, rows = [];
+    for (let i = 0; i < points.length; i += 2) rows.push([[points[i], points[i + 1]]]);
+    delete this._markerPairs;
+    Object.defineProperty(this, 'paths', { value: rows, enumerable: true, writable: true, configurable: true });
+    return rows;
+  }
   for (const block of blocks) {
     if (!block.markers) {
       nodes.push(block);
@@ -103,16 +114,22 @@ export function unpackMarkerBlocks(blocks) {
     for (let i = 0; i < raw.length; ++i) bytes[i] = raw.charCodeAt(i);
     const view = new DataView(bytes.buffer);
     const num = index => view.getFloat64(8 * index, true);
+    const flat = littleEndian ? new Float64Array(bytes.buffer) :
+      Float64Array.from({length: raw.length / 8}, (_, i) => num(i));
     let offset = 4 * sizes.length;
     for (let i = 0; i < sizes.length; ++i) {
-      const paths = [];
-      for (let j = 0; j < sizes[i]; ++j) paths.push([[num(offset++), num(offset++)]]);
+      const end = offset + sizes[i] * 2;
       const k = i * 4;
       const node = {
-        ...markers, id: ids[i], name: names[i], paths,
+        ...markers, id: ids[i], name: names[i],
         box: [num(k), num(k + 1), num(k + 2), num(k + 3)],
         props: { ...markers.props }, clipBox: markers.clipBox.slice(),
       };
+      Object.defineProperty(node, '_markerPairs', {
+        value: flat.subarray(offset, end), configurable: true,
+      });
+      Object.defineProperty(node, 'paths', { get: paths, enumerable: true, configurable: true });
+      offset = end;
       if (markers.seriesLinks) node.seriesLinks = markers.seriesLinks.slice();
       nodes.push(node);
     }
