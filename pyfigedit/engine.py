@@ -98,11 +98,11 @@ def _json_ready(obj):
     return str(obj)
 
 
-def _image(canvas, preview):
-    image = Image.frombuffer(
-        "RGBA", canvas.get_width_height(), canvas.buffer_rgba(), "raw", "RGBA", 0, 1
-    )
-    return _png(image, preview)
+def _image(canvas, strips=None):
+    from .zoom import png_bytes
+
+    data = png_bytes(np.asarray(canvas.buffer_rgba()), strips)
+    return "data:image/png;base64," + base64.b64encode(data).decode("ascii")
 
 
 def _ready_nodes(nodes):
@@ -387,7 +387,7 @@ class FigureEngine:
             dirty = screen.apply(delta, edits)
             with screen.reuse(dirty):
                 self._strokes.draw(screen.fig.canvas)
-            image = screen.png.encode(screen.fig.canvas)
+            image = _image(screen.fig.canvas, screen.png_strips)
             if image != scene["image"]:
                 return
             from .integrity import verify_coordinates
@@ -556,20 +556,26 @@ class FigureEngine:
                 if preview or self._authored
                 else PanelRender.create(fig, edits, self._native_values)
             )
+        nodes = records = None
         if already_drawn:
             image = screen.image
         elif screen:
             from .tick_frame import frame_ticks
 
             axes = dirty if dirty else fig.axes
-            ticks = frame_ticks(axes) if not screen.automatic and (self._bulk or len(fig.axes) >= 6) else nullcontext()
-            with screen.reuse(dirty), ticks:
-                self._strokes.draw(fig.canvas)
-            image = screen.image = screen.png.encode(fig.canvas)
+            share_ticks = not screen.automatic and (self._bulk or len(fig.axes) >= 6)
+            with frame_ticks(axes) if share_ticks else nullcontext():
+                with screen.reuse(dirty):
+                    self._strokes.draw(fig.canvas)
+                if share_ticks and not changes:
+                    # Describe a new screen while the ticks of this draw are at hand.
+                    records = artists._index_records(fig)
+                    nodes = artists.describe(fig, records=records)
+            image = screen.image = _image(fig.canvas, screen.png_strips)
             screen.edits = deepcopy(edits)
         else:
             self._strokes.draw(fig.canvas)
-            image = _image(fig.canvas, preview)
+            image = _image(fig.canvas)
         x, y = fig.canvas.get_width_height()
         scene = {"image": image, "width": x, "height": y}
         if preview:
@@ -605,7 +611,7 @@ class FigureEngine:
             if changes and screen.line_data and screen.line_data.matches(fig):
                 scene["integrity"] = screen.line_data.integrity.copy()
             else:
-                records = artists._index_records(fig)
+                records = records or artists._index_records(fig)
                 scene["integrity"] = verify_coordinates(fig, self._coordinates, records=records)
                 if screen and not self._panel_checks:
                     screen.line_data = DenseLineData.capture(fig, scene["integrity"])
@@ -622,7 +628,9 @@ class FigureEngine:
                 scene["integrity"] = page_integrity(
                     scene["integrity"], placements, self._panel_checks
                 )
-            nodes = _ready_nodes(screen.describe(changes) if changes else artists.describe(fig, records=records))
+            if nodes is None:
+                nodes = screen.describe(changes, records) if changes else artists.describe(fig, records=records)
+            nodes = _ready_nodes(nodes)
             rendering_hints(fig, nodes)
             for node in nodes:
                 if node["kind"] == "panel":
@@ -977,7 +985,7 @@ class FigureEngine:
                         item.set_visible(False)
             with self._screen.masked(ids) if self._screen else nullcontext():
                 self._strokes.draw(fig.canvas)
-            result = {"background": _image(fig.canvas, True), "layers": overlays}
+            result = {"background": _image(fig.canvas), "layers": overlays}
         finally:
             for setter, value in restore:
                 setter(value)

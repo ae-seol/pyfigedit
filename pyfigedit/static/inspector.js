@@ -822,8 +822,8 @@ export function parseNumber(value, definition) {
   return { valid: true, value: number };
 }
 
-export function relatedAxes(selectedNodes, allNodes) {
-  const lookup = new Map(allNodes.map((node) => [node.id, node])),
+export function relatedAxes(selectedNodes, allNodes, nodeIndex) {
+  const lookup = nodeIndex ?? new Map(allNodes.map((node) => [node.id, node])),
     result = [];
   for (const selected of selectedNodes) {
     const queue = [selected],
@@ -2730,7 +2730,7 @@ export function createInspector(host, callbacks = {}) {
         'Apply subsequent changes to measurements with this same unique series label. Error widths remain independent.';
       fragment.append(row);
     }
-    const panelIds = relatedAxes(nodes, state.scene?.nodes || []);
+    const panelIds = relatedAxes(nodes, state.scene?.nodes || [], state.nodeIndex);
     const is3D = (state.scene?.nodes || []).some(
       (n) => panelIds.includes(n.id) && (n.props?.native3D || n.props?.surface)
     );
@@ -2739,7 +2739,7 @@ export function createInspector(host, callbacks = {}) {
     limitsButton.setAttribute('aria-label', limitsLabel);
     listen(limitsButton, 'click', () => {
       finish();
-      callbacks.onLimits?.(relatedAxes(nodes, state.scene?.nodes || []));
+      callbacks.onLimits?.(relatedAxes(nodes, state.scene?.nodes || [], state.nodeIndex));
     });
     fragment.append(limitsButton);
     colorLimitsButton = button(
@@ -2888,7 +2888,7 @@ export function createInspector(host, callbacks = {}) {
       : 'Reset all changes to selected objects';
     objectReset.setAttribute('aria-label', objectReset.title);
     objectReset.hidden = nodes.every((n) => n.id.startsWith('new:') && !n.authored);
-    const axisIds = relatedAxes(nodes, state.scene?.nodes || []);
+    const axisIds = relatedAxes(nodes, state.scene?.nodes || [], state.nodeIndex);
     limitsButton.hidden =
       !axisIds.length || nodes.every((n) => n.kind === 'colorbar' || n.typeName?.startsWith('Colorbar '));
     limitsButton.disabled = !callbacks.onLimits;
@@ -2937,7 +2937,8 @@ export function createInspector(host, callbacks = {}) {
   function setState(patch) {
     if (destroyed) return;
     state = { ...state, ...patch };
-    const lookup = new Map((state.scene?.nodes || []).map((n) => [n.id, n]));
+    const lookup = patch.nodeIndex ?? new Map((state.scene?.nodes || []).map((n) => [n.id, n]));
+    state.nodeIndex = lookup;
     const ids = [...new Set(state.selection?.length ? state.selection : ['fig'])];
     const nextNodes = ids.map((id) => lookup.get(id)).filter(Boolean);
     const nextSignature = JSON.stringify([

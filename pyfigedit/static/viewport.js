@@ -312,17 +312,17 @@ export function createViewport(host, callbacks = {}) {
     emit('onSelect', next);
     requestDraw();
   }
-  function updateMaps() {
+  function updateMaps(nodeIndex) {
     // Preview images and selection changes normally share the same geometry.
     // Keep scale-independent bounds so panning needs no new spatial index.
     if (indexedNodes !== state.scene?.nodes) {
       indexedNodes = state.scene?.nodes;
-      nodes = new Map();
+      nodes = nodeIndex ?? new Map();
       children = new Map();
       hitRows = [];
       dataPanels = [];
       for (const node of indexedNodes || []) {
-        nodes.set(node.id, node);
+        if (!nodeIndex) nodes.set(node.id, node);
         if (node.parent) {
           if (!children.has(node.parent)) children.set(node.parent, []);
           children.get(node.parent).push(node.id);
@@ -2132,7 +2132,7 @@ export function createViewport(host, callbacks = {}) {
       }
       dataHover = null;
       guides = [];
-      updateMaps();
+      updateMaps(patch.nodeIndex);
       if (state.scene?.image !== lastImage) {
         lastImage = state.scene?.image;
         imageReady = false;

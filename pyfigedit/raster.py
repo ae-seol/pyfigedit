@@ -80,11 +80,18 @@ class PanelRaster:
                 else:
                     del own[k]
 
-    def capture(self, item, renderer, draw):
+    def capture(self, item, renderer, draw, synced=False):
+        """Paint an item and return its tile, or None if its ink is uncertain.
+
+        With a tile, the background is again equal to the canvas. The next
+        capture can start from it (synced) if nothing else painted in between.
+        """
         pixels = np.asarray(renderer.buffer_rgba())
-        self.background[:] = pixels
+        if not synced:
+            self.background[:] = pixels
         self.valid, self.clipped = True, False
-        self.bounds = item.bbox.extents.copy()
+        box = getattr(item, "bbox", None)  # Figure text has no data area.
+        self.bounds = np.nan if box is None else box.extents.copy()
         with self._record(renderer):
             draw(renderer)
         if not self.valid:
@@ -94,7 +101,7 @@ class PanelRaster:
             area = clip_region(item.bbox, pixels)
             if area is not None:
                 self.mask[area][:, :, 3] = 255
-        ink = self.words != self.blank
+        ink = np.not_equal(self.words, self.blank, out=self.changed)
         rows = np.flatnonzero(ink.any(axis=1))
         if rows.size:
             top, bottom = rows[0], rows[-1] + 1
@@ -114,4 +121,6 @@ class PanelRaster:
         self.changed[region] &= ~mask[..., 0]
         if self.changed.any():
             return None
-        return region, self.background[region].copy(), pixels[region].copy(), mask
+        before, after = self.background[region].copy(), pixels[region].copy()
+        self.background[region] = after
+        return region, before, after, mask

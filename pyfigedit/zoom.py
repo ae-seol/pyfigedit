@@ -16,8 +16,6 @@ from matplotlib.quiver import Barbs, Quiver
 from matplotlib.table import Table
 from matplotlib.text import Text
 
-from .panel_render import _chunk
-
 _THREADS = min(4, os.cpu_count() or 1)
 
 
@@ -81,41 +79,62 @@ def settle(fig, drawn, renderer):
                     item.draw(renderer)
 
 
-def png_bytes(pixels):
-    """Encode RGBA pixels losslessly, compressing independent strips in parallel."""
+def _chunk(kind, data):
+    crc = zlib.crc32(data, zlib.crc32(kind))
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", crc)
+
+
+def png_bytes(pixels, cache=None):
+    """Encode lossless RGBA. Cache independent strips on a fixed-size screen."""
     height, width = pixels.shape[:2]
     rows = pixels.reshape(height, width * 4)
-    step = 64
+    step = 32 if cache is not None else 64
 
-    def strip(start):
+    def encode(start):
         part = rows[start : start + step]
         raw = np.empty((len(part), 1 + width * 4), dtype=np.uint8)
-        # PNG filter Up. Flat areas and vertical edges become runs of zeros.
-        raw[:, 0] = 2
-        raw[0, 1:] = part[0] - rows[start - 1] if start else part[0]
-        np.subtract(part[1:], part[:-1], out=raw[1:, 1:])
-        # Byte-aligned DEFLATE blocks concatenate without cross references.
+        if cache is not None:
+            # Filter None keeps every cached strip independent of its neighbours.
+            raw[:, 0] = 0
+            raw[:, 1:] = part
+        else:
+            # Filter Up for one-off crops. The preceding scanline is available.
+            raw[:, 0] = 2
+            raw[0, 1:] = part[0] - rows[start - 1] if start else part[0]
+            np.subtract(part[1:], part[:-1], out=raw[1:, 1:])
         encoder = zlib.compressobj(1, wbits=-15)
         block = encoder.compress(raw) + encoder.flush(zlib.Z_SYNC_FLUSH)
-        return zlib.adler32(raw), raw.size, block
+        return (
+            part.copy() if cache is not None else None,
+            zlib.adler32(raw),
+            raw.size,
+            _chunk(b"IDAT", block),
+        )
 
+    strips = {} if cache is None else cache
     starts = range(0, height, step)
-    if rows.size < 1 << 20 or _THREADS == 1:
-        strips = [strip(start) for start in starts]
-    else:
+    changed = [
+        s
+        for s in starts
+        if s not in strips or not np.array_equal(strips[s][0], rows[s : s + step])
+    ]
+    if len(changed) * step * width * 4 > (1 << 20) and _THREADS > 1:
         with ThreadPoolExecutor(_THREADS) as pool:
-            strips = list(pool.map(strip, starts))
+            strips.update(zip(changed, pool.map(encode, changed), strict=True))
+    else:
+        strips.update((s, encode(s)) for s in changed)
     parts = [
         b"\x89PNG\r\n\x1a\n",
         _chunk(b"IHDR", struct.pack(">2I5B", width, height, 8, 6, 0, 0, 0)),
         _chunk(b"IDAT", b"\x78\x01"),
     ]
     low, high = 1, 0
-    for check, size, block in strips:
-        # Join the Adler-32 sums of consecutive strips.
+    for start in starts:
+        _, check, size, block = strips[start]
+        # Combine Adler checksums in scanline order, including cached strips.
         high = (high + (check >> 16) + size * (low - 1)) % 65521
         low = (low + (check & 0xFFFF) - 1) % 65521
-        parts.append(_chunk(b"IDAT", block))
+        parts.append(block)
     parts.append(_chunk(b"IDAT", b"\x03\x00" + struct.pack(">I", high << 16 | low)))
     parts.append(_chunk(b"IEND", b""))
     return b"".join(parts)

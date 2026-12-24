@@ -215,7 +215,7 @@ const paper = createPaper({
 
 const status = (message) => toast(message);
 const hasScene = () => Boolean(session && scene);
-const expand = (ids) => members(doc, scene, ids);
+const expand = (ids) => members(doc, scene, ids, nodes);
 const validSelected = () => expand(selection);
 const dirty = () =>
   unsavedDraft ||
@@ -645,6 +645,7 @@ function sync(opts = {}) {
   if (drill && !groupIds.has(drill)) drill = null;
   const shared = {
     scene,
+    nodeIndex: nodes,
     selection,
     groups: doc.groups,
     selectKind: pickKind,

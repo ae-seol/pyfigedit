@@ -285,8 +285,8 @@ export function printReport(scene, doc = {}) {
   };
 }
 
-export function members(doc, scene, ids) {
-  return expandIds(ids, normalizeGroups(doc.groups), indexScene(scene));
+export function members(doc, scene, ids, nodeIndex) {
+  return expandIds(ids, normalizeGroups(doc.groups), nodeIndex ?? indexScene(scene));
 }
 
 export function meta(doc) {

@@ -996,6 +996,35 @@ def _capture_figure_lines(fig, lines, db, panel, emit, unique, preserve_ids, cro
         emit("fig.add_artist(symbol)")
 
 
+def _fixed_lines(fig):
+    """Plain line plots expose all positions and ticks without a preliminary draw.
+
+    Limit queries still trigger native autoscaling. The standalone renderer
+    still gets its own complete draw and independent coordinate check.
+    """
+    from matplotlib.axes import Axes
+    from matplotlib.figure import Figure
+    from matplotlib.lines import Line2D
+
+    from .tick_frame import ordinary_ticks
+
+    return (
+        type(fig) is Figure and fig.get_layout_engine() is None
+        and not (fig.canvas.callbacks.callbacks.get("draw_event") or fig.subfigs
+                 or fig.texts or fig.legends or fig.artists or fig.lines)
+        and not {"draw", "get_children", "draw_without_rendering"}.intersection(vars(fig))
+        and all(
+            type(ax) is Axes and ax.get_axes_locator() is None and ax.get_aspect() == "auto"
+            and not {"draw", "get_children"}.intersection(vars(ax)) and not ax.callbacks.callbacks
+            and not (ax.get_legend() or ax.containers or ax.child_axes or ax.get_agg_filter())
+            and ordinary_ticks(ax.xaxis) and ordinary_ticks(ax.yaxis)
+            and all(type(o) is Line2D and "draw" not in vars(o)
+                    and not o.get_agg_filter() and not o.get_path_effects() for o in ax._children)
+            for ax in fig.axes
+        )
+    )
+
+
 def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, measure_only=False,
              transparent=False):
     """Generate explicit native drawing statements. Analysis code never enters the output."""
@@ -1026,8 +1055,9 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
     elif measure_only:
         # This can clear an existing Agg canvas. Use only on disposable copies.
         from .markers import figure_markers
-        with figure_markers(fig):
-            fig.draw_without_rendering()
+        if not _fixed_lines(fig):
+            with figure_markers(fig):
+                fig.draw_without_rendering()
     else:
         fig.canvas.draw()
     if panel_view is None:

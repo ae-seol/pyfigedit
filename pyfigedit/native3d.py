@@ -13,6 +13,7 @@ import numpy as np
 @contextmanager
 def capture_vectors():
     """Observe unprojected inputs to native quiver calls in a plot worker."""
+    from matplotlib import __version_info__
     from matplotlib.axes import Axes
     from mpl_toolkits.mplot3d import Axes3D
 
@@ -47,7 +48,12 @@ def capture_vectors():
     def record_contour(method, spatial):
         @wraps(method)
         def draw(ax, *args, **kwargs):
+            # Matplotlib 3.10 discards gid in the ContourSet constructor.
+            # Keep the authored identity for selection and cross-version edits.
+            gid = kwargs.pop("gid", None) if __version_info__[:2] == (3, 10) else None
             obj = method(ax, *args, **kwargs)
+            if gid is not None:
+                obj.set_gid(gid)
             if (
                 spatial != (ax.name == "3d")
                 or len(args) < 3

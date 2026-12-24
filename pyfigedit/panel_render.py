@@ -1,16 +1,13 @@
 """Retain draw order and native Agg pixels for fixed multi-panel figures."""
 
-import base64
 import re
-import struct
-import zlib
 from collections import Counter
 from contextlib import contextmanager
 
 import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.axis import XAxis, YAxis
-from matplotlib.collections import LineCollection, PathCollection, PolyCollection
+from matplotlib.collections import LineCollection, PathCollection, PolyCollection, QuadMesh
 from matplotlib.figure import Figure
 from matplotlib.image import AxesImage
 from matplotlib.layout_engine import ConstrainedLayoutEngine, PlaceHolderLayoutEngine, TightLayoutEngine
@@ -27,46 +24,6 @@ from . import artists
 from .markers import marker_batches
 from .restyle import NativeStyles
 from .segments import SegmentPaths, clip_region
-
-
-def _chunk(kind, data):
-    crc = zlib.crc32(data, zlib.crc32(kind))
-    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", crc)
-
-
-class ScreenPNG:
-    """Encode only changed rows, keeping a self-contained lossless PNG for every scene."""
-
-    def __init__(self):
-        self.strips = {}
-
-    def encode(self, canvas):
-        width, height = canvas.get_width_height()
-        pixels = np.asarray(canvas.buffer_rgba()).reshape(height, width * 4)
-        ihdr = struct.pack(">2I5B", width, height, 8, 6, 0, 0, 0)
-        parts = [
-            b"\x89PNG\r\n\x1a\n",
-            _chunk(b"IHDR", ihdr),
-            _chunk(b"IDAT", b"\x78\x01"),
-        ]
-        check = 1
-        for start in range(0, height, 32):
-            rows = pixels[start : start + 32]
-            entry = self.strips.get(start)
-            if entry is None or not np.array_equal(entry[0][:, 1:], rows):
-                raw = np.empty((len(rows), 1 + width * 4), dtype=np.uint8)
-                raw[:, 0] = 0  # PNG filter None, independent scanlines.
-                raw[:, 1:] = rows
-                # Independent byte-aligned DEFLATE blocks can be concatenated
-                # without references across strips. Only the final block ends the stream.
-                encoder = zlib.compressobj(1, wbits=-15)
-                block = encoder.compress(raw) + encoder.flush(zlib.Z_SYNC_FLUSH)
-                entry = self.strips[start] = raw, _chunk(b"IDAT", block)
-            check = zlib.adler32(entry[0], check)
-            parts.append(entry[1])
-        parts.append(_chunk(b"IDAT", b"\x03\x00" + struct.pack(">I", check)))
-        parts.append(_chunk(b"IEND", b""))
-        return "data:image/png;base64," + base64.b64encode(b"".join(parts)).decode("ascii")
 
 
 class PanelRender:
@@ -112,6 +69,7 @@ class PanelRender:
             if not hasattr(child, "_pfe_inset_parent")
         }
         self.raster = None
+        self.synced = False
         self.positions = {}
         self.owners = {
             obj: ax
@@ -133,7 +91,7 @@ class PanelRender:
         # A screen created from an already positioned axes has no unedited
         # layout to return to. Leave those resets to a complete replay.
         self.initial_positions = set()
-        self.png = ScreenPNG()
+        self.png_strips = {}
         self.edits = None
         self.image = None
         self.line_data = None
@@ -200,7 +158,7 @@ class PanelRender:
                   if hasattr(im, "norm")]
         norm_counts = Counter(id(im.norm) for im in images)
         for im in images:
-            if (type(im) is AxesImage and im.colorbar is None and not screen.insets
+            if (type(im) in (AxesImage, QuadMesh) and im.colorbar is None and not screen.insets
                     and norm_counts[id(im.norm)] == 1):
                 screen.image_maps[im] = im.get_cmap()
         for key, props in edits.items():
@@ -347,8 +305,10 @@ class PanelRender:
                 if type(item) is Line3DCollection and hasattr(item, "_pfe_vectors"):
                     allowed |= {"vectorLength", "headRatio", "pivot", "normalize", "linestyle"}
                 allowed |= {"color", "size"} if type(item) is PathCollection else {"facecolor"}
-            elif type(item) is AxesImage and item in self.image_maps:
-                allowed = {"alpha", "visible", "interpolation", "cmap"}
+            elif item in self.image_maps:
+                allowed = {"alpha", "visible", "cmap"}
+                if type(item) is AxesImage:
+                    allowed.add("interpolation")
             elif isinstance(item, Legend):
                 allowed = {
                     "dx",
@@ -451,22 +411,23 @@ class PanelRender:
                     original = edits.get(key, {})
                     props = {k: v for k, v in props.items()
                              if k not in ("x", "y", "w", "h") or k in original}
-                if type(item) is AxesImage and "cmap" in props:
+                if item in self.image_maps and "cmap" in props:
                     item.set_cmap(self.image_maps[item])
                 rt._edit_existing(self.fig, item, props)
             owner = self.owners.get(item, item.axes or item)
             dirty.add(self.embedded.get(owner, owner))
             if owner in self.embedded:
                 self.line_only = False
-            if not isinstance(item, (Text, Axes, Legend, AxesImage, XAxis, YAxis)):
+            if not isinstance(item, (Text, Axes, Legend, AxesImage, QuadMesh, XAxis, YAxis)):
                 series.append((item, props))
             if type(item) is not Line2D:
                 self.line_only = False
             elif item.axes in self.marker_blocks:
                 self.marker_blocks[item.axes].invalidate(item)
-        if not self.line_only:
-            for ax in dirty:
-                self.marker_blocks.pop(ax, None)
+        # Batches hold live artists and transforms. Labels, ticks and frames
+        # leave them valid. Clips with equal pixels can part in a moved panel.
+        for key in self._moved_panels(changes):
+            self.marker_blocks.pop(self.mapping[key], None)
         if series:
             rt._sync_legends(self.legends, series)
         # Insets own private copies of the source artists. Replace only those
@@ -478,28 +439,50 @@ class PanelRender:
                 )
         return dirty
 
-    def describe(self, changes):
-        panels = {k for k, p in changes.items()
-                  if self.records[k][1] == "axes"
-                  and p.keys() - {"spines", "spinecolor", "spinewidth", "facecolor",
-                                  "gridX", "gridY", "gridwidth", "gridstyle", "gridalpha",
-                                  "gridcolor"}}
-        panels.update(self.records[k][3] for k in changes if self.records[k][1] == "ticks")
+    def _moved_panels(self, changes):
+        """Axes whose transforms or clipping bounds may have changed."""
+        return {k for k, p in changes.items()
+                if self.records[k][1] == "axes"
+                and p.keys() - {"spines", "spinecolor", "spinewidth", "facecolor",
+                                "gridX", "gridY", "gridwidth", "gridstyle", "gridalpha",
+                                "gridcolor"}}
+
+    def describe(self, changes, records=None):
+        # A full integrity check already indexed the just-drawn figure.
+        # DenseLineData instead verified the identity and order of the
+        # retained lines directly. Then only a text named by its own content
+        # can differ. An emptied one takes a positional name from a new index.
+        texts = [key for key in changes if type(self.mapping[key]) is Text]
+        if records is None and not self.insets and all(self.mapping[k].get_text() for k in texts):
+            for key in texts:
+                if self.records[key][1] == "text":
+                    self.records[key] = (*self.records[key][:4], self.mapping[key].get_text())
+            records = self.records.values()
+        panels = self._moved_panels(changes)
+        ticked = {self.records[k][3] for k in changes if self.records[k][1] == "ticks"}
         if panels and self.embedded:
             # A native inset moves along with its parent, including its own
             # labels and hit paths. Recompute both levels without splitting.
             panels.update(k for k, rec in self.records.items()
                           if rec[1] == "axes" and rec[3] in panels)
-        if panels or any(type(self.mapping[key]) is Text for key in changes):
+        if panels or ticked or texts:
             affected = set(changes)
-            affected.update(k for k, rec in self.records.items() if rec[3] in panels)
+            # New ticks can shift labels. Ordinary data lines keep their exact
+            # geometry. Keep custom artists and transforms on the general path.
+            affected.update(
+                k for k, (_, _, obj, parent, _) in self.records.items()
+                if parent in panels or (parent in ticked and not (
+                    type(obj) is Line2D and obj.get_transform() is obj.axes.transData
+                    and "get_window_extent" not in vars(obj)
+                ))
+            )
             for key in changes:
                 _, kind, _, parent, _ = self.records[key]
                 if kind in ("xlabel", "ylabel", "title"):
                     affected.add(parent)
-            return artists.describe(self.fig, only=affected)
+            return artists.describe(self.fig, records=records, only=affected)
         if self.insets or any(self.records[key][1] == "axes" for key in changes):
-            return artists.describe(self.fig, only=changes)
+            return artists.describe(self.fig, records=records, only=changes)
         return artists.describe(self.fig, records=[self.records[key] for key in changes])
 
     def draw_static(self, item, renderer, draw=None):
@@ -634,6 +617,8 @@ class PanelRender:
             draw(renderer)
 
     def _paint(self, item, draw, renderer, dirty):
+        # The raster's background is current only directly after its own capture.
+        synced, self.synced = self.synced, False
         # A single ordinary axis has no neighbouring panel to reuse.
         if type(item) is Axes and len(self.fig.axes) == 1 and len(item.lines) < 64:
             self.repainted = True
@@ -666,16 +651,22 @@ class PanelRender:
         if self.cost > 48 * 1024**2:
             with marker_batches(item, self.marker_blocks):
                 return draw(renderer)
-        if (not old and type(item) is Axes and (len(self.fig.axes) >= 6 or len(item.lines) >= 512)
-                and not item.child_axes and not self.automatic
-                and not any(isinstance(c.get_paths(), SegmentPaths) for c in item.collections)):
+        # Only LineCollections hold packed segments. QuadMesh.get_paths()
+        # would allocate one new Path per heatmap cell.
+        segments = not old and isinstance(item, Axes) and any(
+            isinstance(c, LineCollection) and isinstance(c.get_paths(), SegmentPaths) for c in item.collections
+        )
+        plain = type(item) is Text or (type(item) is Axes and not item.child_axes and not segments)
+        if (not old and plain and not self.automatic
+                and (len(self.fig.axes) >= 6 or len(getattr(item, "lines", ())) >= 512)):
             from .raster import PanelRaster
 
             if self.raster is None:
-                self.raster = PanelRaster(renderer)
+                self.raster, synced = PanelRaster(renderer), False
             with marker_batches(item, self.marker_blocks):
-                tile = self.raster.capture(item, renderer, draw)
+                tile = self.raster.capture(item, renderer, draw, synced)
             if tile is not None:
+                self.synced = True
                 self.layers[item] = tile
                 self.cost += tile[1].nbytes * 2
                 return
@@ -683,9 +674,7 @@ class PanelRender:
         if old:
             self.cost -= old[1].nbytes * 2
             region, mask = old[0], old[3]
-        elif isinstance(item, Axes) and any(
-            isinstance(c.get_paths(), SegmentPaths) for c in item.collections
-        ):
+        elif segments:
             # Only cache the clip rectangle when all artwork (including the
             # endpoints of trajectories) is confined to a frameless panel.
             region = np.s_[:, :]

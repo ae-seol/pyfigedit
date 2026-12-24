@@ -110,7 +110,7 @@ const svg = (name, attrs = {}) => {
 
 // Explicit groups can contain native parents. Reconcile both trees without
 // duplicating artists or inferring ancestry from artist identifiers.
-export function buildLayerTree(scene, groupValues = [], names = {}) {
+export function buildLayerTree(scene, groupValues = [], names = {}, index) {
   const source = scene?.nodes || [],
     groups = normalizeGroups(groupValues);
   const nodes = new Map(
@@ -129,7 +129,15 @@ export function buildLayerTree(scene, groupValues = [], names = {}) {
       return [
         node.id,
         {
-          ...node,
+          // Copy only list metadata. Spreading a node asks its lazy paths
+          // getter to turn every marker in the figure into nested arrays.
+          id: node.id,
+          parent: node.parent,
+          kind: node.kind,
+          props: node.props,
+          name: node.name,
+          move: node.move,
+          errorSeries: node.errorSeries,
           order,
           typeName: node.typeName || NAMES[node.kind] || node.kind,
           label,
@@ -139,7 +147,7 @@ export function buildLayerTree(scene, groupValues = [], names = {}) {
       ];
     })
   );
-  const native = new Map(source.map((node) => [node.id, node]));
+  const native = index ?? new Map(source.map((node) => [node.id, node]));
   const membership = new Map();
   for (const group of groups.values()) {
     const label = names[group.id] || group.name || 'Group';
@@ -939,7 +947,7 @@ export function createLayers(host, callbacks = {}) {
       state.groups !== old.groups ||
       state.names !== old.names
     ) {
-      tree = buildLayerTree(state.scene, state.scene ? state.groups : [], state.names);
+      tree = buildLayerTree(state.scene, state.scene ? state.groups : [], state.names, patch.nodeIndex);
       for (const node of tree.nodes.values()) {
         if (!seen.has(node.id) && node.children.length) {
           if (['figure', 'axes', 'panel', 'inset', 'group', 'colorbar'].includes(node.kind))

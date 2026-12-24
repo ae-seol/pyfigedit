@@ -1,4 +1,4 @@
-"""Share one Matplotlib tick calculation across a fixed view's layout and draw."""
+"""Share one Matplotlib tick calculation across a fixed view's layout, draw and description."""
 
 from contextlib import contextmanager
 
@@ -37,17 +37,22 @@ _FORMATTERS = {
     NullFormatter,
     ScalarFormatter,
 }
+# Titles, axis labels, the draw and the scene nodes all ask for these again.
+_SHARED = ("get_majorticklocs", "_update_ticks", "_get_ticklabel_bboxes")
 
 
-def _memo(axis):
+def _memo(axis, name):
     # No state crosses a draw boundary, DPI change, or export. The formatter
     # and locator remain Matplotlib's own, including offset text and log ticks.
-    update = axis._update_ticks
+    call = getattr(axis, name)
     last = result = None
 
-    def ticks():
+    def shared(*args, **kwargs):
         nonlocal last, result
+        if kwargs:
+            return call(*args, **kwargs)
         view = (
+            *args,
             *axis.get_view_interval(),
             *axis.axes.bbox.bounds,
             axis.axes.figure.dpi,
@@ -57,11 +62,24 @@ def _memo(axis):
             axis.minor.formatter,
         )
         if view != last:
-            result = update()
+            result = call(*args)
             last = view
         return result
 
-    return ticks
+    return shared
+
+
+def ordinary_ticks(axis):
+    """Only the built-in, side-effect-free tick machinery."""
+    return (
+        type(axis) in (XAxis, YAxis)
+        and all(hasattr(axis, name) and name not in vars(axis) for name in _SHARED)
+        and not axis.have_units()
+        and all(
+            type(f.locator) in _LOCATORS and type(f.formatter) in _FORMATTERS
+            for f in (axis.major, axis.minor)
+        )
+    )
 
 
 @contextmanager
@@ -73,26 +91,19 @@ def frame_ticks(axes):
             if (
                 type(ax) is not Axes
                 or ax.child_axes
-                or ax.get_axes_locator() is not None
+                # A colorbar's locator only places its box, which is in the key.
+                or (ax.get_axes_locator() is not None and not hasattr(ax, "_colorbar"))
                 or ax.get_xscale() not in ("linear", "log")
                 or ax.get_yscale() not in ("linear", "log")
             ):
                 continue
             for axis in (ax.xaxis, ax.yaxis):
-                if (
-                    type(axis) not in (XAxis, YAxis)
-                    or "_update_ticks" in vars(axis)
-                    or axis.have_units()
-                    or any(
-                        type(f.locator) not in _LOCATORS
-                        or type(f.formatter) not in _FORMATTERS
-                        for f in (axis.major, axis.minor)
-                    )
-                ):
+                if not ordinary_ticks(axis):
                     continue
-                axis._update_ticks = _memo(axis)
+                vars(axis).update({name: _memo(axis, name) for name in _SHARED})
                 saved.append(axis)
         yield
     finally:
         for axis in saved:
-            del axis._update_ticks
+            for name in _SHARED:
+                delattr(axis, name)
