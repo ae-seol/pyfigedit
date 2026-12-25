@@ -29,7 +29,7 @@ import {
   removeSelection,
 } from './model.js';
 
-export function startEditor(instant) {
+export function startEditor(instant, styles) {
   installIcons();
   let exact = false;
   const samples = ['spectra', 'wave', 'decay'];
@@ -62,7 +62,13 @@ export function startEditor(instant) {
     settlers = [],
     pending = new Map(),
     originDigest = null;
-  let panelActive = false;
+  let panelActive = 'properties';
+  const styleNames = [
+    ['original', 'Original', 'Example colors and type'],
+    ['paper', 'Clean paper', 'Thin lines, compact type'],
+    ['mono', 'Monochrome', 'Solid and dashed lines'],
+    ['slides', 'Presentation', 'Larger labels, bold colors'],
+  ];
   const canvas = $('viewport');
   const expand = (ids) => members(doc, scene, ids, nodes);
   const locks = () => [...new Set([...doc.locked, ...expand(doc.locked)])];
@@ -231,19 +237,53 @@ export function startEditor(instant) {
   function select(ids = []) {
     if (same(selection, ids)) return;
     selection = [...new Set(ids)];
-    side(false);
+    side('properties');
     if (innerWidth <= 810) $('studio').classList.add('hide-left');
     if (selection.length && innerWidth <= 600) $('studio').classList.remove('hide-right');
     sync();
     $('props-scroll').scrollTop = 0;
   }
-  function side(showHistory) {
-    panelActive = showHistory;
-    $('props-scroll').hidden = showHistory;
-    $('history-panel').hidden = !showHistory;
-    setPressed($('properties-tab'), !showHistory);
-    setPressed($('history'), showHistory);
-    if (showHistory) historyList();
+  function side(name) {
+    panelActive = name;
+    $('props-scroll').hidden = name !== 'properties';
+    $('style-panel').hidden = name !== 'style';
+    $('history-panel').hidden = name !== 'history';
+    setPressed($('properties-tab'), name === 'properties');
+    setPressed($('style-tab'), name === 'style');
+    setPressed($('history'), name === 'history');
+    if (name === 'history') historyList();
+    if (name === 'style') styleList();
+  }
+  function styleList() {
+    const choices = $('style-choices');
+    const variants = styles[sample];
+    if (choices.dataset.sample !== sample) {
+      choices.dataset.sample = sample;
+      choices.replaceChildren();
+      for (const [key, name, hint] of styleNames) {
+        const pick = button(name, 'style-choice', () => {
+          const original = mergeEdits(doc.edits, variants.original, scene);
+          const edits = mergeEdits(original, variants[key], scene);
+          change({ ...doc, edits }, 'Style · ' + name);
+        });
+        pick.dataset.style = key;
+        const preview = el('img');
+        preview.alt = '';
+        preview.src = instant.draw(sample, key === 'original' ? {} : variants[key]).scene.image;
+        const caption = el('span');
+        caption.append(el('strong', '', name), el('small', '', hint));
+        pick.replaceChildren(preview, caption);
+        choices.append(pick);
+      }
+    }
+    // Selection, undo and manual property edits all use the same source of truth.
+    for (const pick of choices.children) {
+      const preset = variants[pick.dataset.style];
+      const matches = Object.entries(variants.original).every(([id, fields]) =>
+        Object.keys(fields).every((k) => (doc.edits[id]?.[k] ?? null) === (preset[id]?.[k] ?? null)),
+      );
+      setPressed(pick, matches);
+    }
   }
   function historyList() {
     $('history-panel').replaceChildren(
@@ -288,7 +328,8 @@ export function startEditor(instant) {
     $('undo').disabled = historyIndex <= 0;
     $('redo').disabled = historyIndex >= history.length - 1;
     $('reset').disabled = same(doc, untouched());
-    if (panelActive) historyList();
+    if (panelActive === 'history') historyList();
+    if (panelActive === 'style') styleList();
     for (const b of document.querySelectorAll('[data-tool]')) setPressed(b, b.dataset.tool === tool);
     setPressed($('snap'), snap);
     $('integrity').textContent = scene.integrity.checked + ' series' + (exact ? ' checked' : '');
@@ -562,8 +603,9 @@ export function startEditor(instant) {
     b.dataset.tool = key;
     $('tool-buttons').append(b);
   }
-  $('properties-tab').onclick = () => side(false);
-  $('history').onclick = () => side(true);
+  $('properties-tab').onclick = () => side('properties');
+  $('style-tab').onclick = () => side('style');
+  $('history').onclick = () => side('history');
   $('undo').onclick = () => restore(historyIndex - 1);
   $('redo').onclick = () => restore(historyIndex + 1);
   $('reset').onclick = () => change(untouched(), 'Reset all edits', []);
@@ -712,7 +754,7 @@ export function startEditor(instant) {
     selection = [];
     drill = null;
     tool = 'select';
-    side(false);
+    side('properties');
     scene = null;
     status('Opening example…', 'busy');
     $('workbench').inert = true;
