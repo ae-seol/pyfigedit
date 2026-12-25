@@ -595,7 +595,9 @@ def make_figure(database='results.sqlite', span=1.0):
                         alpha = p.get('gridalpha', to_rgba(grid['color'])[3])
                         grid['color'] = to_rgba(p.get('gridcolor', grid['color']), alpha)
                     if 'gridstyle' in p:
-                        grid['linestyle'] = p['gridstyle']
+                        hidden = str(p['gridstyle']).lower() == 'none'
+                        grid['linestyle'] = 'None' if hidden else p['gridstyle']
+                        axis.gridlines.set_visible(not hidden)
                     if 'gridwidth' in p:
                         grid['linewidth'] = p['gridwidth']
 
@@ -927,7 +929,7 @@ def make_figure(database='results.sqlite', span=1.0):
                     obj._pfe_vectors = (origins, vectors, spec)
                 _mapped(obj, p)
                 if isinstance(obj, Collection) and str(p.get('linestyle', '')).lower() == 'none':
-                    p = {**p, 'linewidth': 0}
+                    p = {**p, 'linestyle': 'None', 'linewidth': 0}
                     obj._pfe_no_stroke = True
                 if isinstance(obj, Collection) and obj.get_array() is not None and any((key in p for key in ('facecolor', 'edgecolor'))):
                     raise ValueError("Scalar-mapped collections use their linked colorbar's cmap and vmin/vmax")
@@ -1441,7 +1443,7 @@ def make_figure(database='results.sqlite', span=1.0):
             legend_changes = []
             overridden_legend_labels = []
             artist = fig
-            _edit_figure(fig, artist, {'width': 88.0, 'height': 53.37704918032788})
+            _edit_figure(fig, artist, {'width': 88.0, 'height': 53.377})
             artist = _by_gid(fig, 'response')
             _edit_axes(fig, artist, {
                 'spinecolor': '#222222', 'spinewidth': 0.5, 'gridY': False,

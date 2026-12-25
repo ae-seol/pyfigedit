@@ -485,6 +485,17 @@ export function colorScalePatch(nodes, ids, anchor, rule) {
   return Object.fromEntries(targets.map((id) => [id, { ...change }]));
 }
 
+// Match presentation.py at the commit boundary. Keep the pointer math, sample
+// positions, limits, color values and native camera parameters at full precision.
+const visualNumbers = new Set([
+  'x', 'y', 'w', 'h', 'dx', 'dy', 'width', 'height', 'ratio', 'pad', 'size',
+  'fontsize', 'labelsize', 'titlesize', 'markersize', 'markeredgewidth',
+  'linewidth', 'spinewidth', 'gridwidth', 'meshWidth', 'ticksize', 'tickpad',
+  'rotation', 'headSize', 'labelpad', 'borderaxespad', 'borderpad', 'labelspacing',
+  'handlelength', 'handleheight', 'handletextpad', 'columnspacing',
+]);
+const relativeFields = new Set(['x', 'y', 'w', 'h', 'dx', 'dy', 'ratio']);
+
 export function mergeEdits(previous, patch, scene) {
   const next = { ...previous };
   const items = indexScene(scene);
@@ -502,7 +513,26 @@ export function mergeEdits(previous, patch, scene) {
       delete fields[k];
       if (Object.keys(fields).length) next[id] = fields;
       else delete next[id];
-    } else next[id] = { ...next[id], [k]: v };
+    } else {
+      if (visualNumbers.has(k) && Number.isFinite(v) && !Number.isInteger(v)) {
+        // A 0.01 mm nudge can be much smaller than a displayed four-place
+        // increment. Remove floating point noise only, never snap the gesture.
+        const rounded = Number(v.toFixed(4)) || Number(v.toPrecision(4));
+        if (!relativeFields.has(k) || Math.abs(v - rounded) <= 4 * Number.EPSILON * Math.abs(v))
+          v = rounded;
+        else if (k !== 'ratio') {
+          // Opposite nudges can differ by a few ULPs after conversion back
+          // to figure fractions. Snap only arithmetic noise in mm.
+          const size = items.get('fig')?.props?.[k.endsWith('x') || k === 'w' ? 'width' : 'height'];
+          if (size > 0) {
+            const mm = v * size;
+            const exact = Number(mm.toFixed(4));
+            if (Math.abs(mm - exact) <= 4 * Number.EPSILON * Math.abs(mm)) v = exact / size;
+          }
+        }
+      }
+      next[id] = { ...next[id], [k]: v };
+    }
   }
   // One effective owner per shared value. Otherwise a previous colorbar edit
   // could win over a later image edit merely due to artist ordering.

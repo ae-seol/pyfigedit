@@ -33,6 +33,7 @@ from matplotlib.transforms import Bbox, IdentityTransform
 from . import artist_runtime as rt
 from . import color_scale, insets, range_math, spatial_clip
 from .artist_codegen import overlay_source, prune_source
+from .presentation import clean_edits, source_dpi
 
 _PROPS = {
     "figure": {"width", "height", "facecolor"},
@@ -853,7 +854,7 @@ def _props(fig, kind, obj):
             "width": float(w),
             "height": float(h),
             "facecolor": _color(fig.get_facecolor()),
-            "dpi": float(fig.dpi),
+            "dpi": source_dpi(fig.dpi),
         }
     if kind == "axes":
         box = obj.get_position()
@@ -918,7 +919,7 @@ def _props(fig, kind, obj):
                     gridcolor=_color(spec["color"]),
                     gridalpha=mcolors.to_rgba(spec["color"])[3],
                     gridwidth=float(spec["linewidth"]),
-                    gridstyle=spec["linestyle"],
+                    gridstyle="none" if spec["linestyle"] == "None" else spec["linestyle"],
                 )
                 for name in ("gridX", "gridY", "spines", "spinewidth", "spinecolor", "aspect"):
                     p.pop(name, None)
@@ -1805,6 +1806,8 @@ def apply_edits(fig, edits, *, mapping=None):
     """
     if not isinstance(edits, dict):
         raise TypeError("edits must be a dictionary keyed by artist ID")
+    # Direct Python calls should use the same visual values as a saved edit.
+    edits = clean_edits(edits, for_storage=True)
     if mapping is None:
         mapping = artist_map(fig)
     sources = rt._legend_sources(fig)
@@ -2188,6 +2191,7 @@ def generate_code(edits, *, nodes=None, anchors=None):
         raise TypeError("edits must be a dictionary keyed by artist ID")
     if not edits:
         return 'def apply_pyfigedit(fig):\n    """Apply figure styling and return the figure."""\n    return fig\n'
+    edits = clean_edits(edits)
     node_kinds = {node["id"]: _normalized_kind(node["kind"]) for node in (nodes or [])}
     kinds = {
         key: ("new" if key.startswith("new:") else node_kinds.get(key, _kind_from_id(key)))

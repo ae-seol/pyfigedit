@@ -820,6 +820,14 @@ export function parseNumber(value, definition) {
   if (definition.min !== undefined && number < definition.min) return { valid: false };
   if (definition.max !== undefined && number > definition.max) return { valid: false };
   if (definition.integer && !Number.isInteger(number)) return { valid: false };
+  // Round typed layout values in the visible unit, before converting mm or
+  // percent to a figure fraction. Never apply this to data coordinates.
+  if (normalizedGeometryKeys.has(definition.key) && !definition.scientific) {
+    const displayed = Number(Number(value).toFixed(4));
+    const normalized = displayed / (definition.factor || 1);
+    if (displayed && !(normalized < definition.min || normalized > definition.max))
+      return { valid: true, value: normalized };
+  }
   return { valid: true, value: number };
 }
 
@@ -2228,7 +2236,7 @@ export function createInspector(host, callbacks = {}) {
       row.append(output);
       update = (value) => {
         output.textContent =
-          (value === MIXED ? 'Mixed' : String(value ?? '')) + (definition.unit ? ` ${definition.unit}` : '');
+          (value === MIXED ? 'Mixed' : pretty(value)) + (definition.unit ? ` ${definition.unit}` : '');
       };
     } else if (type === 'boolean') {
       input = make('input', 'pi-switch');

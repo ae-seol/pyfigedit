@@ -23,6 +23,27 @@ editor = pfe.edit(fig)
 
 Use `editor.get_figure()` to retrieve the edited copy, or choose **Export → Function + DB** to [reproduce the figure from Python and the saved data](#convert-an-existing-analysis).
 
+### Export an editable Jupyter notebook
+
+Choose **Export → Notebook + DB**. Extract the ZIP, keep `figure.ipynb` and `results.sqlite` together, and open the notebook in Jupyter. The previews are already visible. Run the import cell once, then run any panel's definition and example call, or choose **Run All**. The relative database path works when the kernel starts in the notebook folder. The [two-panel example](../examples/notebook/figure.ipynb) needs NumPy and Matplotlib. [Download both files](../examples/notebook/figure_notebook.zip).
+
+Each subplot has a heading such as **Figure1.(a)**, its own plotting function and an output cell. Twin axes, child insets and colorbars stay with their plot. A linked page exports the plots in each source tab once. Choose **Function + DB** to reproduce the assembled page instead. Both exports use the last successful run. Check hidden series before sharing the database.
+
+With a running Python editor, you can also export its primary tab directly. Use a new file name to keep an earlier export.
+
+```python
+from pathlib import Path
+Path("figure_notebook.zip").write_bytes(editor.export_notebook())
+```
+
+The notebook rebuilds native 3D plots from their XYZ coordinates and camera settings. The saved preview is a flat image. For rotation in Jupyter, run the plotting cell with an interactive Matplotlib backend. A 2D projection cannot recover the missing depth.
+
+### Precision in exported code
+
+Geometry is shown to four decimal places. The renderer uses the source DPI, including deliberately fractional values. Where rounding would move a panel or change an axis limit, `view(...)` reads the original values from `results.sqlite`. Change a number in the call to override that coordinate. Keep the database beside the notebook or Python file. The original measurement arrays and 3D camera settings retain their precision.
+
+For a Matplotlib `streamplot`, the export keeps the drawn paths, scalar colors and standard arrow endpoints. You can resize the figure without flattening the arrows into a bitmap. Keep the original vector field if you want to calculate new streamlines.
+
 ### Optional Codex integration
 
 For both installation and updates, give Codex the [one-line request](../README.md#easy-start). Save your work and quit the editor before updating. To do it manually, download and review the [current installer](https://raw.githubusercontent.com/ae-seol/pyfigedit/main/install.py) in a temporary folder, then run these commands there.

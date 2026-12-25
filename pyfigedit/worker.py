@@ -325,6 +325,14 @@ class Runner:
         if action == "split_axes":
             from .split_axes import split
             return split(self.engine, params["doc"], params["plan"])
+        if action == "notebook_panels":
+            from .notebook_export import panel_plan
+            from .split_axes import split
+
+            plan = panel_plan(self.engine._frame)
+            if plan:
+                return split(self.engine, params["doc"], plan, notebook=True)
+            return {}
         if action == "detail":
             frame = params.pop("frame", None)
             if frame is not None and frame != self.frame:

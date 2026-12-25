@@ -2,7 +2,9 @@
 
 PyFigEdit is a local Matplotlib figure editor. Python and a browser are enough to use the editor. When a user asks to install the editor outside Codex, follow the [Python setup](README.md#run-it-without-codex) in a dedicated checkout and verify with `python install.py --check`. For a notebook, install the package in the kernel's environment. If the user already has a Matplotlib Figure, open it with `pyfigedit.edit(fig)` to avoid rerunning the analysis.
 
-For an existing plot, use its plotting code and data or the live Figure. A flat image alone does not provide editable curves or axes. Review Python before execution. Preserve the original files and keep private editor links out of logs. Use **Export → Function + DB** for a plotting function and its data.
+For an existing plot, use its plotting code and data or the live Figure. A flat image alone does not provide editable curves, axes or 3D depth. For a rotatable plot, use the original XYZ data and camera. Review Python before execution. Preserve the original files and keep private editor links out of logs.
+
+Use **Export → Function + DB** for one plotting function and its data. For a Jupyter notebook, use **Export → Notebook + DB** and keep `figure.ipynb` and `results.sqlite` together. Each plot has its own function, call and inline preview.
 
 ## Install or update the Codex integration
 

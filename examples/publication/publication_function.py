@@ -685,7 +685,9 @@ def make_figure(database='results.sqlite', gain=1.0):
                         alpha = p.get('gridalpha', to_rgba(grid['color'])[3])
                         grid['color'] = to_rgba(p.get('gridcolor', grid['color']), alpha)
                     if 'gridstyle' in p:
-                        grid['linestyle'] = p['gridstyle']
+                        hidden = str(p['gridstyle']).lower() == 'none'
+                        grid['linestyle'] = 'None' if hidden else p['gridstyle']
+                        axis.gridlines.set_visible(not hidden)
                     if 'gridwidth' in p:
                         grid['linewidth'] = p['gridwidth']
 

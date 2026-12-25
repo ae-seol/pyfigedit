@@ -18,6 +18,8 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PureWindowsPath
 
+from .presentation import clean_edits
+
 SCHEMA = "pyfigedit/1"
 LAYOUT_SCHEMA = "pyfigedit-layout/1"
 LAYOUT_FIELDS = (
@@ -168,7 +170,7 @@ def sanitize_edits(edits) -> dict:
                 raise ValueError(f"Unsupported value for {key} / {prop}")
             if isinstance(val, list) and not all(isinstance(x, (str, float, int)) for x in val):
                 raise ValueError(f"Unsupported list for {key} / {prop}")
-    return edits
+    return clean_edits(edits, for_storage=True)
 
 
 def _project_preview(value, *, resize=False):

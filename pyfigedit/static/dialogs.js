@@ -512,53 +512,32 @@ export function exportDialog(
   dirty,
   proof,
   measure,
-  pair = false,
+  initial = 'figure',
   hasPoints = false,
   plotKind = '',
   clippedLabels = false
 ) {
   return modal('Export', (body, actions, done) => {
-    let code = pair,
-      dataOnly = false,
+    let output = initial,
       fmt = last.format,
       bounds = null,
       error = '',
       pending = false;
     const toggle = el('div', 'output-switch');
-    const draw = button(
-      'Figure',
-      '',
-      () => {
-        code = false;
-        dataOnly = false;
+    const option = (kind, label, glyph) => {
+      const item = button(label, '', () => {
+        output = kind;
         update();
-      },
-      'image'
-    );
-    const python = button(
-      'Function + DB',
-      '',
-      () => {
-        code = true;
-        dataOnly = false;
-        update();
-      },
-      'code-xml'
-    );
-    toggle.append(draw, python);
-    const database = button(
-      'SQLite data',
-      '',
-      () => {
-        dataOnly = true;
-        code = false;
-        update();
-      },
-      'database'
-    );
+      }, glyph);
+      item.dataset.output = kind;
+      toggle.append(item);
+    };
+    option('figure', 'Figure', 'image');
+    option('function', 'Function + DB', 'code-xml');
+    option('notebook', 'Notebook + DB', 'book-open');
     if ((plotKind || hasPoints) && !doc.sheet) {
       toggle.classList.add('with-data');
-      toggle.append(database);
+      option('database', 'SQLite data', 'database');
     }
     const panel = el('div', 'export-figure');
     const formats = el('div', 'format-grid');
@@ -575,6 +554,7 @@ export function exportDialog(
     dimensions.setAttribute('aria-live', 'polite');
     const note = el('p', 'note');
     const codeOptions = el('div', 'export-pair');
+    const notebookOptions = el('div', 'export-pair');
     const dataOptions = el('div', 'export-pair');
     dataOptions.append(
       el('strong', '', 'SQLite database'),
@@ -589,14 +569,21 @@ export function exportDialog(
     dataOptions.append(
       el('p', 'note', 'This file contains data only. Save a project for Python, styling and edit history.')
     );
-    for (const [file, label, glyph] of [
-      ['figure.py', 'One plotting function', 'file-code'],
-      ['results.sqlite', 'Plotted values by panel', 'database'],
-    ]) {
+    const fileRow = (file, label, glyph) => {
       const row = el('div', 'export-type-icon');
       row.append(icon(glyph), el('span', '', file), el('small', '', label));
-      codeOptions.append(row);
-    }
+      return row;
+    };
+    const dbRow = () => fileRow('results.sqlite', 'Plotted values by panel', 'database');
+    codeOptions.append(fileRow('figure.py', 'One plotting function', 'file-code'), dbRow());
+    notebookOptions.append(
+      fileRow('figure.ipynb', 'Jupyter notebook', 'book-open'),
+      dbRow(),
+      el('p', 'note', doc.sheet
+        ? 'Each source plot gets its own function and preview, including hidden series in the database. For the combined page, choose Function + DB.'
+        : 'Each plot gets a function, a run cell and a preview. The database includes hidden series.'),
+      el('p', 'note', 'Extract the ZIP and keep both files together. Open figure.ipynb in Jupyter and choose Run All.')
+    );
     codeOptions.append(
       el(
         'p',
@@ -629,8 +616,9 @@ export function exportDialog(
       'Export',
       'btn primary',
       () => {
-        if (dataOnly) return done({ name: outputName(), code: true, options: { database: true } });
-        if (code)
+        if (output === 'notebook') return done({ name: outputName(), code: true, options: { notebook: true } });
+        if (output === 'database') return done({ name: outputName(), code: true, options: { database: true } });
+        if (output === 'function')
           return done({ name: outputName(), code: true, options: { points: readable.input.checked } });
         if (!dpi.input.reportValidity() || (tight.input.checked && (pending || error))) return;
         const chosen = {
@@ -646,20 +634,20 @@ export function exportDialog(
       'download'
     );
     const outputName = () => {
-      const base = stem(name.input.value.trim().replace(/\.(?:sqlite|png|pdf|tiff|svg|eps|zip)$/i, ''));
-      if (dataOnly) return base + '.sqlite';
-      if (code) return base + (/_results$/i.test(base) ? '.zip' : '_results.zip');
+      const base = stem(name.input.value.trim().replace(/\.(?:sqlite|ipynb|png|pdf|tiff|svg|eps|zip)$/i, ''));
+      if (output === 'database') return base + '.sqlite';
+      if (output === 'notebook') return base + (/_notebook$/i.test(base) ? '.zip' : '_notebook.zip');
+      if (output === 'function') return base + (/_results$/i.test(base) ? '.zip' : '_results.zip');
       return base + '.' + fmt;
     };
     const update = () => {
       downloadName.textContent = outputName();
-      setPressed(draw, !code && !dataOnly);
-      setPressed(database, dataOnly);
-      setPressed(python, code);
-      codeOptions.hidden = !code;
-      dataOptions.hidden = !dataOnly;
-      panel.hidden = code || dataOnly;
-      if (code || dataOnly) {
+      for (const item of toggle.children) setPressed(item, item.dataset.output === output);
+      codeOptions.hidden = output !== 'function';
+      notebookOptions.hidden = output !== 'notebook';
+      dataOptions.hidden = output !== 'database';
+      panel.hidden = output !== 'figure';
+      if (panel.hidden) {
         submit.disabled = false;
         return;
       }
@@ -671,7 +659,7 @@ export function exportDialog(
         ? 'Only images and rasterized objects use this resolution. Vector lines and text remain scalable.'
         : 'Output pixels per inch';
       transparent.holder.hidden = fmt === 'eps';
-      submit.disabled = !code && tight.input.checked && (pending || !!error);
+      submit.disabled = tight.input.checked && (pending || !!error);
       note.textContent = proof
         ? 'Exports use the original colors.'
         : fmt === 'svg' && text.input.checked
@@ -687,7 +675,7 @@ export function exportDialog(
             : 'Some labels extend past the page and may be cut off. ') + note.textContent;
       note.hidden = !note.textContent;
       dimensions.replaceChildren();
-      if (!code && tight.input.checked && !bounds) {
+      if (tight.input.checked && !bounds) {
         if (error) {
           dimensions.textContent = error;
           return;
@@ -741,7 +729,7 @@ export function exportDialog(
     };
     text.input.onchange = update;
     panel.append(formats, dpi.holder, tight.holder, transparent.holder, text.holder, dimensions, note);
-    body.append(toggle, name.holder, downloadName, panel, codeOptions, dataOptions);
+    body.append(toggle, name.holder, downloadName, panel, codeOptions, notebookOptions, dataOptions);
     if (dirty)
       body.append(el('p', 'callout caution compact-caution', 'Export uses the last successful run.'));
     actions.append(

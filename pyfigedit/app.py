@@ -88,6 +88,17 @@ class Editor:
 
         return self.apply_to(pickle.loads(self._input_figure)["original_figure"])
 
+    def export_notebook(self):
+        """Return the primary tab's last successful plot as a notebook and SQLite ZIP."""
+        from .notebook_export import export_notebook
+
+        studio = self.studio
+        with studio._lock:
+            if not studio.active or studio.closed:
+                raise ValueError("Run the figure and keep the editor open before exporting.")
+            token = studio.active.token
+        return export_notebook(studio, token)
+
     def get_code(self, mode="edited"):
         """Get edited module, one def, compact code, layout helper, or source."""
         if mode == "source":

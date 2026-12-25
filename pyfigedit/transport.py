@@ -22,6 +22,7 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 import numpy as np
 
+from .presentation import LAYOUT_FIELDS, ViewLiterals, layout_number, source_dpi
 from .workspace import MAX_BYTES, MAX_TEXT
 
 _HEADER = '''def make_figure(database="results.sqlite"):
@@ -265,22 +266,51 @@ def save_results(path, panels):
     return path
 
 
-def _lit(value):
+def _lit(value, *, layout=False):
     if isinstance(value, (np.generic, np.ndarray)):
         value = value.tolist()
     if isinstance(value, tuple):
-        return "(" + ", ".join(map(_lit, value)) + ("," if len(value) == 1 else "") + ")"
+        items = ", ".join(_lit(v, layout=layout) for v in value)
+        return "(" + items + ("," if len(value) == 1 else "") + ")"
     if isinstance(value, list):
-        return "[" + ", ".join(map(_lit, value)) + "]"
+        return "[" + ", ".join(_lit(v, layout=layout) for v in value) + "]"
     if isinstance(value, float) and not np.isfinite(value):
         return "np." + str(value) if value >= 0 or np.isnan(value) else "-np.inf"
     if not isinstance(value, (float, int, str, bool, type(None))):
         raise ValueError(f"Unsupported style value {type(value).__name__}. Use a custom adapter.")
-    return repr(value)
+    return repr(layout_number(value) if layout else value)
 
 
-def _kw(**props):
-    return ", ".join(k + "=" + _lit(v) for k, v in props.items() if v is not None)
+_STYLE_OPTIONS = (LAYOUT_FIELDS - {"x", "y", "w", "h", "width", "height", "ratio"}) | {
+    "figsize", "bbox_to_anchor", "loc", "labelrotation", "grid_linewidth",
+}
+
+
+def _color_literal(value, alpha=None):
+    """Use short hex for an exact 8-bit color. Never quantize a custom channel."""
+    if isinstance(value, np.ndarray):
+        value = value.tolist()
+    if isinstance(value, (list, tuple)) and len(value) in (3, 4):
+        channels = value
+        if len(value) == 4 and isinstance(value[3], (float, int)) and (
+            value[3] == 1 or isinstance(alpha, (float, int)) and value[3] == alpha
+        ):
+            channels = value[:3]
+        if all(isinstance(c, (int, float)) and 0 <= c <= 1 and round(c * 255) / 255 == c
+               for c in channels):
+            return repr("#" + "".join(f"{round(c * 255):02x}" for c in channels))
+    return _lit(value)
+
+
+def _kw(*, _view=None, **props):
+    def literal(key, value):
+        if key in ("facecolor", "edgecolor"):
+            return _color_literal(value, props.get("alpha"))
+        if _view is not None and key in ("loc", "bbox_to_anchor") and isinstance(value, tuple):
+            return _view(value, "legend")
+        return _lit(value, layout=key in _STYLE_OPTIONS)
+
+    return ", ".join(k + "=" + literal(k, v) for k, v in props.items() if v is not None)
 
 
 def _patch_color(patch, part):
@@ -368,7 +398,7 @@ def _text_box(text):
     return f", bbox=dict({fields})"
 
 
-def _text(text, owner, name, transform):
+def _text(text, owner, name, transform, view):
     from matplotlib.text import Annotation
 
     if isinstance(text, Annotation):
@@ -397,7 +427,9 @@ def _text(text, owner, name, transform):
     options = _kw(
         **_font(text), ha=text.get_ha(), va=text.get_va(), gid=name, zorder=text.get_zorder()
     )
-    return f"{owner}.text(*{_lit(text.get_position())}, {text.get_text()!r}, transform={transform}, {options}{_text_box(text)})"
+    position = (view(text.get_position(), "text") if transform in ("fig.transFigure", "ax.transAxes")
+                else _lit(text.get_position()))
+    return f"{owner}.text(*{position}, {text.get_text()!r}, transform={transform}, {options}{_text_box(text)})"
 
 
 def _palette(obj, columns):
@@ -450,6 +482,39 @@ def _artist_style(obj):
         alpha=obj.get_alpha(),
         visible=obj.get_visible(),
         rasterized=obj.get_rasterized(),
+    )
+
+
+def _arrow_options(obj, ax, key):
+    """Rebuild a data-space arrow from its endpoints, never its DPI-dependent outline."""
+    from matplotlib.patches import ArrowStyle, ConnectionStyle, FancyArrowPatch
+
+    style = obj.get_arrowstyle()
+    connector = obj.get_connectionstyle()
+    arrows = {
+        ArrowStyle.CurveB: "->", ArrowStyle.CurveA: "<-", ArrowStyle.CurveAB: "<->",
+        ArrowStyle.CurveFilledB: "-|>", ArrowStyle.CurveFilledA: "<|-",
+        ArrowStyle.CurveFilledAB: "<|-|>",
+    }
+    if (
+        type(obj) is not FancyArrowPatch
+        or obj.get_data_transform() != ax.transData
+        or getattr(obj, "_posA_posB", None) is None
+        or obj.patchA is not None or obj.patchB is not None or obj.get_clip_path() is not None
+        or type(connector) is not ConnectionStyle.Arc3
+        or type(style) not in arrows
+    ):
+        raise ValueError(f"Use a drawing adapter for this FancyArrowPatch on {key}.")
+    return dict(
+        arrowstyle=(f"{arrows[type(style)]},head_length={float(style.head_length)},"
+                    f"head_width={float(style.head_width)}"),
+        connectionstyle=f"arc3,rad={float(connector.rad)}",
+        shrinkA=obj.shrinkA, shrinkB=obj.shrinkB,
+        mutation_scale=obj.get_mutation_scale(), mutation_aspect=obj.get_mutation_aspect(),
+        facecolor=_patch_color(obj, "face"), edgecolor=_patch_color(obj, "edge"),
+        linewidth=obj.get_linewidth(), linestyle=obj.get_linestyle(), fill=obj.get_fill(),
+        capstyle=obj.get_capstyle(), joinstyle=obj.get_joinstyle(),
+        hatch=obj.get_hatch(), clip_on=obj.get_clip_on(),
     )
 
 
@@ -511,6 +576,8 @@ def _series_id(obj, name, label, collisions=()):
                 arrays.extend(p.vertices for p in obj.get_paths())
     elif hasattr(obj, "patches"):
         arrays = [[(*p.get_xy(), p.get_width(), p.get_height()) for p in obj.patches]]
+    elif getattr(obj, "_posA_posB", None) is not None:
+        arrays = [obj._posA_posB]
     elif hasattr(obj, "get_path"):
         arrays = [obj.get_path().vertices]
     else:
@@ -532,7 +599,7 @@ def _bar_type(cb, axis, emit):
     if cb.ax.get_gid():
         emit(f"bar.ax.set_gid({cb.ax.get_gid()!r})")
     emit(f"bar.ax.{dim}axis.set_label_position({axis.get_label_position()!r})")
-    emit(f"bar.ax.{dim}axis.labelpad = {_lit(axis.labelpad)}")
+    emit(f"bar.ax.{dim}axis.labelpad = {_lit(axis.labelpad, layout=True)}")
     where = axis.get_ticks_position()
     if where not in ("default", "unknown"):
         emit(f"bar.ax.{dim}axis.set_ticks_position({where!r})")
@@ -566,20 +633,20 @@ def _collection_scale(obj, norms, palette, emit):
     return f", cmap={_palette(obj, palette)}, norm={norms[ident]}"
 
 
-def _attached_colorbar(obj, ref, emit):
+def _attached_colorbar(obj, ref, emit, view):
     cb = getattr(obj, "colorbar", None)
     if cb is None:
         return
     cax = cb.ax
     axis = cax.yaxis if cb.orientation == "vertical" else cax.xaxis
     emit(
-        f"bar = fig.colorbar({ref}, cax=fig.add_axes({_lit(cax.get_position().bounds)}), orientation={cb.orientation!r})"
+        f"bar = fig.colorbar({ref}, cax=fig.add_axes({view(cax.get_position().bounds)}), orientation={cb.orientation!r})"
     )
     emit(f"bar.set_label({axis.label.get_text()!r}, {_kw(**_font(axis.label))})")
     _bar_type(cb, axis, emit)
 
 
-def _contour_artist(obj, ref, gid, options, emit, save, norms):
+def _contour_artist(obj, ref, gid, options, emit, save, norms, view):
     """Recreate a native contour set from the final paths, without interpolating a grid."""
     import matplotlib as mpl
     from .integrity import contour_geometry
@@ -666,7 +733,7 @@ def _contour_artist(obj, ref, gid, options, emit, save, norms):
             extendfrac=cb.extendfrac,
             extendrect=cb.extendrect,
         )
-        emit(f"bar = fig.colorbar({ref}, cax=fig.add_axes({_lit(bounds)}), {bar_options})")
+        emit(f"bar = fig.colorbar({ref}, cax=fig.add_axes({view(bounds)}), {bar_options})")
         emit(f"bar.set_label({axis.label.get_text()!r}, {_kw(**_font(axis.label))})")
         _bar_type(cb, axis, emit)
 
@@ -708,7 +775,7 @@ def _marker_style(obj):
     )
 
 
-def _spatial_artist(obj, ref, gid, options, emit, save):
+def _spatial_artist(obj, ref, gid, options, emit, save, view):
     """Capture true vertices, never the view-dependent XY drawing paths."""
     from .integrity import geometry_3d
     from mpl_toolkits.mplot3d.art3d import (
@@ -809,7 +876,7 @@ def _spatial_artist(obj, ref, gid, options, emit, save):
         cax = cb.ax
         axis = cax.yaxis if cb.orientation == "vertical" else cax.xaxis
         emit(
-            f"bar=fig.colorbar({ref},cax=fig.add_axes({_lit(cax.get_position().bounds)}),orientation={cb.orientation!r})"
+            f"bar=fig.colorbar({ref},cax=fig.add_axes({view(cax.get_position().bounds)}),orientation={cb.orientation!r})"
         )
         emit(f"bar.set_label({axis.label.get_text()!r}, {_kw(**_font(axis.label))})")
         _bar_type(cb, axis, emit)
@@ -906,7 +973,7 @@ def _secondary_axis(child, emit):
         f"functions=(lambda v: v*{g}+({b}), lambda v: (v-({b}))/({g})))"
     )
     emit(
-        f"secondary.set_{dim}label({axis.label.get_text()!r}, labelpad={_lit(axis.labelpad)}, "
+        f"secondary.set_{dim}label({axis.label.get_text()!r}, labelpad={_lit(axis.labelpad, layout=True)}, "
         f"{_kw(**_font(axis.label))})"
     )
     emit(f"secondary.set_gid({_lit(child.get_gid())})")
@@ -1046,7 +1113,7 @@ def _point_rows(db, panel, key, fields):
     db.executemany("INSERT INTO plot_points VALUES(?,?,?,?,?,?)", rows())
 
 
-def _capture_figure_lines(fig, lines, db, panel, emit, unique, preserve_ids, crop):
+def _capture_figure_lines(fig, lines, db, panel, emit, unique, preserve_ids, crop, view):
     """Store swatch coordinates separately from data traces, even on a cropped tab."""
     if not lines:
         return
@@ -1077,9 +1144,10 @@ def _capture_figure_lines(fig, lines, db, panel, emit, unique, preserve_ids, cro
             width, height = width * crop.width, height * crop.height
         emit(f"s = data_1[{key!r}]")
         emit(f"symbol = Line2D(s['x'], s['y'], {_kw(**options)})")
-        emit(f"symbol._pfe_figure_map = {_lit((left, bottom, width, height))}")
-        emit(f"symbol.set_transform(Affine2D().translate({-left!r}, {-bottom!r})"
-             f".scale({1 / width!r}, {1 / height!r}) + fig.transFigure)")
+        emit(f"symbol._pfe_figure_map = {view((left, bottom, width, height))}")
+        emit("left, bottom, width, height = symbol._pfe_figure_map")
+        emit("symbol.set_transform(Affine2D().translate(-left, -bottom)"
+             ".scale(1 / width, 1 / height) + fig.transFigure)")
         emit("fig.add_artist(symbol)")
 
 
@@ -1113,7 +1181,7 @@ def _fixed_lines(fig):
 
 
 def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, measure_only=False,
-             transparent=False):
+             transparent=False, output_dpi=None):
     """Generate explicit native drawing statements. Analysis code never enters the output."""
     import matplotlib as mpl
     from matplotlib.collections import (
@@ -1125,7 +1193,7 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
     from matplotlib.axes._secondary_axes import SecondaryAxis
     from matplotlib.container import BarContainer, ErrorbarContainer
     from matplotlib.contour import ContourSet
-    from matplotlib.patches import Ellipse, PathPatch, Polygon, Rectangle, StepPatch
+    from matplotlib.patches import Ellipse, FancyArrowPatch, PathPatch, Polygon, Rectangle, StepPatch
     from matplotlib.quiver import Quiver
     from matplotlib.ticker import FixedFormatter, FixedLocator, FuncFormatter
 
@@ -1234,9 +1302,13 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
         emit("with plt.rc_context(tex_settings):")
         figure_class = ", FigureClass=_TeXFigure"
     first_drawing_line = len(code)
+    view = ViewLiterals()
+    arrow_imported = False
     face = (0.0, 0.0, 0.0, 0.0) if transparent else fig.get_facecolor()
+    dpi = source_dpi(fig.dpi if output_dpi is None else output_dpi)
+    figsize = view(fig.get_size_inches().tolist(), "size")
     emit(
-        f"fig = plt.figure({_kw(figsize=fig.get_size_inches(), dpi=fig.dpi, facecolor=face, layout='none')}{figure_class})"
+        f"fig = plt.figure(figsize={figsize}, {_kw(dpi=dpi, facecolor=face, layout='none')}{figure_class})"
     )
     if credit:
         emit(f"fig._pyfigedit_gallery_key = {origin!r}")
@@ -1269,8 +1341,8 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
         if ax in parents:
             owner, bounds = parents[ax]
             emit(
-                f"ax_{i} = ax = {owners[owner]}.inset_axes({_lit(bounds)}, gid={panel_gid!r}, "
-                f"facecolor={_lit(ax.get_facecolor())}, zorder={_lit(ax.get_zorder())}{shared})"
+                f"ax_{i} = ax = {owners[owner]}.inset_axes({view(bounds)}, gid={panel_gid!r}, "
+                f"facecolor={_color_literal(ax.get_facecolor())}, zorder={_lit(ax.get_zorder())}{shared})"
             )
         else:
             # imshow applies a data aspect ratio within its allocated box.
@@ -1284,7 +1356,7 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
             )
             bounds = ax.get_position(original=image_slot or ax.name == "polar").bounds
             emit(
-                f"ax_{i} = ax = fig.add_axes({_lit(bounds)}, gid={panel_gid!r}, facecolor={_lit(ax.get_facecolor())}{shared})"
+                f"ax_{i} = ax = fig.add_axes({view(bounds)}, gid={panel_gid!r}, facecolor={_color_literal(ax.get_facecolor())}{shared})"
             )
             if image_slot or ax.name == "polar":
                 emit(f"ax.set_anchor({_lit(ax.get_anchor())})")
@@ -1376,9 +1448,9 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                 emit(f"s = data[{key!r}]")
 
             if isinstance(obj, ContourSet):
-                _contour_artist(obj, ref, gid, options, emit, save, norms)
+                _contour_artist(obj, ref, gid, options, emit, save, norms, view)
             elif ax.name == "3d":
-                _spatial_artist(obj, ref, gid, options, emit, save)
+                _spatial_artist(obj, ref, gid, options, emit, save, view)
             elif obj in lines:
                 if obj.get_transform() == ax.transData:
                     transform = ""
@@ -1485,6 +1557,13 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                     emit(
                         f"{ref} = ax.add_patch(Polygon(s['xy'],closed={obj.get_closed()!r},{_kw(gid=gid, **options)}))"
                     )
+            elif isinstance(obj, FancyArrowPatch):
+                options.update(_arrow_options(obj, ax, key))
+                save(endpoints=obj._posA_posB)
+                if not arrow_imported:
+                    emit("from matplotlib.patches import FancyArrowPatch")
+                    arrow_imported = True
+                emit(f"{ref} = ax.add_patch(FancyArrowPatch(*s['endpoints'], {_kw(gid=gid, **options)}))")
             elif isinstance(obj, (Ellipse, PathPatch)):
                 if obj.get_data_transform() != ax.transData:
                     raise ValueError(f"Custom patch transform on {key}.")
@@ -1603,7 +1682,7 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                     emit(
                         f"{ref} = ax.scatter(s['x'], s['y'], s=s['sizes'], marker=marker, c=s['colors'], edgecolors={edge_arg}, linewidths=s['widths'], {_kw(gid=gid, **options)}{scale})"
                     )
-                _attached_colorbar(obj, ref, emit)
+                _attached_colorbar(obj, ref, emit, view)
 
             elif isinstance(obj, (PolyCollection, LineCollection)):
                 if obj.get_transform() != ax.transData:
@@ -1680,7 +1759,7 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                     )
                     if dense:
                         emit("ax.update_datalim(s['segments'].reshape(-1, 2))")
-                    _attached_colorbar(obj, ref, emit)
+                    _attached_colorbar(obj, ref, emit, view)
                     continue
                 vals = {f"part_{k}": v for k, v in enumerate(parts)}
                 save(
@@ -1701,7 +1780,7 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                 emit(
                     f"{ref} = ax.add_collection({kind}(parts, facecolors={face_arg},edgecolors={edge_arg},linewidths=s['width'],{_kw(gid=gid, **options)}{args}))"
                 )
-                _attached_colorbar(obj, ref, emit)
+                _attached_colorbar(obj, ref, emit, view)
             else:
                 raise ValueError(
                     f"Unsupported {name} in {panel}. Port it as an explicit result series."
@@ -1751,13 +1830,15 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                 else:
                     raise ValueError("Use an explicit adapter for this Z scale.")
                 emit(f"ax.set_zscale({ax.get_zscale()!r}{params})")
-            emit(f"ax.set_zlim({_lit(ax.get_zlim())}, view_margin=0)")
+            emit(f"ax.set_zlim({view(ax.get_zlim(), 'zlim')}, view_margin=0)")
             for dim, axis in (("x", ax.xaxis), ("y", ax.yaxis), ("z", ax.zaxis)):
                 grid = axis._axinfo["grid"]
                 style = _kw(
                     color=grid["color"], linewidth=grid["linewidth"], linestyle=grid["linestyle"]
                 )
                 emit(f"ax.{dim}axis._axinfo['grid'].update({style})")
+                if not axis.gridlines.get_visible():
+                    emit(f"ax.{dim}axis.gridlines.set_visible(False)")
                 ticks = axis.get_major_ticks()
                 if ticks:
                     tick = ticks[0]
@@ -1773,7 +1854,7 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                     )
                     emit(f"ax.tick_params(axis={dim!r}, {style})")
             emit(
-                f"ax.set_zlabel({ax.get_zlabel()!r}, labelpad={_lit(ax.zaxis.labelpad)}, {_kw(**_font(ax.zaxis.label))})"
+                f"ax.set_zlabel({ax.get_zlabel()!r}, labelpad={_lit(ax.zaxis.labelpad, layout=True)}, {_kw(**_font(ax.zaxis.label))})"
             )
         for dim, axis in [("x", ax.xaxis), ("y", ax.yaxis)]:
             scale = axis.get_scale()
@@ -1788,9 +1869,10 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                     base = ", " + _kw(linear_width=axis.get_transform().linear_width)
                 emit(f"ax.set_{dim}scale({scale!r}{base})")
             margin = ", view_margin=0" if ax.name == "3d" else ""
-            emit(f"ax.set_{dim}lim({_lit(getattr(ax, 'get_' + dim + 'lim')())}{margin})")
+            limits = view(getattr(ax, "get_" + dim + "lim")(), dim + "lim")
+            emit(f"ax.set_{dim}lim({limits}{margin})")
             emit(
-                f"ax.set_{dim}label({axis.label.get_text()!r}, labelpad={axis.labelpad!r}, {_kw(**_font(axis.label))})"
+                f"ax.set_{dim}label({axis.label.get_text()!r}, labelpad={_lit(axis.labelpad, layout=True)}, {_kw(**_font(axis.label))})"
             )
             if ax.name == "3d":
                 continue
@@ -1856,7 +1938,7 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                 locs = axis.get_majorticklocs()
                 labels = axis.get_major_formatter().format_ticks(locs)
                 emit(f"ax.{dim}axis.set_ticks({_lit(locs)}, labels={labels!r})")
-                emit(f"ax.set_{dim}lim({_lit(getattr(ax, 'get_' + dim + 'lim')())})")
+                emit(f"ax.set_{dim}lim({limits})")
         if ax.name == "3d":
             # Rebuild locators after setting scales. Use locators directly
             # so an outlying tick does not expand explicit XYZ limits.
@@ -1904,7 +1986,7 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
             if title.get_text():
                 pad = float(ax.titleOffsetTrans.transform((0, 0))[1]) * 72 / fig.dpi
                 emit(
-                    f"ax.set_title({title.get_text()!r}, loc={loc!r}, pad={pad!r}, {_kw(**_font(title))})"
+                    f"ax.set_title({title.get_text()!r}, loc={loc!r}, pad={_lit(pad, layout=True)}, {_kw(**_font(title))})"
                 )
         for edge, spine in ax.spines.items():
             emit(
@@ -1932,6 +2014,7 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                     if preserve_ids
                     else unique(text.get_gid(), f"{panel}_text_{j + 1}"),
                     transform,
+                    view,
                 )
             )
         # Axes3D disables the ordinary 2D frame even with visible XYZ axes.
@@ -1982,7 +2065,7 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
             values=cb.values,
         )
         emit(
-            f"bar = fig.colorbar(scale, cax=fig.add_axes({_lit(bounds)}, gid={cax.get_gid()!r}), {opts})"
+            f"bar = fig.colorbar(scale, cax=fig.add_axes({view(bounds)}, gid={cax.get_gid()!r}), {opts})"
         )
         axis = cax.yaxis if cb.orientation == "vertical" else cax.xaxis
         emit(f"bar.set_label({axis.label.get_text()!r}, {_kw(**_font(axis.label))})")
@@ -1992,13 +2075,13 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
         # Remap the selected axes and attached scales together, preserving
         # physical plot size and native camera projection in a smaller figure.
         emit("fig._pfe_split_view = True")
-        emit(f"left, bottom, width, height = {_lit(tuple(crop.bounds))}")
+        emit(f"left, bottom, width, height = {view(crop.bounds, 'crop')}")
         emit("for panel in fig.axes:")
         emit("    x, y, w, h = panel.get_position(original=True).bounds")
         emit("    panel.set_position([(x-left)/width, (y-bottom)/height, w/width, h/height])")
         emit("fig.set_size_inches(fig.get_size_inches() * [width, height], forward=False)")
     _capture_figure_lines(fig, symbols, db, keys[0], emit, unique, preserve_ids,
-                          crop if panel_view is not None else None)
+                          crop if panel_view is not None else None, view)
     for j, text in enumerate(fig.texts if panel_view is None else ()):
         emit(
             _text(
@@ -2006,6 +2089,7 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                 "fig",
                 text.get_gid() if preserve_ids else unique(text.get_gid(), f"figure_text_{j + 1}"),
                 "fig.transFigure",
+                view,
             )
         )
     figure_legends = _legends(fig) if panel_view is None else (
@@ -2083,6 +2167,7 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                 from matplotlib.transforms import BboxTransformFrom
                 box = box.transformed(BboxTransformFrom(crop))
             props = _kw(
+                _view=view,
                 loc=lg._loc,
                 bbox_to_anchor=tuple(box.bounds) if lg._bbox_to_anchor is not None
                 or (owner is fig and panel_view is not None) else None,
@@ -2158,13 +2243,14 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                 "\n", "\n            "
             )
         code[i] = prefix + f"        data_{i} = load_panel(db, {panel!r},\n            {spec})"
+    code[0] = view.save(db, keys[0], code[0])
     source = "\n".join(code) + "\n"
     compile(source, "figure.py", "exec")
     return source
 
 
 def capture(fig, edits=None, *, preserve_ids=False, points=False, panel_view=None, measure_only=False,
-            transient=False, transparent=False):
+            transient=False, transparent=False, output_dpi=None):
     """Build a two-member archive from an already computed Figure."""
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "results.sqlite"
@@ -2177,6 +2263,7 @@ def capture(fig, edits=None, *, preserve_ids=False, points=False, panel_view=Non
                 panel_view=panel_view,
                 measure_only=measure_only,
                 transparent=transparent,
+                output_dpi=output_dpi,
             )
             if points and not db.execute("SELECT 1 FROM plot_points LIMIT 1").fetchone():
                 raise ValueError(

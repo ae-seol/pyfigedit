@@ -302,7 +302,11 @@ def _style_spatial_grid(view, p):
             alpha = p.get("gridalpha", to_rgba(grid["color"])[3])
             grid["color"] = to_rgba(p.get("gridcolor", grid["color"]), alpha)
         if "gridstyle" in p:
-            grid["linestyle"] = p["gridstyle"]
+            # Matplotlib 3.10 collections only accept the capitalized spelling.
+            # A dash-free collection can still draw a solid stroke.
+            hidden = str(p["gridstyle"]).lower() == "none"
+            grid["linestyle"] = "None" if hidden else p["gridstyle"]
+            axis.gridlines.set_visible(not hidden)
         if "gridwidth" in p:
             grid["linewidth"] = p["gridwidth"]
 
@@ -946,7 +950,7 @@ def _edit_patch(fig, obj, p):
     if isinstance(obj, Collection) and str(p.get("linestyle", "")).lower() == "none":
         # Matplotlib collections normalize "none" to a solid dash pattern.
         # Suppress the border while keeping the filled area and samples.
-        p = {**p, "linewidth": 0}
+        p = {**p, "linestyle": "None", "linewidth": 0}
         obj._pfe_no_stroke = True
     if (
         isinstance(obj, Collection)

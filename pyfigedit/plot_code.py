@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from textwrap import indent
 
+from .presentation import clean_edits
+
 # Never interpolate identifiers from files. Parameter values are literals and
 # edit keys must be a subset of the known properties of that template.
 _LINE = {
@@ -40,6 +42,7 @@ def portable_plot(mapping, edits, nodes=()):
             combined[other] = {k: v for k, v in combined[other].items() if k != alias}
             if not combined[other]:
                 combined.pop(other)
+    combined = clean_edits(combined)
     source = simple_source(mapping, combined)
     targets = {}
     if source is None:

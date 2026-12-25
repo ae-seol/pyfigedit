@@ -450,6 +450,14 @@ class Handler(BaseHTTPRequestHandler):
                 payload = studio.export(session, format=fmt, **options)
             return self._send(payload, EXPORTS[fmt], name="figure." + fmt)
         elif path == "/api/capture":
+            if obj.get("notebook") is True:
+                if obj.get("database") or obj.get("points"):
+                    raise ValueError("Choose one notebook or database export.")
+                from .notebook_export import export_notebook
+
+                return self._send(
+                    export_notebook(studio, session), "application/zip", name="notebook.zip"
+                )
             from .transport import write_pair
             import tempfile
             import io

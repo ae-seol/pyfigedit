@@ -6,6 +6,7 @@ import json
 import re
 from zipfile import ZIP_STORED, ZipFile
 
+from .presentation import clean_edits
 from .workspace import MAX_BYTES
 
 
@@ -108,7 +109,7 @@ def _route_figure_items(records, axes, groups, renderer, kind):
     return routed
 
 
-def split(engine, doc, plan):
+def split(engine, doc, plan, *, notebook=False):
     from matplotlib.transforms import Bbox
     from PIL import Image
 
@@ -295,6 +296,8 @@ def split(engine, doc, plan):
                 labels[alias] = _floating_label(current, floating[label_id], crop)
             layout = _remap(doc, aliases, crop, context)
             layout["edits"].update(labels)
+            if notebook and "facecolor" in doc["edits"].get("fig", {}):
+                layout["edits"]["fig"] = {"facecolor": doc["edits"]["fig"]["facecolor"]}
             digest = hashlib.sha256(
                 "".join(
                     sorted(engine._coordinates[k] for k in aliases if k in engine._coordinates)
@@ -309,6 +312,10 @@ def split(engine, doc, plan):
             try:
                 pair = capture(
                     fig,
+                    # The canvas DPI was adjusted to a pixel width for measuring
+                    # this crop. The saved renderer must use the source figure DPI.
+                    output_dpi=engine.dpi,
+                    edits=layout["edits"] if notebook else None,
                     preserve_ids=True,
                     transient=True,
                     # Linked groups can overlap. Emit a transparent background
@@ -322,6 +329,13 @@ def split(engine, doc, plan):
                 for cb in unset:
                     cb.mappable.colorbar = cb
             z.writestr(f"{i}.zip", pair)
+            if notebook:
+                # The notebook displays a fresh replay of each exported function.
+                # No tabs, preview rasters or changes to the displayed frame are needed.
+                info.append({"digest": digest, "views": group["views"]})
+                if output.tell() > MAX_BYTES:
+                    raise ValueError("The panel data exceeds the notebook size limit.")
+                continue
             # Build a thumbnail with only this group's visible objects. Never
             # show an excluded neighbour between two non-adjacent axes.
             from matplotlib.backends.backend_agg import RendererAgg
@@ -486,6 +500,9 @@ def merge_layout(original, page, sources, plan):
         placements[tab] = item
 
     def apply_part(doc, base, reverse, labels, original_box, target, boxes, is_page=False):
+        # Compare the split baseline in the same units and precision as the
+        # saved page. Converting inches to mm alone must not count as a resize.
+        baseline = clean_edits(base["edits"], for_storage=True)
         # Use absolute coordinates to avoid accumulating offsets on a second merge.
         ox, oy, ow, oh = original_box
         x, y, w, h = target
@@ -495,7 +512,7 @@ def merge_layout(original, page, sources, plan):
         ):
             raise ValueError("Change the size and background on the layout page before merging.")
         for alias, source in labels.items():
-            start = base["edits"][alias]
+            start = baseline[alias]
             patch = doc["edits"].get(alias)
             if patch == start and not moved:
                 continue
@@ -533,10 +550,10 @@ def merge_layout(original, page, sources, plan):
             if not style:
                 edits.pop(source, None)
 
-        for alias in base["edits"].keys() | doc["edits"].keys():
+        for alias in baseline.keys() | doc["edits"].keys():
             if alias in labels or (not is_page and alias == "fig"):
                 continue
-            before = base["edits"].get(alias, {})
+            before = baseline.get(alias, {})
             now = doc["edits"].get(alias, {})
             if now.get("kind", before.get("kind")) == "panel":
                 continue

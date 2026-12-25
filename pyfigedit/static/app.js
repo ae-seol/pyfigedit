@@ -478,7 +478,7 @@ defaultTools.append(
 );
 $('style-panel').prepend(defaultTools);
 const dock = createDock({
-  exportPair: safe(() => exportFigure(true)),
+  exportPair: safe(() => exportFigure('function')),
   plotFile: safe((name) => importPlot(null, name)),
   canPlot: numericFile,
   run: safe(run),
@@ -3190,7 +3190,7 @@ async function togglePaper() {
   }
   paper.show(scene, { ...defaults, ...paperState }, issues, config.catalog);
 }
-async function exportFigure(pair = false, baseName = '') {
+async function exportFigure(initial = 'figure', baseName = '') {
   if (!hasScene() || running || writing) return;
   await settle();
   if (doc.sheet && scene.integrity?.complete === false) {
@@ -3207,7 +3207,7 @@ async function exportFigure(pair = false, baseName = '') {
     sourceDirty,
     grayProof,
     () => api('export/measure', { session }),
-    pair === true,
+    ['function', 'notebook'].includes(initial) ? initial : 'figure',
     scene.nodes.some((n) => ['line', 'scatter'].includes(n.kind)),
     plotKind,
     outsidePage(scene).some((n) => ['title', 'xlabel', 'ylabel', 'zlabel', 'ticks'].includes(n.kind))
@@ -3229,16 +3229,18 @@ async function exportFigure(pair = false, baseName = '') {
           : {
               label: 'Also export Function + DB…',
               action: safe(() => {
-                if (origin === session) return exportFigure(true, request.name.replace(/\.[^.]+$/, ''));
+                if (origin === session) return exportFigure('function', request.name.replace(/\.[^.]+$/, ''));
               }),
             }
       );
     },
-    request.options.database
-      ? 'Preparing SQLite database'
-      : request.code
-        ? 'Preparing function and database'
-        : 'Exporting figure'
+    request.options.notebook
+      ? 'Preparing notebook and verifying plots'
+      : request.options.database
+        ? 'Preparing SQLite database'
+        : request.code
+          ? 'Preparing function and database'
+          : 'Exporting figure'
   );
 }
 async function quit() {
@@ -3338,7 +3340,8 @@ $('save-scope').onclick = () =>
   menu($('save-scope'), [
     ...saveChoices(),
     ['file-down', 'Save as…', safe(saveAs)],
-    ['code-xml', 'Export Function + DB…', safe(() => exportFigure(true)), null, !hasScene()],
+    ['code-xml', 'Export Function + DB…', safe(() => exportFigure('function')), null, !hasScene()],
+    ['book-open', 'Export Notebook + DB…', safe(() => exportFigure('notebook')), null, !hasScene()],
     'Project · .pyfig.zip · Includes edit history',
     doc.sheet
       ? 'Includes linked source tabs'

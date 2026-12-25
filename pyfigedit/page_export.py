@@ -12,11 +12,12 @@ from pathlib import Path
 from textwrap import indent
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from .presentation import VIEW_TABLE, clean_edits
 from .transport import _schema
 from .workspace import MAX_BYTES, MAX_TEXT
 
 
-def _scope_loader(source, index):
+def _scope_loader(source, index, function_name):
     """Use a private function and table namespace for each source's own loader."""
     tree = ast.parse(source)
     fn = tree.body[0]
@@ -32,19 +33,27 @@ def _scope_loader(source, index):
         raise ValueError("The panel has no portable results loader.")
     prefix = f"p{index}/"
     lines = source.splitlines()
-    lines[fn.lineno - 1] = lines[fn.lineno - 1].replace("def make_figure(", f"def draw_{index}(", 1)
+    lines[fn.lineno - 1] = lines[fn.lineno - 1].replace("def make_figure(", f"def {function_name}(", 1)
     padding = " " * loader.body[0].col_offset
     lines[loader.body[0].lineno - 1 : loader.body[0].lineno - 1] = [
         padding + f"panel = {prefix!r} + panel",
         padding + f"expected = {{k: ({prefix!r} + v[0], *v[1:]) for k,v in expected.items()}}",
     ]
-    return indent("\n".join(lines), "    ")
+    return "\n".join(lines)
 
 
 def _merge(db, path, index, name):
     prefix = f"p{index}/"
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as src:
         src.execute("PRAGMA trusted_schema=OFF")
+        if src.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='view_precision'").fetchone():
+            db.execute(VIEW_TABLE)
+            db.executemany(
+                "INSERT INTO view_precision VALUES(?,?)",
+                ((prefix + p, settings) for p, settings in src.execute(
+                    "SELECT panel,settings FROM view_precision"
+                )),
+            )
         db.executemany(
             "INSERT INTO panels VALUES(?,?,?,?)",
             (
@@ -90,7 +99,7 @@ def combine(doc, parts):
             for index, (tab, (name, pair)) in enumerate(parts.items(), 1):
                 with ZipFile(io.BytesIO(pair)) as z:
                     source = z.read("figure.py").decode("utf8")
-                    code.append(_scope_loader(source, index))
+                    code.append(indent(_scope_loader(source, index, f"draw_{index}"), "    "))
                     code.append("")
                     path = root / f"source_{index}.sqlite"
                     path.write_bytes(z.read("results.sqlite"))
@@ -105,7 +114,7 @@ def combine(doc, parts):
         for index, tag in enumerate(links.values(), 1):
             code.append(f"        {tag!r}: draw_{index}(database),")
         code.append("    }")
-        spec = pprint.pformat(edits, sort_dicts=False, width=88, compact=True)
+        spec = pprint.pformat(clean_edits(edits), sort_dicts=False, width=88, compact=True)
         code.append(indent("layout = " + spec, "    "))
         code.append("    return make_page(panels, layout)")
         source = "\n".join(code) + "\n"

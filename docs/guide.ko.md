@@ -81,6 +81,29 @@ import pyfigedit as pfe
 editor = pfe.edit(fig, block=False)
 ~~~
 
+## Jupyter 노트북으로 내보내기
+
+**Export → Notebook + DB**를 선택하세요. ZIP을 풀고 `figure.ipynb`와 `results.sqlite`를 같은 폴더에 둡니다. Jupyter에서 그 폴더를 작업 디렉터리로 사용하면 경로를 바꾸지 않고 실행할 수 있습니다. [두 패널 예제](../examples/notebook/figure.ipynb)는 NumPy와 Matplotlib으로 실행됩니다. [노트북과 데이터 받기](../examples/notebook/figure_notebook.zip)
+
+열면 각 패널의 미리보기가 보입니다. 첫 셀에서 패키지를 불러온 뒤 **Figure1.(a)** 같은 제목 아래에서 함수 정의와 실행 셀을 차례로 실행하세요. 바로 아래에 그림이 표시됩니다. **Run All**로 전체를 실행할 수도 있습니다.
+
+한 그래프의 이중 축, 내장 인셋과 컬러바는 함께 표시됩니다. 여러 탭으로 조립한 페이지는 원본 탭별 그래프를 한 번씩 내보냅니다. 조립한 지면 전체를 재현하려면 **Function + DB**를 사용하세요. 두 방식 모두 마지막으로 실행에 성공한 상태를 사용합니다. 숨긴 계열도 데이터베이스에 포함될 수 있으니 공유 전에 확인하세요.
+
+Python에서 편집기를 열어 둔 상태라면 아래 예시로 기본 탭을 내보낼 수도 있습니다. 기존 ZIP을 덮어쓰지 않도록 새 파일명을 사용하세요.
+
+~~~python
+from pathlib import Path
+Path("figure_notebook.zip").write_bytes(editor.export_notebook())
+~~~
+
+실제 3D 축은 XYZ 좌표와 카메라 설정으로 다시 그립니다. 노트북에 저장된 미리보기는 정지 이미지입니다. Jupyter에서 직접 회전하려면 대화형 Matplotlib 백엔드로 실행하세요. 2D로 투영된 좌표만 있으면 깊이를 복원할 수 없습니다.
+
+### 내보낸 코드의 숫자 정밀도
+
+배치 좌표는 소수점 아래 네 자리까지 보여 줍니다. DPI는 원본 그림의 설정을 따르며 직접 지정한 소수 DPI도 유지합니다. 반올림으로 패널 위치나 축 범위가 바뀔 수 있는 경우 `view(...)`가 `results.sqlite`에서 정확한 값을 읽습니다. 괄호 안의 숫자 하나를 바꾸면 그 좌표만 새 값으로 적용됩니다. 측정 데이터와 3D 카메라 설정은 원래 정밀도를 유지합니다.
+
+Matplotlib `streamplot`의 유선 경로, 색상에 쓰인 수치, 기본 화살표의 양 끝 좌표도 저장됩니다. 그림 크기를 바꿔도 화살표는 Matplotlib 객체로 다시 그려집니다. 유선을 새로 계산하려면 원본 벡터장을 보관하세요.
+
 ## 코드와 수치로 다시 그리기
 
 **Export → Function + DB**로 내보낸 ZIP을 풀고 `figure.py`와 `results.sqlite`를 같은 폴더에 놓으세요. [예제 결과 ZIP](../examples/page/figure-1_results.zip)으로도 시험할 수 있습니다. 코드를 검토한 뒤 해당 폴더에서 PyFigEdit을 설치한 Python으로 다음 코드를 실행하세요.

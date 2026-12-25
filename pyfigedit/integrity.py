@@ -191,7 +191,7 @@ def coordinates(fig, *, records=None):
     )
     from matplotlib.container import BarContainer
     from matplotlib.contour import ContourSet
-    from matplotlib.patches import Ellipse, PathPatch, Polygon, Rectangle, StepPatch
+    from matplotlib.patches import Ellipse, FancyArrowPatch, PathPatch, Polygon, Rectangle, StepPatch
     from matplotlib.quiver import Quiver
 
     from .artists import _index_records
@@ -243,6 +243,16 @@ def coordinates(fig, *, records=None):
             arrays = [obj.get_xy()]
         elif kind == "patch" and isinstance(obj, Ellipse):
             arrays = [np.asarray([*obj.center, obj.width, obj.height, obj.angle], dtype=float)]
+        elif kind == "patch" and type(obj) is FancyArrowPatch:
+            # Streamplot arrowheads change shape with the renderer DPI. Only
+            # their unprojected data coordinates belong to the transfer check.
+            points = getattr(obj, "_posA_posB", None)
+            if points is None or obj.axes is None or obj.get_data_transform() != obj.axes.transData:
+                continue
+            endpoints = np.asarray(points)
+            if endpoints.dtype.kind not in "iuf":
+                continue
+            arrays = [endpoints]
         elif kind == "patch" and isinstance(obj, PathPatch):
             arrays = [obj.get_path().vertices, obj.get_path().codes]
         elif kind == "patch" and isinstance(obj, Rectangle):

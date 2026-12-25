@@ -9,6 +9,7 @@ from textwrap import indent
 from copy import deepcopy
 
 from .artists import generate_code
+from .presentation import clean_edits
 from .source import _literal, _script_inputs, _source_names, export_source
 
 
@@ -281,6 +282,7 @@ def _paste(program, name, saved, fallback, extras):
 
 def versions(doc, entry, edits, nodes):
     """All copy/export modes, also usable after an editor session closes."""
+    edits = clean_edits(edits)
     keys = set(edits)
     keys.update(p["panel"] for p in edits.values() if isinstance(p.get("panel"), str))
     anchors = {k: v for k, v in doc.get("anchors", {}).items() if k in keys}

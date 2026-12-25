@@ -603,19 +603,19 @@ dialog.plot-dialog.wide {
   }
 }
 
-.output-switch.with-data {
-  grid-template-columns: 0.87fr 1.4fr 1.2fr;
+.output-switch:not(.with-data) {
+  grid-template-columns: .8fr 1.3fr 1.35fr;
 }
-.output-switch.with-data > button {
+.output-switch > button {
   padding-inline: 4px;
   white-space: nowrap;
   min-width: 0;
 }
 @media (max-width: 450px) {
-  .output-switch.with-data .glyph {
+  .output-switch .glyph {
     display: none;
   }
-  .output-switch.with-data > button {
+  .output-switch > button {
     font-size: 11px;
     white-space: normal;
   }

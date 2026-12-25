@@ -22,6 +22,7 @@ from .identity import anchors
 from .markers import figure_markers, fixed_layout
 from .panel_render import PanelRender
 from .preflight import rendering_hints
+from .presentation import source_dpi
 from .segments import SegmentCache
 from .snapshot import ImageStore, copy_figure, defer_collection, figure_snapshot, limit_callbacks
 from .styles import source_categories
@@ -141,7 +142,7 @@ class FigureEngine:
         plt.close(fig)
         FigureCanvasAgg(fig)
         _shape(fig)
-        self.dpi = float(fig.dpi)
+        self.dpi = source_dpi(fig.dpi)
         # A live engine solves again on every replay. A finished tight_layout()
         # cannot move an axes and takes the same fast paths as no engine.
         self._live = not fixed_layout(fig)

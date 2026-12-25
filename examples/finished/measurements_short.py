@@ -47,7 +47,7 @@ def make_figure(database='results.sqlite', span=1.0):
         from pyfigedit import apply_layout
         settings = {
             'edits': {
-                'fig': {'width': 88.0, 'height': 53.37704918032788},
+                'fig': {'width': 88.0, 'height': 53.377},
                 'gid:response': {
                     'spinecolor': '#222222', 'spinewidth': 0.5, 'gridY': False,
                     'gridcolor': '#c6cbd2', 'gridalpha': 0.5, 'gridwidth': 0.35, 'ymin': -0.08,
