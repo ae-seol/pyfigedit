@@ -1,7 +1,7 @@
 # <img src="pyfigedit/static/mark.svg" width="42" align="absmiddle" alt=""> PyFigEdit
 
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy_Me_a_Coffee-FFDD00?logo=buymeacoffee&logoColor=181818)](https://buymeacoffee.com/ae_seol)
-[한국어](README.ko.md) · [Documentation](https://ae-seol.github.io/pyfigedit/#guides) · [Install or update](https://ae-seol.github.io/pyfigedit/install/)
+[한국어](README.ko.md) · [Documentation](https://ae-seol.github.io/pyfigedit/#guides) · [Install or update](https://ae-seol.github.io/pyfigedit/install/) · [▶ Watch the demo (2:31)](https://ae-seol.github.io/pyfigedit/demo/pyfigedit.mp4)
 
 **Edit existing Matplotlib figures. Export reproducible Python code.**
 
@@ -34,7 +34,14 @@ editor = pfe.edit(fig)
 
 **Export → Notebook + DB** creates a Jupyter notebook with a plotting function and an inline figure for each panel. [Preview the example](examples/notebook/figure.ipynb) · [Download the notebook and data](examples/notebook/figure_notebook.zip)
 
-![PyFigEdit with an editable time trace and an energy map on the same page](docs/images/pyfigedit-page.png)
+<a href="https://ae-seol.github.io/pyfigedit/demo/pyfigedit.mp4">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/ae-seol/pyfigedit/main/docs/images/pyfigedit-page.png">
+    <img src="https://ae-seol.github.io/pyfigedit/demo/preview.webp" alt="Watch the PyFigEdit demo. Change a plot style and drag the legend above the curves.">
+  </picture>
+</a>
+
+[▶ Watch the full demo](https://ae-seol.github.io/pyfigedit/demo/pyfigedit.mp4) · 2:31 · 1080p · [Video credits](https://github.com/ae-seol/pyfigedit/blob/gh-pages/demo/credits.md)
 
 **Save** keeps an editable project. **Export → Function + DB** gives you a Python function and the plotted data to [reproduce the edited figure](docs/guide.md#convert-an-existing-analysis). You can also export PDF, SVG or PNG.
 

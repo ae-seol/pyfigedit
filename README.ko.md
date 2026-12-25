@@ -1,7 +1,7 @@
 # <img src="pyfigedit/static/mark.svg" width="42" align="absmiddle" alt=""> PyFigEdit
 
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy_Me_a_Coffee-FFDD00?logo=buymeacoffee&logoColor=181818)](https://buymeacoffee.com/ae_seol)
-[English](README.md) · [사용 안내](docs/guide.ko.md) · [설치와 업데이트](docs/guide.ko.md#설치와-업데이트)
+[English](README.md) · [사용 안내](docs/guide.ko.md) · [설치와 업데이트](docs/guide.ko.md#설치와-업데이트) · [▶ 시연 영상 보기 (2:31)](https://ae-seol.github.io/pyfigedit/demo/pyfigedit.mp4)
 
 **이미 그린 Matplotlib 그래프를 직접 편집하고 Python 코드로 재현하세요.**
 
@@ -34,7 +34,14 @@ editor = pfe.edit(fig)
 
 **Export → Notebook + DB**로 내보내면 Jupyter에서 패널마다 함수를 실행하고 그 아래에 그림을 볼 수 있습니다. [예제 미리보기](examples/notebook/figure.ipynb) · [노트북과 데이터 받기](examples/notebook/figure_notebook.zip)
 
-![시간에 따른 신호와 에너지 지도를 한 페이지에서 편집하는 PyFigEdit 화면](docs/images/pyfigedit-page.png)
+<a href="https://ae-seol.github.io/pyfigedit/demo/pyfigedit.mp4">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/ae-seol/pyfigedit/main/docs/images/pyfigedit-page.png">
+    <img src="https://ae-seol.github.io/pyfigedit/demo/preview.webp" alt="PyFigEdit 시연 영상 보기. 그래프 스타일을 바꾸고 범례를 곡선 위쪽으로 옮기는 장면입니다.">
+  </picture>
+</a>
+
+[▶ 전체 영상 보기](https://ae-seol.github.io/pyfigedit/demo/pyfigedit.mp4) · 2분 31초 · 1080p · [영상 출처와 크레딧](https://github.com/ae-seol/pyfigedit/blob/gh-pages/demo/credits.md)
 
 **Save**로 프로젝트를 저장해 나중에 다시 편집하세요. **Export → Function + DB**로 함수와 데이터를 내보내면 [Python으로 수정한 그림을 재현](docs/guide.ko.md#코드와-수치로-다시-그리기)할 수 있습니다. PDF·SVG·PNG로도 저장할 수 있습니다.
 
