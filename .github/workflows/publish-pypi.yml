@@ -1,4 +1,4 @@
-name: Publish to PyPI
+name: Publish or verify PyPI
 
 on:
   workflow_dispatch:
@@ -8,7 +8,11 @@ on:
         type: string
         required: true
       publish:
-        description: Upload the verified distribution to PyPI
+        description: Upload only if this version is missing from PyPI
+        type: boolean
+        default: false
+      verify_existing:
+        description: Verify a live release without uploading (takes precedence over publish)
         type: boolean
         default: false
 
@@ -89,7 +93,8 @@ jobs:
           retention-days: 5
 
   publish:
-    if: inputs.publish && github.ref == 'refs/heads/main'
+    name: Verify deployment or publish a missing version
+    if: (inputs.publish || inputs.verify_existing) && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
     environment:
@@ -102,4 +107,70 @@ jobs:
         with:
           name: verified-distributions
           path: dist/
-      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+      - name: Check the version and compare both live distributions
+        id: live
+        shell: python
+        env:
+          VERIFY_ONLY: ${{ inputs.verify_existing }}
+          MAY_PUBLISH: ${{ inputs.publish }}
+          EXPECTED_SHA256: ${{ inputs.wheel_sha256 }}
+        run: |
+          import hashlib, io, json, os, re, tarfile
+          from pathlib import Path
+          from urllib.error import HTTPError
+          from urllib.parse import urlsplit
+          from urllib.request import urlopen
+
+          wheel, = Path("dist").glob("pyfigedit-*-py3-none-any.whl")
+          sdist, = Path("dist").glob("pyfigedit-*.tar.gz")
+          version = re.fullmatch(r"pyfigedit-([0-9]+\.[0-9]+\.[0-9]+)-py3-none-any\.whl", wheel.name)[1]
+          if sdist.name != f"pyfigedit-{version}.tar.gz":
+              raise SystemExit("Wrong source distribution version.")
+          sha = lambda data: hashlib.sha256(data).hexdigest()
+          if sha(wheel.read_bytes()) != os.environ["EXPECTED_SHA256"]:
+              raise SystemExit("The downloaded artifact differs from the tested wheel.")
+
+          def contents(raw):
+              # Ignore tar/gzip timestamps, but compare every file and its path.
+              files = {}
+              with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as archive:
+                  for member in archive:
+                      if member.isdir():
+                          continue
+                      if not member.isfile() or member.name in files:
+                          raise SystemExit("Unexpected entry in the source archive.")
+                      files[member.name] = sha(archive.extractfile(member).read())
+              return files
+
+          endpoint = f"https://pypi.org/pypi/pyfigedit/{version}/json"
+          try:
+              with urlopen(endpoint, timeout=30) as response:
+                  release = json.load(response)
+          except HTTPError as exc:
+              if exc.code != 404 or os.environ["VERIFY_ONLY"] != "false" or os.environ["MAY_PUBLISH"] != "true":
+                  raise
+              with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                  print("missing=true", file=out)
+              print("New version. Proceeding with Trusted Publishing.")
+          else:
+              files = {f["filename"]: f for f in release["urls"]}
+              if release["info"]["version"] != version or set(files) != {wheel.name, sdist.name}:
+                  raise SystemExit("Existing release is incomplete or has unexpected files.")
+              for package in (wheel, sdist):
+                  file = files[package.name]
+                  address = urlsplit(file["url"])
+                  if file["yanked"] or address.scheme != "https" or address.hostname != "files.pythonhosted.org":
+                      raise SystemExit("Unexpected or withdrawn distribution.")
+                  with urlopen(file["url"], timeout=90) as response:
+                      raw = response.read()
+                  if sha(raw) != file["digests"]["sha256"]:
+                      raise SystemExit("PyPI file digest mismatch.")
+                  if package == wheel and raw != wheel.read_bytes():
+                      raise SystemExit("PyPI wheel differs from the tested build.")
+                  if package == sdist and contents(raw) != contents(sdist.read_bytes()):
+                      raise SystemExit("PyPI source files differ from this commit.")
+                  print(f"Verified {package.name} SHA-256 {sha(raw)}")
+              print(f"Verified live PyPI deployment {version}. No upload required.")
+      - name: Upload a new version with Trusted Publishing
+        if: inputs.publish && !inputs.verify_existing && steps.live.outputs.missing == 'true'
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
