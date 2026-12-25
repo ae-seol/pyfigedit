@@ -58,9 +58,9 @@ export function python(state) {
     'ax.spines[["right", "top"]].set_visible(False)', 'ax.set_axisbelow(True)');
   if (a.grid) out.push('ax.grid(axis="y", color="#DEE3EB", linewidth=0.7, linestyle="--")');
   out.push('');
-  lines.forEach(({color,width,style,shade},i) => {
-    out.push(`line${i+1}, = ax.plot(x, y${i+1}, color="${color}", linewidth=${width}, linestyle="${styles[style][1]}")`);
-    if (shade) out.push(`ax.fill_between(x, y${i+1}, 0, color="${color}", alpha=0.105, linewidth=0)`);
+  lines.forEach(({label,color,width,style,shade},i) => {
+    out.push(`line${i+1}, = ax.plot(x, y${i+1}, gid="trace${i+1}", label=${string(label)}, color="${color}", linewidth=${width}, linestyle="${styles[style][1]}")`);
+    if (shade) out.push(`ax.fill_between(x, y${i+1}, 0, gid="fill${i+1}", color="${color}", alpha=0.105, linewidth=0)`);
   });
   out.push('', `ax.set(xlim=(${a.x0}, ${a.x1}), ylim=(${a.min}, ${a.max}))`,
     `ax.set_title(${string(a.title)}, loc="left", fontsize=15, pad=15, weight="bold", parse_math=False)`,

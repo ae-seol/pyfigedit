@@ -10,6 +10,7 @@
 - [Export a plot as a Jupyter notebook](https://ae-seol.github.io/pyfigedit/jupyter/) — Turn a multi-panel figure into independent Python functions with a shared SQLite database and inline previews.
 - [Keep a Matplotlib 3D plot rotatable](https://ae-seol.github.io/pyfigedit/3d-plots/) — Preserve original XYZ coordinates, projection and camera settings when transferring a 3D plot.
 - [Make an AI-generated plot editable](https://ae-seol.github.io/pyfigedit/ai-generated-plots/) — Find the Python source behind a plot and hand an editable figure back to a person, with any coding agent.
+- [Try the example editor](https://ae-seol.github.io/pyfigedit/studio/) — Use the PyFigEdit canvas and properties in the browser.
 
 ## Reference
 

@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="referrer" content="no-referrer">
+  <title>Try the Matplotlib editor | PyFigEdit</title>
+  <meta name="description" content="Try PyFigEdit in the browser. Use the real Matplotlib editor canvas with built-in samples. Edit and export without uploading a file.">
+  <link rel="canonical" href="https://ae-seol.github.io/pyfigedit/studio/">
+  <link rel="icon" href="../assets/mark.svg">
+  <link rel="stylesheet" href="./app.css">
+  <link rel="stylesheet" href="./layers.css">
+  <link rel="stylesheet" href="./viewport.css">
+  <link rel="stylesheet" href="./inspector.css">
+  <link rel="stylesheet" href="./ranges.css">
+  <link rel="stylesheet" href="./studio.css">
+  <script type="module" src="./studio.js"></script>
+</head>
+<body>
+<div id="studio" class="studio">
+  <header class="example-bar">
+    <a class="example-name" href="../" target="_top"><img src="../assets/mark.svg" width="26" height="26" alt="">PyFigEdit</a>
+    <label class="example-chooser"><span>Example</span><select id="example" aria-label="Choose an example">
+      <option value="spectra">Absorption spectra</option>
+      <option value="wave">Damped oscillation</option>
+      <option value="decay">Fluorescence decay</option>
+    </select></label>
+    <div class="toolbar-history">
+      <button class="icon-btn" id="undo" aria-label="Undo" title="Undo (Ctrl+Z)" disabled><i data-glyph="undo-2"></i></button>
+      <button class="icon-btn" id="redo" aria-label="Redo" title="Redo (Ctrl+Shift+Z)" disabled><i data-glyph="redo-2"></i></button>
+      <button class="btn quiet" id="reset" title="Reset this example" disabled><i data-glyph="rotate-ccw"></i><span>Reset</span></button>
+    </div>
+    <div class="grow"></div>
+    <button id="python" class="btn secondary" aria-label="View Python"><i data-glyph="code-xml"></i><span>View Python</span></button>
+    <button id="export" class="btn primary" aria-label="Export"><i data-glyph="download"></i><span>Export</span></button>
+  </header>
+  <main id="workbench" class="workbench">
+    <aside id="left" class="layers-host" aria-label="Layers"></aside>
+    <section id="center" class="center">
+      <div class="toolbar" aria-label="Figure tools">
+        <button id="left-panel" class="icon-btn" aria-label="Toggle layers" title="Layers"><i data-glyph="panel-left"></i></button>
+        <div id="tool-buttons" class="tool-cluster"></div>
+        <span class="divider"></span>
+        <button id="limits" class="icon-btn" title="Axis limits" aria-label="Axis limits"><i data-glyph="move-horizontal"></i></button>
+        <button id="snap" class="icon-btn" aria-label="Snap" aria-pressed="true" title="Snap &amp; alignment guides (S)"><i data-glyph="magnet"></i></button>
+        <div class="grow"></div>
+        <button id="zoom-out" class="icon-btn" title="Zoom out" aria-label="Zoom out"><i data-glyph="minus"></i></button>
+        <button id="fit" class="zoom-label" title="Fit to screen" aria-label="Fit to screen">100%</button>
+        <button id="zoom-in" class="icon-btn" title="Zoom in" aria-label="Zoom in"><i data-glyph="plus"></i></button>
+        <button id="right-panel" class="icon-btn" aria-label="Toggle properties" title="Properties"><i data-glyph="panel-right"></i></button>
+      </div>
+      <div class="artboard"><div id="viewport"></div></div>
+    </section>
+    <aside id="right" class="sidebar" aria-label="Properties and history">
+      <div id="side-tabs" class="side-tabs">
+        <button id="properties-tab" aria-pressed="true"><i data-glyph="sliders-horizontal"></i>Properties</button>
+        <button id="history" aria-pressed="false"><i data-glyph="undo-2"></i>History</button>
+      </div>
+      <div id="props-scroll" class="side-scroll"><div id="properties"></div></div>
+      <section id="history-panel" class="side-scroll" hidden></section>
+    </aside>
+  </main>
+  <footer class="demo-status">
+    <span id="connection" role="status">Opening example…</span>
+    <span id="hint">Click a curve or drag its legend</span>
+    <span id="integrity"></span>
+  </footer>
+  <div id="notices" aria-live="polite"></div>
+</div>
+<dialog id="modal"><div id="modal-body"></div></dialog>
+<div id="popup" role="menu" class="popup" hidden></div>
+</body></html>

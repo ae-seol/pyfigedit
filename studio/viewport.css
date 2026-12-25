@@ -1,0 +1,381 @@
+.pfe-viewport {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  isolation: isolate;
+  touch-action: none;
+  outline: none;
+  background-color: #e9edf1;
+  background-image: radial-gradient(circle, #b8c3d155 0.7px, transparent 0.8px);
+  background-size: 16px 16px;
+  user-select: none;
+  -webkit-user-select: none;
+  color: var(--ink, #182331);
+}
+.pfe-viewport:focus-visible {
+  box-shadow: inset 0 0 0 2px #2864dc66;
+}
+.pfe-vp-paper {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  background: white;
+  box-shadow:
+    0 0 0 1px #24354d21,
+    0 4px 16px #26364b13,
+    0 20px 48px #26364b08;
+  will-change: transform;
+  pointer-events: none;
+}
+/* A permanent transform hint can rasterize a decoded crop at the old
+   paper scale, then stretch it a second time. */
+.pfe-vp-paper:has(> .pfe-vp-detail) {
+  will-change: auto;
+}
+.pfe-vp-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+.pfe-vp-detail {
+  position: absolute;
+  background: white;
+  pointer-events: none;
+  user-select: none;
+  max-width: none;
+  max-height: none;
+}
+.pfe-vp-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 3;
+}
+.pfe-vp-selection {
+  fill: none;
+  stroke: #2864dc;
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+  shape-rendering: geometricPrecision;
+}
+.pfe-vp-selection.is-group {
+  stroke-dasharray: 4 3;
+}
+.pfe-vp-selection.is-locked {
+  stroke: #69809e;
+  stroke-dasharray: 3 3;
+}
+.pfe-vp-hover {
+  fill: #2864dc05;
+  stroke: #2864dc99;
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+  stroke-dasharray: 3 3;
+}
+.pfe-vp-handle {
+  fill: white;
+  stroke: #2864dc;
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+  pointer-events: all;
+}
+.pfe-vp-handle-hit {
+  fill: transparent;
+  stroke: none;
+  pointer-events: all;
+}
+.pfe-vp-marquee {
+  fill: #2864dc12;
+  stroke: #2864dc;
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+.pfe-vp-marquee.is-crossing {
+  stroke-dasharray: 4 3;
+}
+.pfe-vp-guide {
+  fill: none;
+  stroke: #f13954;
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+  shape-rendering: crispEdges;
+}
+/* A single warm guide stands apart from the blue selection and plot ink. */
+.pfe-vp-snap {
+  color: #f13954;
+  pointer-events: none;
+}
+.pfe-vp-snap > .pfe-vp-guide {
+  stroke: currentColor;
+  stroke-opacity: .91;
+}
+.pfe-vp-guide-halo {
+  stroke: #fff;
+  stroke-width: 3;
+  stroke-opacity: .5;
+  vector-effect: non-scaling-stroke;
+  shape-rendering: crispEdges;
+}
+.pfe-vp-snap-marks {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.35;
+  vector-effect: non-scaling-stroke;
+}
+.pfe-vp-snap rect {
+  fill: #d82547;
+  stroke: white;
+  stroke-width: 1;
+}
+.pfe-vp-snap text {
+  font: 600 10px var(--mono, Consolas, monospace);
+  fill: #fff;
+}
+.pfe-vp-snap.is-entering {
+  animation: pfe-vp-snap-in 140ms ease-out both;
+}
+@keyframes pfe-vp-snap-in {
+  from { opacity: .32; }
+  to { opacity: 1; }
+}
+.pfe-vp-ghosts {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 2;
+}
+.pfe-vp-ghost {
+  position: absolute;
+  opacity: 0.82;
+  box-shadow: 0 0 0 1px #2864dc44;
+  pointer-events: none;
+  image-rendering: auto;
+}
+.pfe-vp-ghost.is-native {
+  opacity: 1;
+  box-shadow: none;
+}
+.pfe-vp-mask {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  width: 100%;
+  height: 100%;
+}
+.pfe-vp-drawing {
+  fill: #2864dc0b;
+  stroke: #2864dc;
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+.pfe-vp-text-editor {
+  position: absolute;
+  z-index: 5;
+  margin: 0;
+  padding: 3px 5px;
+  min-width: 80px;
+  min-height: 30px;
+  border: 1px solid #2864dc;
+  border-radius: 2px;
+  outline: 2px solid #2864dc19;
+  background: #fffffffa;
+  box-shadow: 0 3px 12px #26364b20;
+  color: #182331;
+  resize: both;
+  overflow: auto;
+  white-space: pre;
+  user-select: text;
+  -webkit-user-select: text;
+  line-height: 1.3;
+  font-family: Arial, sans-serif;
+}
+.pfe-vp-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  color: #7b899c;
+  font-size: 12px;
+  letter-spacing: -0.15px;
+}
+.pfe-vp-empty[hidden] {
+  display: none;
+}
+.pfe-viewport[data-cursor='pan'] {
+  cursor: grab;
+}
+.pfe-viewport[data-cursor='camera'] { cursor: grab; }
+.pfe-viewport[data-cursor='panning'] {
+  cursor: grabbing;
+}
+.pfe-viewport[data-cursor='draw'] {
+  cursor: crosshair;
+}
+.pfe-viewport[data-cursor='move'] {
+  cursor: move;
+}
+.pfe-viewport[data-cursor='locked'] {
+  cursor: default;
+}
+.pfe-viewport[data-cursor='text'] {
+  cursor: text;
+}
+.pfe-vp-data-panel {
+  fill: none;
+  stroke: #2864dc77;
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+.pfe-vp-data-band {
+  fill: #2864dc1c;
+  stroke: #2864dc;
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+.pfe-vp-data-crosshair {
+  stroke: #2864dc99;
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+  vector-effect: non-scaling-stroke;
+  fill: none;
+}
+.pfe-vp-data-reference {
+  stroke: #2864dc;
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+  fill: none;
+}
+.pfe-vp-data-motion {
+  stroke: #2864dc;
+  stroke-width: 1.5;
+  stroke-dasharray: 5 3;
+  vector-effect: non-scaling-stroke;
+  fill: none;
+}
+.pfe-vp-data-origin {
+  fill: #fff;
+  stroke: #2864dc;
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+.pfe-vp-sample-ring,
+.pfe-vp-sample-halo {
+  fill: none;
+  stroke: #1260da;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+.pfe-vp-sample-halo {
+  stroke: white;
+  stroke-width: 5;
+}
+.pfe-vp-data-tip.is-snapped {
+  border-color: #7caff3;
+  color: #173e79;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  max-width: min(242px, calc(100% - 16px));
+}
+.pfe-vp-data-tip {
+  position: absolute;
+  z-index: 6;
+  pointer-events: none;
+  padding: 6px 9px;
+  border: 1px solid #ccd9ef;
+  border-radius: 5px;
+  background: #fffffff5;
+  box-shadow: 0 3px 12px #26364b14;
+  color: #49627e;
+  font-size: 10.5px;
+  white-space: nowrap;
+  max-width: calc(100% - 16px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pfe-vp-data-tip[hidden] {
+  display: none;
+}
+.pfe-vp-roi-outline {
+  fill: none;
+  stroke: #168f88;
+  stroke-width: 1.25;
+  stroke-dasharray: 5 3;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+.pfe-vp-roi-outline.is-editing {
+  stroke-width: 1.5;
+}
+.pfe-vp-roi-border {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 8;
+  vector-effect: non-scaling-stroke;
+  pointer-events: stroke;
+  cursor: move;
+}
+.pfe-vp-roi-grab {
+  pointer-events: all;
+  cursor: grab;
+}
+.pfe-vp-roi-grab > rect {
+  fill: #168f88;
+  stroke: #fff;
+  stroke-width: 1;
+}
+.pfe-vp-roi-grab > text {
+  fill: #fff;
+  font: 9px var(--mono, Consolas, monospace);
+  letter-spacing: 0.4px;
+  pointer-events: none;
+}
+.pfe-vp-roi-handle-hit {
+  fill: transparent;
+  pointer-events: all;
+}
+.pfe-vp-roi-handle {
+  fill: #fff;
+  stroke: #168f88;
+  stroke-width: 1.25;
+  vector-effect: non-scaling-stroke;
+  pointer-events: all;
+}
+.pfe-viewport[data-cursor='roi-nw'],
+.pfe-viewport[data-cursor='roi-se'] {
+  cursor: nwse-resize;
+}
+.pfe-viewport[data-cursor='roi-ne'],
+.pfe-viewport[data-cursor='roi-sw'] {
+  cursor: nesw-resize;
+}
+@media (prefers-reduced-motion: reduce) {
+  .pfe-vp-paper {
+    will-change: auto;
+  }
+  .pfe-vp-snap.is-entering {
+    animation: none;
+  }
+}
+.pfe-viewport[data-cursor='panning'] .pfe-vp-overlay * {
+  pointer-events: none !important;
+  cursor: grabbing !important;
+}
+
+.pfe-marquee-candidate {
+  fill: #2464e71a;
+  stroke: #2365e2;
+  stroke-width: 1.3;
+  pointer-events: none;
+}
