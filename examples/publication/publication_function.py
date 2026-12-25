@@ -719,13 +719,12 @@ def make_figure(database='results.sqlite', gain=1.0):
                 if obj.name == '3d':
                     _style_spatial_grid(obj, p)
                     return
-                grid_style = {out: p[key] for key, out in (('gridalpha', 'alpha'), ('gridwidth', 'linewidth'), ('gridstyle', 'linestyle')) if key in p}
+                grid_style = {out: p[key] for key, out in (('gridalpha', 'grid_alpha'), ('gridwidth', 'grid_linewidth'), ('gridstyle', 'grid_linestyle')) if key in p}
+                if grid_style:
+                    obj.tick_params(axis='both', which='major', **grid_style)
                 for axis, name in (('x', 'gridX'), ('y', 'gridY')):
                     if name in p:
-                        obj.grid(bool(p[name]), axis=axis, which='major', **grid_style if p[name] else {})
-                    elif grid_style:
-                        for line in getattr(obj, 'get_' + axis + 'gridlines')():
-                            line.set(**grid_style)
+                        obj.grid(bool(p[name]), axis=axis, which='major')
                     if 'gridcolor' in p:
                         for line in getattr(obj, 'get_' + axis + 'gridlines')():
                             line.set_color(_retain_color_alpha(line, 'color', p['gridcolor']))

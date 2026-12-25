@@ -1,0 +1,105 @@
+name: Publish to PyPI
+
+on:
+  workflow_dispatch:
+    inputs:
+      wheel_sha256:
+        description: SHA-256 of the wheel already verified on Windows and Linux
+        type: string
+        required: true
+      publish:
+        description: Upload the verified distribution to PyPI
+        type: boolean
+        default: false
+
+permissions: {}
+concurrency:
+  group: pyfigedit-pypi
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main' && github.repository == 'ae-seol/pyfigedit'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    env:
+      PYTHONUTF8: "1"
+      SOURCE_DATE_EPOCH: "1798156800"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.11.9"
+      - name: Build from committed bytes with the same tools as the tested wheel
+        shell: python
+        run: |
+          import subprocess as sp, sys, zipfile
+          from pathlib import Path
+          def py(*args, root="."):
+              sp.run([sys.executable, "-m", *args], cwd=root, check=True)
+          py("pip", "install", "pip==24.0", "setuptools==84.2.1", "wheel==0.48.0",
+             "packaging==26.4", "build==1.6.1")
+          sp.run(["git", "archive", "--format=zip", "--output=source.zip", "HEAD"], check=True)
+          with zipfile.ZipFile("source.zip") as z:
+              z.extractall("source")
+          out = str(Path("dist").resolve())
+          py("pip", "wheel", ".", "--no-build-isolation", "--no-deps", "--no-index", "--wheel-dir", out, root="source")
+          py("build", "--sdist", "--no-isolation", "--outdir", out, root="source")
+      - name: Verify wheel hash and matching source distribution
+        shell: python
+        env:
+          EXPECTED_SHA256: ${{ inputs.wheel_sha256 }}
+        run: |
+          import hashlib, os, tarfile, zipfile
+          from pathlib import Path, PurePosixPath
+          wheel, = Path("dist").glob("pyfigedit-*-py3-none-any.whl")
+          source, = Path("dist").glob("pyfigedit-*.tar.gz")
+          actual = hashlib.sha256(wheel.read_bytes()).hexdigest()
+          print("Wheel SHA-256", actual)
+          if actual != os.environ["EXPECTED_SHA256"]:
+              raise SystemExit("The wheel differs from the tested build.")
+          with zipfile.ZipFile(wheel) as z, tarfile.open(source) as t:
+              pkg = {n: z.read(n) for n in z.namelist() if n.startswith("pyfigedit/")}
+              src = {str(PurePosixPath(*PurePosixPath(m.name).parts[1:])): t.extractfile(m).read()
+                     for m in t.getmembers() if m.isfile()}
+              if pkg != {k: v for k, v in src.items() if k.startswith("pyfigedit/")}:
+                  raise SystemExit("Package files in the source archive differ from the wheel.")
+              for key in src:
+                  if not key.startswith(("pyfigedit/", "pyfigedit.egg-info/")) and key not in {
+                      "pyproject.toml", "README.md", "PYPI.md", "PKG-INFO", "setup.cfg"
+                  }:
+                      raise SystemExit("Unexpected source file " + key)
+              for key in ("pyproject.toml", "PYPI.md"):
+                  if src[key] != (Path("source") / key).read_bytes():
+                      raise SystemExit("Missing or changed " + key)
+      - name: Validate package metadata
+        shell: pwsh
+        run: |
+          python -m pip install twine==7.0.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m twine check --strict dist/*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: verified-distributions
+          path: dist/
+          if-no-files-found: error
+          retention-days: 5
+
+  publish:
+    if: inputs.publish && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/pyfigedit/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: verified-distributions
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1

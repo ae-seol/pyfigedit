@@ -451,13 +451,14 @@ def _set_camera(fig, ax, p):
     if "projection" in p or not native:
         view.set_proj_type(camera)
     if native and "zAspect" in p:
-        b = view.get_box_aspect()
+        # Matplotlib stores the aspect in camera order. Its setter expects XYZ.
+        b = view._roll_to_vertical(view.get_box_aspect())
         view.set_box_aspect((b[0], b[1], b[0] * float(p["zAspect"])))
     if reveal_box:
         # Models authored without axes can use the full canvas. Leave room
         # for tick labels when the user asks to display the XYZ box.
         b = view.get_box_aspect().copy()
-        view.set_box_aspect(b.copy(), zoom=0.84)
+        view.set_box_aspect(view._roll_to_vertical(b), zoom=0.84)
         if np.linalg.norm(view.get_box_aspect()) > np.linalg.norm(b):
             view._box_aspect = b
     ax._pfe_camera_settings = {k: v for k, v in p.items() if k in ("meshSize", "zAspect", "zLabel")}
@@ -532,18 +533,19 @@ def _edit_axes(fig, obj, p):
     grid_style = {
         out: p[key]
         for key, out in (
-            ("gridalpha", "alpha"),
-            ("gridwidth", "linewidth"),
-            ("gridstyle", "linestyle"),
+            ("gridalpha", "grid_alpha"),
+            ("gridwidth", "grid_linewidth"),
+            ("gridstyle", "grid_linestyle"),
         )
         if key in p
     }
+    if grid_style:
+        # grid(False, **style) would turn the grid back on. Tick parameters
+        # update hidden strokes and newly created ticks without toggling them.
+        obj.tick_params(axis="both", which="major", **grid_style)
     for axis, name in (("x", "gridX"), ("y", "gridY")):
         if name in p:
-            obj.grid(bool(p[name]), axis=axis, which="major", **grid_style if p[name] else {})
-        elif grid_style:
-            for line in getattr(obj, "get_" + axis + "gridlines")():
-                line.set(**grid_style)
+            obj.grid(bool(p[name]), axis=axis, which="major")
         if "gridcolor" in p:
             for line in getattr(obj, "get_" + axis + "gridlines")():
                 line.set_color(_retain_color_alpha(line, "color", p["gridcolor"]))

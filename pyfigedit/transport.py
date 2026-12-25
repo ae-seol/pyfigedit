@@ -333,6 +333,8 @@ def _font(text):
         weight=text.get_weight(),
         style=text.get_fontstyle(),
         color=text.get_color(),
+        alpha=text.get_alpha(),
+        visible=False if not text.get_visible() else None,
         rotation=text.get_rotation(),
         math_fontfamily=text.get_math_fontfamily(),
         usetex=bool(text.get_usetex())
@@ -374,6 +376,38 @@ def _number_format(formatter):
     if isinstance(template, str) and re.fullmatch(r"\{:[,]?\.\d{1,2}[efg%]\}", template):
         return template
     return None
+
+
+def _ticker_format(formatter):
+    """Rebuild standard unit-bearing formatters so zooming still updates labels."""
+    from matplotlib import ticker
+
+    if type(formatter) is ticker.PercentFormatter:
+        # Keep the raw symbol, including None. The public property escapes
+        # LaTeX characters at draw time and would escape them a second time.
+        return (
+            f"mticker.PercentFormatter(xmax={_lit(formatter.xmax)}, "
+            f"decimals={_lit(formatter.decimals)}, symbol={_lit(formatter._symbol)}, "
+            f"is_latex={_lit(formatter._is_latex)})"
+        )
+    if type(formatter) in (ticker.StrMethodFormatter, ticker.FormatStrFormatter):
+        return f"mticker.{type(formatter).__name__}({_lit(formatter.fmt)})"
+    return None
+
+
+def _scale_options(axis):
+    """Preserve the transform at and beyond the data domain as well as inside it."""
+    scale = axis.get_scale()
+    t = axis.get_transform()
+    if scale == "log":
+        return ", " + _kw(base=t.base, nonpositive="clip" if t._clip else "mask")
+    if scale == "logit":
+        return ", " + _kw(nonpositive="clip" if t._clip else "mask")
+    if scale == "symlog":
+        return ", " + _kw(base=t.base, linthresh=t.linthresh, linscale=t.linscale)
+    if scale == "asinh":
+        return ", " + _kw(linear_width=t.linear_width)
+    raise ValueError(f"Port the {scale} axis explicitly to preserve its transform.")
 
 
 def _text_box(text):
@@ -471,6 +505,10 @@ def _norm(obj):
         raise ValueError(
             f"Custom color normalization {type(norm).__name__} needs a drawing adapter."
         )
+    if norm.clip and type(norm) in (
+        colors.Normalize, colors.LogNorm, colors.SymLogNorm, colors.PowerNorm
+    ):
+        options["clip"] = True
     return f"colors.{type(norm).__name__}({_kw(**options)})"
 
 
@@ -610,6 +648,10 @@ def _bar_type(cb, axis, emit):
             text = axis.get_major_formatter().format_ticks(tick_values)
             labels = f", labels={text!r}"
         emit(f"bar.set_ticks({_lit(tick_values)}{labels})")
+    formatter = _ticker_format(axis.get_major_formatter())
+    if formatter:
+        emit("from matplotlib import ticker as mticker")
+        emit(f"bar.formatter = {formatter}")
     ticks = axis.get_major_ticks()
     if ticks:
         tick = ticks[0]
@@ -903,7 +945,10 @@ def _minor_ticks(axis, dim, emit):
         return
     emit("from matplotlib import ticker as mticker")
     emit(f"ax.{dim}axis.set_minor_locator(mticker.{expression})")
-    if isinstance(axis.get_minor_formatter(), ticker.NullFormatter) and axis.get_scale() == "log":
+    formatter = _ticker_format(axis.get_minor_formatter())
+    if formatter:
+        emit(f"ax.{dim}axis.set_minor_formatter({formatter})")
+    elif isinstance(axis.get_minor_formatter(), ticker.NullFormatter) and axis.get_scale() == "log":
         emit(f"ax.{dim}axis.set_minor_formatter(mticker.NullFormatter())")
     ticks = axis.get_minor_ticks()
     if not ticks:
@@ -1817,19 +1862,9 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
         emit(f"ax.set_axisbelow({ax.get_axisbelow()!r})")
         if ax.name == "3d":
             if ax.get_zscale() != "linear":
-                transform = ax.zaxis.get_transform()
-                params = ""
-                if ax.get_zscale() == "log":
-                    params = ", base=" + _lit(transform.base)
-                elif ax.get_zscale() == "symlog":
-                    params = ", " + _kw(
-                        base=transform.base,
-                        linthresh=transform.linthresh,
-                        linscale=transform.linscale,
-                    )
-                else:
+                if ax.get_zscale() not in ("log", "symlog"):
                     raise ValueError("Use an explicit adapter for this Z scale.")
-                emit(f"ax.set_zscale({ax.get_zscale()!r}{params})")
+                emit(f"ax.set_zscale({ax.get_zscale()!r}{_scale_options(ax.zaxis)})")
             emit(f"ax.set_zlim({view(ax.get_zlim(), 'zlim')}, view_margin=0)")
             for dim, axis in (("x", ax.xaxis), ("y", ax.yaxis), ("z", ax.zaxis)):
                 grid = axis._axinfo["grid"]
@@ -1858,16 +1893,8 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
             )
         for dim, axis in [("x", ax.xaxis), ("y", ax.yaxis)]:
             scale = axis.get_scale()
-            if scale not in ("linear", "log", "logit", "symlog", "asinh"):
-                raise ValueError(f"Port the {scale} axis explicitly to preserve its transform.")
             if scale != "linear":
-                base = f", base={_lit(axis.get_transform().base)}" if scale == "log" else ""
-                if scale == "symlog":
-                    t = axis.get_transform()
-                    base = ", " + _kw(base=t.base, linthresh=t.linthresh, linscale=t.linscale)
-                if scale == "asinh":
-                    base = ", " + _kw(linear_width=axis.get_transform().linear_width)
-                emit(f"ax.set_{dim}scale({scale!r}{base})")
+                emit(f"ax.set_{dim}scale({scale!r}{_scale_options(axis)})")
             margin = ", view_margin=0" if ax.name == "3d" else ""
             limits = view(getattr(ax, "get_" + dim + "lim")(), dim + "lim")
             emit(f"ax.set_{dim}lim({limits}{margin})")
@@ -1925,7 +1952,14 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
             # Polar axes may wrap even a deliberately empty FixedLocator.
             if ax.name == "polar" and dim == "y":
                 locator = getattr(locator, "base", locator)
-            if number_format and not isinstance(locator, FixedLocator) and axis.get_converter() is None:
+            formatter = _ticker_format(axis.get_major_formatter())
+            if formatter:
+                emit("from matplotlib import ticker as mticker")
+                if isinstance(locator, FixedLocator) or axis.get_converter() is not None:
+                    positions = axis.get_majorticklocs()
+                    emit(f"ax.{dim}axis.set_major_locator(mticker.FixedLocator({_lit(positions)}))")
+                emit(f"ax.{dim}axis.set_major_formatter({formatter})")
+            elif number_format and not isinstance(locator, FixedLocator) and axis.get_converter() is None:
                 emit(
                     f"ax.{dim}axis.set_major_formatter(plt.FuncFormatter("
                     f"lambda x, pos: {number_format!r}.format(x)))"
@@ -1946,13 +1980,14 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
             for dim, axis in zip("xyz", (ax.xaxis, ax.yaxis, ax.zaxis)):
                 loc = axis.get_major_locator()
                 fmt = axis.get_major_formatter()
+                formatter = _ticker_format(fmt)
                 ticker = f"ax.{dim}axis"
                 if isinstance(loc, FixedLocator) or isinstance(
                     fmt, (FixedFormatter, FuncFormatter)
                 ):
                     positions = axis.get_majorticklocs()
                     emit(f"{ticker}.set_major_locator(mticker.FixedLocator({_lit(positions)}))")
-                    if type(fmt).__name__ != "ScalarFormatter":
+                    if not formatter and type(fmt).__name__ != "ScalarFormatter":
                         labels = fmt.format_ticks(positions)
                         emit(f"{ticker}.set_major_formatter(mticker.FixedFormatter({labels!r}))")
                 elif isinstance(loc, mpl.ticker.MultipleLocator):
@@ -1971,8 +2006,8 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                         min_n_ticks=loc._min_n_ticks,
                     )
                     emit(f"{ticker}.set_major_locator(mticker.MaxNLocator({options}))")
-                if isinstance(fmt, mpl.ticker.StrMethodFormatter):
-                    emit(f"{ticker}.set_major_formatter(mticker.StrMethodFormatter({fmt.fmt!r}))")
+                if formatter:
+                    emit(f"{ticker}.set_major_formatter({formatter})")
                 if not axis.get_visible():
                     emit(f"{ticker}.set_visible(False)")
         for child in ax.child_axes:
@@ -1995,9 +2030,14 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
         for j, text in enumerate(ax.texts):
             if text in omit:
                 continue
+            name = text.get_gid() if preserve_ids else unique(text.get_gid(), f"{panel}_text_{j + 1}")
             if ax.name == "3d" and hasattr(text, "get_position_3d"):
+                style = _font(text)
+                # Text3D computes its rotation from the projected direction.
+                style.pop("rotation")
                 emit(
-                    f"ax.text(*{_lit(text.get_position_3d())}, {text.get_text()!r}, {_kw(**_font(text))})"
+                    f"ax.text(*{_lit(text.get_position_3d())}, {text.get_text()!r}, "
+                    f"{_kw(gid=name, **style)})"
                 )
                 continue
             if text.get_transform() == ax.transAxes:
@@ -2006,17 +2046,7 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
                 transform = "ax.transData"
             else:
                 raise ValueError("Custom text transform. Supply an explicit drawing adapter.")
-            emit(
-                _text(
-                    text,
-                    "ax",
-                    text.get_gid()
-                    if preserve_ids
-                    else unique(text.get_gid(), f"{panel}_text_{j + 1}"),
-                    transform,
-                    view,
-                )
-            )
+            emit(_text(text, "ax", name, transform, view))
         # Axes3D disables the ordinary 2D frame even with visible XYZ axes.
         if ax in context_axes:
             emit("ax.set_axis_off()")
@@ -2076,8 +2106,10 @@ def _capture(fig, db, preserve_ids=False, points=False, *, panel_view=None, meas
         # physical plot size and native camera projection in a smaller figure.
         emit("fig._pfe_split_view = True")
         emit(f"left, bottom, width, height = {view(crop.bounds, 'crop')}")
-        emit("for panel in fig.axes:")
-        emit("    x, y, w, h = panel.get_position(original=True).bounds")
+        # set_position also moves every twinned peer. Read all positions
+        # first so each peer gets the same single crop transform.
+        emit("bounds = [panel.get_position(original=True).bounds for panel in fig.axes]")
+        emit("for panel, (x, y, w, h) in zip(fig.axes, bounds, strict=True):")
         emit("    panel.set_position([(x-left)/width, (y-bottom)/height, w/width, h/height])")
         emit("fig.set_size_inches(fig.get_size_inches() * [width, height], forward=False)")
     _capture_figure_lines(fig, symbols, db, keys[0], emit, unique, preserve_ids,

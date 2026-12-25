@@ -102,7 +102,7 @@ export function createTrackball(host, read, send, cancel) {
   let gesture = null,
     lastPose = '';
   function update(pose) {
-    const next = [pose.azimuth, pose.elevation, pose.roll].join('/');
+    const next = [pose.azimuth, pose.elevation, pose.roll, pose.verticalAxis].join('/');
     if (lastPose === next) return;
     lastPose = next;
     paint(canvas, pose);

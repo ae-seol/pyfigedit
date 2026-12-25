@@ -512,6 +512,7 @@ class FigureEngine:
                 elev=props.get("elevation", view.elev),
                 azim=props.get("azimuth", view.azim),
                 roll=props.get("roll", view.roll),
+                vertical_axis="xyz"[getattr(view, "_vertical_axis", 2)],
             )
         return fig
 

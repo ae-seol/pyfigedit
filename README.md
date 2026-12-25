@@ -1,21 +1,23 @@
 # <img src="pyfigedit/static/mark.svg" width="42" align="absmiddle" alt=""> PyFigEdit
 
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy_Me_a_Coffee-FFDD00?logo=buymeacoffee&logoColor=181818)](https://buymeacoffee.com/ae_seol)
-[한국어](README.ko.md) · [Guide](docs/guide.md) · [Install or update](docs/guide.md#install-from-this-repository)
+[한국어](README.ko.md) · [Documentation](https://ae-seol.github.io/pyfigedit/#guides) · [Install or update](https://ae-seol.github.io/pyfigedit/install/)
 
 **Edit existing Matplotlib figures. Export reproducible Python code.**
 
-Drag a legend, adjust axis limits, or click a line to change its style without another prompt. PyFigEdit is an interactive Matplotlib figure editor with a local GUI for Python scripts and Jupyter notebooks. Your original script stays intact.
+Drag a legend, adjust axis limits, or click a line to change its style. PyFigEdit is an interactive Matplotlib figure editor with a local GUI for Python scripts and Jupyter notebooks. Your original script stays intact.
+
+**[Try it in your browser →](https://ae-seol.github.io/pyfigedit/)** Edit a sample plot, run the generated Matplotlib code, or download the Python file. No installation required.
 
 ## Easy start
 
-**1. Ask your agent to install PyFigEdit.** Use a coding agent with local terminal access. In Codex, the same request also updates the plugin.
+**1. Ask your agent to install PyFigEdit.** Use any coding agent with local terminal access. For the [Python package](https://pypi.org/project/pyfigedit/) alone, run `python -m pip install pyfigedit`.
 
 ~~~text
 Install https://github.com/ae-seol/pyfigedit
 ~~~
 
-**2. Make your plot editable.** Ask in the original project or attach the plotting code and data. Replace `figure.png` in this example prompt with your file name.
+**2. Make your plot editable.** Ask in the original project or attach the plotting code and data. Replace `figure.png` in this [example prompt](https://ae-seol.github.io/pyfigedit/ai-generated-plots/) with your file name.
 
 ~~~text
 Use the Python code and data behind figure.png to open it in PyFigEdit. I want to edit the curves, axes and legend myself.
@@ -23,7 +25,7 @@ Use the Python code and data behind figure.png to open it in PyFigEdit. I want t
 
 **3D looks flat?** Use the original XYZ data and camera settings. A PNG or a plot already projected into 2D has no depth to rotate.
 
-**Already have a figure in Jupyter?** [Install in the notebook environment](docs/guide.md#edit-a-figure-in-jupyter), then open your existing Matplotlib `fig`. Native 3D axes keep their depth.
+**Already have a figure in Jupyter?** [Install in the notebook environment](https://ae-seol.github.io/pyfigedit/install/), then open your existing Matplotlib `fig`. Native 3D axes keep their depth.
 
 ~~~python
 import pyfigedit as pfe
@@ -51,15 +53,6 @@ python launch.py --demo measurements
 ~~~
 
 Choose **Open** to load your script or notebook with its inputs. Review Python before running it and keep the local link private. Try any of the 24 plots in **File → Examples**.
-
-</details>
-
-<details>
-<summary><strong>Make an AI-generated plot editable</strong></summary>
-
-Use the code and data that created the plot. A PNG alone has no separately editable lines or axes. An agent can help locate the original plotting calls in your project.
-
-For a multi-panel figure, edit a curve directly or use **Split by axes** and **Merge**. **Ctrl+S** pins the current layout and preview in **History**. Use **Save** to keep them in a project.
 
 </details>
 

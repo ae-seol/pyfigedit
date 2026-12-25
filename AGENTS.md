@@ -1,5 +1,7 @@
 # Using PyFigEdit
 
+For a Python-only installation, run `python -m pip install pyfigedit` in the environment that created the plot and check `python -m pyfigedit --version`. The [interactive examples](https://ae-seol.github.io/pyfigedit/) run without installation. See [how to open an existing Matplotlib figure](https://ae-seol.github.io/pyfigedit/edit-a-matplotlib-figure/) and [export a Jupyter notebook](https://ae-seol.github.io/pyfigedit/jupyter/).
+
 PyFigEdit is a local Matplotlib figure editor. Python and a browser are enough to use the editor. When a user asks to install the editor outside Codex, follow the [Python setup](README.md#run-it-without-codex) in a dedicated checkout and verify with `python install.py --check`. For a notebook, install the package in the kernel's environment. If the user already has a Matplotlib Figure, open it with `pyfigedit.edit(fig)` to avoid rerunning the analysis.
 
 For an existing plot, use its plotting code and data or the live Figure. A flat image alone does not provide editable curves, axes or 3D depth. For a rotatable plot, use the original XYZ data and camera. Review Python before execution. Preserve the original files and keep private editor links out of logs.

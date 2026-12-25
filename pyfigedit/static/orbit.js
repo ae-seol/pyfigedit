@@ -4,7 +4,7 @@ const radians = Math.PI / 180;
 const bound = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
 const dot = (v, p) => v[0] * p[0] + v[1] * p[1] + v[2] * p[2];
 
-export function basis({ azimuth, elevation, roll = 0 }) {
+export function basis({ azimuth, elevation, roll = 0, verticalAxis = 2 }) {
   const a = azimuth * radians,
     e = elevation * radians,
     r = roll * radians;
@@ -14,11 +14,15 @@ export function basis({ azimuth, elevation, roll = 0 }) {
     se = Math.sin(e);
   const cr = Math.cos(r),
     sr = Math.sin(r);
-  return [
+  const axes = [
     [-sa * cr + ca * se * sr, ca * cr + sa * se * sr, -ce * sr],
     [-sa * sr - ca * se * cr, ca * sr - sa * se * cr, ce * cr],
     [ca * ce, sa * ce, se],
   ];
+  // Match Axes3D._roll_to_vertical while keeping the input geometry in XYZ.
+  if (verticalAxis === 0) return axes.map(([x, y, z]) => [z, x, y]);
+  if (verticalAxis === 1) return axes.map(([x, y, z]) => [y, z, x]);
+  return axes;
 }
 
 function bytes(raw) {

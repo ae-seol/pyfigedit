@@ -10,6 +10,8 @@ PyFigEdit opens a local browser editor. Its **Export → Function + DB** option 
 
 ## Install from this repository
 
+For a packaged installation, run `python -m pip install pyfigedit` in your plotting environment. [Try the browser playground](https://ae-seol.github.io/pyfigedit/) to edit a sample before installing.
+
 For the local editor, follow the [Python quick start](../README.md#run-it-without-codex). From a complete checkout, `python install.py` creates a virtual environment and `python install.py --check` verifies it. In the editor, choose **Open** and select a trusted Python script or notebook and its input files.
 
 ### Edit a figure in Jupyter

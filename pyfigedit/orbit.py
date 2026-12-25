@@ -200,12 +200,14 @@ def _axis_info(view, fig):
         "box": [axis.x0 / width, 1 - axis.y1 / height, axis.width / width, axis.height / height],
         "origin": [cx / width, 1 - cy / height],
         "scale": [dx / width, dy / height],
-        "aspect": view.get_box_aspect().tolist(),
+        "aspect": view._roll_to_vertical(view.get_box_aspect()).tolist(),
         "distance": float(view._dist),
         "focal": float(focal) if np.isfinite(focal) else 1,
         "labels": [t[:80] for t in labels],
         "frame": bool(view._axis3don),
-        "grid": bool(getattr(view, "_draw_grid", True)),
+        "grid": bool(getattr(view, "_draw_grid", True)) and any(
+            axis.gridlines.get_visible() for axis in (view.xaxis, view.yaxis, view.zaxis)
+        ),
         "background": _colors(fig.get_facecolor()).ravel().tolist(),
         "units": fig.dpi / 72,
     }

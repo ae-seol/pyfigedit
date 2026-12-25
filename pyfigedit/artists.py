@@ -923,7 +923,8 @@ def _props(fig, kind, obj):
                 )
                 for name in ("gridX", "gridY", "spines", "spinewidth", "spinecolor", "aspect"):
                     p.pop(name, None)
-                aspect = view.get_box_aspect()
+                p["verticalAxis"] = int(getattr(view, "_vertical_axis", 2))
+                aspect = view._roll_to_vertical(view.get_box_aspect())
                 p["zAspect"] = float(aspect[2] / aspect[0])
             p.update(getattr(obj, "_pfe_camera_settings", {}))
         if grid is not None and view.name != "3d":
@@ -931,7 +932,7 @@ def _props(fig, kind, obj):
                 gridcolor=_color(grid.get_color()),
                 gridalpha=grid.get_alpha(),
                 gridwidth=float(grid.get_linewidth()),
-                gridstyle=grid.get_linestyle(),
+                gridstyle="none" if grid.get_linestyle() == "None" else grid.get_linestyle(),
             )
         return p
     if kind == "ticks":

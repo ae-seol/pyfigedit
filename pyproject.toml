@@ -4,9 +4,16 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pyfigedit"
-version = "0.4.13"
-description = "Local, reproducible figure editing for Matplotlib"
-readme = "README.md"
+version = "0.4.14"
+description = "Interactive Matplotlib figure editor for Python and Jupyter. Edit legends, axes and lines in a local GUI and export reproducible code."
+readme = "PYPI.md"
+keywords = ["matplotlib", "figure editor", "interactive plots", "jupyter", "plot editing", "scientific visualization", "python code export"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Topic :: Scientific/Engineering :: Visualization",
+  "Intended Audience :: Science/Research",
+]
 requires-python = ">=3.10"
 dependencies = [
   "matplotlib>=3.10,<3.12",
@@ -21,7 +28,9 @@ dev = ["pytest>=7", "pandas>=2.0"]
 
 [project.urls]
 Repository = "https://github.com/ae-seol/pyfigedit"
-Documentation = "https://github.com/ae-seol/pyfigedit/blob/main/docs/guide.md"
+Homepage = "https://ae-seol.github.io/pyfigedit/"
+Documentation = "https://ae-seol.github.io/pyfigedit/edit-a-matplotlib-figure/"
+Issues = "https://github.com/ae-seol/pyfigedit/issues"
 History = "https://github.com/ae-seol/pyfigedit/commits/main/"
 
 [project.scripts]
