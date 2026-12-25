@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Interactive Matplotlib figure editor | PyFigEdit</title>
+<meta name="description" content="Try editing a Matplotlib plot in your browser. Drag a legend, adjust axis limits and line styles, then run or download reproducible Python code.">
+<meta property="og:title" content="Interactive Matplotlib figure editor | PyFigEdit"><meta property="og:type" content="website">
+<meta property="og:url" content="https://ae-seol.github.io/pyfigedit/"><meta property="og:description" content="Try editing a Matplotlib plot in your browser. Drag a legend, adjust axis limits and line styles, then run or download reproducible Python code.">
+<meta property="og:image" content="https://raw.githubusercontent.com/ae-seol/pyfigedit/main/docs/images/pyfigedit-page.png">
+<link rel="canonical" href="https://ae-seol.github.io/pyfigedit/"><link rel="icon" href="./assets/mark.svg">
+<link rel="preload" href="./assets/inter.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="./assets/site.css">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareApplication", "name": "PyFigEdit", "url": "https://ae-seol.github.io/pyfigedit/", "description": "Try editing a Matplotlib plot in your browser. Drag a legend, adjust axis limits and line styles, then run or download reproducible Python code.", "applicationCategory": "DeveloperApplication", "operatingSystem": "Windows, Linux, macOS", "softwareHelp": "https://ae-seol.github.io/pyfigedit/install/", "sameAs": "https://github.com/ae-seol/pyfigedit"}</script>
+</head>
+<body><a class="skip" href="#main">Skip to content</a>
+<header><nav class="wrap top" aria-label="Main">
+<a class="brand" href="./"><img src="./assets/mark.svg" width="35" height="35" alt="">PyFigEdit</a>
+<a href="./" aria-current=page>Playground</a>
+<a href="./#guides" >Guides</a>
+<a href="./install/" >Install</a>
+<a class="git" href="https://github.com/ae-seol/pyfigedit">GitHub <svg class="icon external" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a>
+</nav></header>
+<main class="wrap playground" id="main">
+  <div class="intro">
+    <div>
+      <h1>Edit Matplotlib figures</h1>
+      <p>Click a curve, drag the legend, then take the Python code with you.</p>
+    </div>
+    <a class="own" href="./edit-a-matplotlib-figure/">Open your own figure <svg class="icon arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a>
+  </div>
+  <section class="bench" aria-label="Interactive plot editor">
+    <div class="bar">
+      <div class="examples" role="group" aria-label="Example figures">
+        <button data-sample="spectra" aria-pressed="true"><svg class="icon peaks" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 18h3c3 0 2-13 6-13s2 13 6 13h5M3 18h8c4 0 3-8 6-8s1 8 5 8"/></svg>Spectra</button>
+        <button data-sample="wave" aria-pressed="false"><svg class="icon wave" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12c4 0 3-7 6-7s4 14 8 14 3-7 8-7"/></svg>Oscillation</button>
+        <button data-sample="decay" aria-pressed="false"><svg class="icon decay" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4c3 13 7 14 18 14M3 11c4 6 7 7 18 7"/></svg>Decay</button>
+      </div>
+      <div class="actions">
+        <button id="undo" disabled title="Undo (Ctrl+Z)" aria-label="Undo"><svg class="icon undo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l-5 5 5 5M4 10h10a6 6 0 0 1 6 6v3"/></svg></button>
+        <button id="redo" disabled title="Redo (Ctrl+Shift+Z)" aria-label="Redo"><svg class="icon redo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l5 5-5 5m5-5H10a6 6 0 0 0-6 6v3"/></svg></button>
+        <button id="reset" title="Reset this example"><svg class="icon reset" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6"/></svg>Reset</button>
+        <button class="primary" id="python"><svg class="icon code" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></svg>View Python</button>
+      </div>
+    </div>
+    <div class="studio">
+      <div class="stage">
+        <div class="canvas">
+          <svg id="plot" viewBox="0 0 750 435" xmlns="http://www.w3.org/2000/svg" role="group" aria-label="Interactive example chart">
+            <title>Editable absorption spectra</title>
+          </svg>
+          <noscript><p>Turn on JavaScript to edit the plot or <a href="./edit-a-matplotlib-figure/">run a Python example</a>.</p></noscript>
+        </div>
+        <div class="status">
+          <span><svg class="icon move" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12h20M5 9l-3 3 3 3m14-6 3 3-3 3M12 2v20M9 5l3-3 3 3m-6 14 3 3 3-3"/></svg><span id="tip" role="status">Drag the legend to move it</span></span>
+          <button id="svg"><svg class="icon download" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>Save SVG</button>
+        </div>
+      </div>
+      <aside aria-label="Plot settings" id="controls">
+        <div class="tabs" role="group" aria-label="Edit properties">
+          <button data-tab="line" aria-pressed="true">Curve</button>
+          <button data-tab="axes" aria-pressed="false">Axes</button>
+          <button data-tab="legend" aria-pressed="false">Legend</button>
+        </div>
+        <div class="settings" id="line">
+          <div class="series" role="group" aria-label="Selected curve">
+            <button data-line="0" aria-pressed="true"><span></span><b>Sample A</b></button>
+            <button data-line="1" aria-pressed="false"><span></span><b>Sample B</b></button>
+          </div>
+          <label class="field">Label<input id="label" type="text" maxlength="24" autocomplete="off"></label>
+          <div class="palette">
+            <div class="row"><span>Color</span><output id="hex" for="custom"></output></div>
+            <div id="colors" role="group" aria-label="Curve color">
+              <label class="picker" title="Custom color"><svg class="icon plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg><input id="custom" type="color" aria-label="Custom color"></label>
+            </div>
+          </div>
+          <div class="field"><label for="width">Line width</label>
+            <div class="row"><input id="width" type="range" min="0.5" max="5" step="0.1"><output for="width" id="size"></output></div>
+          </div>
+          <div class="field"><span>Line style</span><div class="segments" id="patterns" role="group" aria-label="Line style"></div></div>
+          <label class="toggle">Shade under curve<input id="shade" type="checkbox"></label>
+        </div>
+        <div class="settings" id="axes" hidden>
+          <label class="field">Figure title<input id="title" maxlength="48"></label>
+          <label class="field">X-axis label<input id="xlabel" maxlength="40"></label>
+          <label class="field">Y-axis label<input id="ylabel" maxlength="36"></label>
+          <div class="row ranges">
+            <label class="field">Y minimum<input id="min" type="number" step="any" min="-100" max="100"></label>
+            <label class="field">Y maximum<input id="max" type="number" step="any" min="-100" max="100"></label>
+          </div>
+          <label class="toggle">Show grid<input id="grid" type="checkbox"></label>
+          <p role="alert" id="error"></p>
+        </div>
+        <div class="settings" id="legend" hidden>
+          <label class="toggle">Show legend<input id="show" type="checkbox"></label>
+          <label class="toggle">Legend border<input id="frame" type="checkbox"></label>
+          <span>Position</span>
+          <div class="positions" role="group" aria-label="Legend position"></div>
+          <p>Choose a position or drag the legend inside the plot. Use the arrow keys for fine adjustments.</p>
+          <label class="field">Font size<div class="row"><input id="font" type="range" min="8" max="15" step="1"><output for="font" id="fontSize"></output></div></label>
+        </div>
+      </aside>
+    </div>
+  </section>
+  <div class="bench-note"><span><svg class="icon info" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M12 11v5m0-9v.2"/></svg>Interactive example with simulated data. All edits stay in this tab.</span><button id="run"><svg class="icon play" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l14 8-14 8z"/></svg>Run in Matplotlib</button></div>
+  <section class="guide-list" id="guides">
+    <h2>Work with your own plots</h2>
+    <p>PyFigEdit opens a local browser editor for Python scripts, notebooks and existing Matplotlib figures.</p>
+    <div class="guide-links"><a href="./edit-a-matplotlib-figure/"><strong>Edit an existing Matplotlib figure<svg class="icon arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></strong><span>Open a live Python figure, move the legend, change line styles and adjust axis limits with a local GUI.</span></a><a href="./jupyter/"><strong>Export a plot as a Jupyter notebook<svg class="icon arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></strong><span>Turn a multi-panel figure into independent Python functions with a shared SQLite database and inline previews.</span></a><a href="./3d-plots/"><strong>Keep a Matplotlib 3D plot rotatable<svg class="icon arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></strong><span>Preserve original XYZ coordinates, projection and camera settings when transferring a 3D plot.</span></a><a href="./ai-generated-plots/"><strong>Make an AI-generated plot editable<svg class="icon arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></strong><span>Find the Python source behind a plot and hand an editable figure back to a person, with any coding agent.</span></a></div>
+  </section>
+</main>
+<dialog id="codeModal" aria-labelledby="dialogTitle">
+  <div class="dialog-bar"><h2 id="dialogTitle">Python code</h2><button aria-label="Close" id="close"><svg class="icon close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M6 18 18 6"/></svg></button></div>
+  <div id="render" hidden><p id="runState" role="status"></p><img id="output" hidden alt="Result rendered by Matplotlib from the generated Python code"></div>
+  <pre><code id="source"></code></pre>
+  <div class="dialog-buttons"><button id="execute"><svg class="icon play" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l14 8-14 8z"/></svg>Run in Matplotlib</button><button id="download"><svg class="icon download" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>Save .py</button><button class="primary" id="copy"><svg class="icon copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 9h12v12H8zM4 16V4h12"/></svg>Copy code</button></div>
+  <p class="footnote">Run loads Python, NumPy and Matplotlib from jsDelivr on first use. You can also run the file locally.</p>
+</dialog>
+<script type="module" src="./assets/editor.js"></script>
+
+<footer><div class="wrap"><span>PyFigEdit</span><a href="https://github.com/ae-seol/pyfigedit">GitHub</a>
+<a href="https://github.com/ae-seol/pyfigedit/blob/main/README.ko.md" lang="ko">한국어</a><a href="./assets/fonts.txt">Font licenses</a>
+<a href="https://buymeacoffee.com/ae_seol">Buy me a coffee <svg class="icon external" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a></div></footer></body></html>

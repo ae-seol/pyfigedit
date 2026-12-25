@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Make an AI-generated plot editable | PyFigEdit</title>
+<meta name="description" content="Find the Python source behind a plot and hand an editable figure back to a person, with any coding agent.">
+<meta property="og:title" content="Make an AI-generated plot editable | PyFigEdit"><meta property="og:type" content="website">
+<meta property="og:url" content="https://ae-seol.github.io/pyfigedit/ai-generated-plots/"><meta property="og:description" content="Find the Python source behind a plot and hand an editable figure back to a person, with any coding agent.">
+<meta property="og:image" content="https://raw.githubusercontent.com/ae-seol/pyfigedit/main/docs/images/pyfigedit-page.png">
+<link rel="canonical" href="https://ae-seol.github.io/pyfigedit/ai-generated-plots/"><link rel="icon" href="../assets/mark.svg">
+<link rel="preload" href="../assets/inter.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../assets/site.css">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "name": "Make an AI-generated plot editable", "url": "https://ae-seol.github.io/pyfigedit/ai-generated-plots/", "description": "Find the Python source behind a plot and hand an editable figure back to a person, with any coding agent.", "headline": "Make an AI-generated plot editable"}</script>
+</head>
+<body><a class="skip" href="#main">Skip to content</a>
+<header><nav class="wrap top" aria-label="Main">
+<a class="brand" href="../"><img src="../assets/mark.svg" width="35" height="35" alt="">PyFigEdit</a>
+<a href="../" >Playground</a>
+<a href="../#guides" aria-current=page>Guides</a>
+<a href="../install/" >Install</a>
+<a class="git" href="https://github.com/ae-seol/pyfigedit">GitHub <svg class="icon external" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a>
+</nav></header>
+<main id="main" class="wrap docs">
+            <nav class="toc" aria-label="Documentation"><strong>Guides</strong><a href="../install/">Install PyFigEdit for Python</a><a href="../edit-a-matplotlib-figure/">Edit an existing Matplotlib figure</a><a href="../jupyter/">Export a plot as a Jupyter notebook</a><a href="../3d-plots/">Keep a Matplotlib 3D plot rotatable</a><a href="../ai-generated-plots/" aria-current=page>Make an AI-generated plot editable</a></nav>
+            <article><h1>Make an AI-generated plot editable</h1><p class="lead">Find the Python source behind a plot and hand an editable figure back to a person, with any coding agent.</p><p>A coding agent can locate the script or notebook that made a figure. You can then edit the curves, legend and text yourself in PyFigEdit. This workflow works with any agent that can access the original project and run Python locally.</p>
+<h2>Example prompt for a coding agent</h2>
+<blockquote>Find the Python code and data behind figure.png. Open the existing Matplotlib figure in PyFigEdit so I can drag the legend, edit the axes and change the line styles myself. Preserve my original files and avoid rerunning the analysis.</blockquote>
+<p>Replace <code>figure.png</code> with the actual file name. If you still have the live figure, <a href="../edit-a-matplotlib-figure/">open it directly</a>. If only a script remains, inspect its inputs and side effects first.</p>
+<h2>Start from saved results</h2>
+<p><a href="../install/">Install PyFigEdit</a> and choose <strong>Open</strong> to review a trusted script and its inputs. To run a reviewed plotting function with an existing SQLite database, use the actual function and file names from the project.</p>
+<pre><code>python -m pyfigedit figure.py --entry make_figure --data results.sqlite --review</code></pre>
+<p>With multiple panels, use <strong>Split by axes</strong> to work on one at a time and <strong>Merge</strong> to bring the edits back. Save a project or export the result as <a href="../jupyter/">Python and a notebook with data</a>.</p>
+<h2>What if I only have the image?</h2>
+<p>A flat image can serve as a reference, but it does not contain the original line objects, samples or <a href="../3d-plots/">3D depth</a>. Ask for the plotting code and the original numerical results. Avoid inventing values from a screenshot.</p>
+
+              <div class="related"><a href="../">Try the interactive example <svg class="icon arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a>
+              <a href="https://github.com/ae-seol/pyfigedit/blob/main/docs/guide.md">Full manual <svg class="icon external" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a></div>
+            </article></main>
+<footer><div class="wrap"><span>PyFigEdit</span><a href="https://github.com/ae-seol/pyfigedit">GitHub</a>
+<a href="https://github.com/ae-seol/pyfigedit/blob/main/README.ko.md" lang="ko">한국어</a><a href="../assets/fonts.txt">Font licenses</a>
+<a href="https://buymeacoffee.com/ae_seol">Buy me a coffee <svg class="icon external" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a></div></footer></body></html>

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Install PyFigEdit for Python | PyFigEdit</title>
+<meta name="description" content="Install the local Matplotlib figure editor on your computer, verify it and launch the interactive examples.">
+<meta property="og:title" content="Install PyFigEdit for Python | PyFigEdit"><meta property="og:type" content="website">
+<meta property="og:url" content="https://ae-seol.github.io/pyfigedit/install/"><meta property="og:description" content="Install the local Matplotlib figure editor on your computer, verify it and launch the interactive examples.">
+<meta property="og:image" content="https://raw.githubusercontent.com/ae-seol/pyfigedit/main/docs/images/pyfigedit-page.png">
+<link rel="canonical" href="https://ae-seol.github.io/pyfigedit/install/"><link rel="icon" href="../assets/mark.svg">
+<link rel="preload" href="../assets/inter.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../assets/site.css">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "name": "Install PyFigEdit for Python", "url": "https://ae-seol.github.io/pyfigedit/install/", "description": "Install the local Matplotlib figure editor on your computer, verify it and launch the interactive examples.", "headline": "Install PyFigEdit for Python"}</script>
+</head>
+<body><a class="skip" href="#main">Skip to content</a>
+<header><nav class="wrap top" aria-label="Main">
+<a class="brand" href="../"><img src="../assets/mark.svg" width="35" height="35" alt="">PyFigEdit</a>
+<a href="../" >Playground</a>
+<a href="../#guides" >Guides</a>
+<a href="../install/" aria-current=page>Install</a>
+<a class="git" href="https://github.com/ae-seol/pyfigedit">GitHub <svg class="icon external" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a>
+</nav></header>
+<main id="main" class="wrap docs">
+            <nav class="toc" aria-label="Documentation"><strong>Guides</strong><a href="../install/" aria-current=page>Install PyFigEdit for Python</a><a href="../edit-a-matplotlib-figure/">Edit an existing Matplotlib figure</a><a href="../jupyter/">Export a plot as a Jupyter notebook</a><a href="../3d-plots/">Keep a Matplotlib 3D plot rotatable</a><a href="../ai-generated-plots/">Make an AI-generated plot editable</a></nav>
+            <article><h1>Install PyFigEdit for Python</h1><p class="lead">Install the local Matplotlib figure editor on your computer, verify it and launch the interactive examples.</p><p>PyFigEdit needs Python 3.10 or later and a browser. The local editor uses Matplotlib and runs on your computer. A coding agent is optional.</p>
+<h2>Install in a Python environment</h2>
+<p>Activate the environment that runs your plotting code. Install the package there and check which version is on your path.</p>
+<pre><code>python -m pip install https://github.com/ae-seol/pyfigedit/archive/refs/heads/main.zip
+python -m pyfigedit --version
+python -m pyfigedit --demo measurements</code></pre>
+<p>A window opens with a time trace and a legend. Drag the legend, select a curve and change its width. Choose <strong>File → Quit</strong> to stop the local server.</p>
+<h2>Use an existing figure in Jupyter</h2>
+<p>Install in the notebook kernel, then restart the kernel if prompted.</p>
+<pre><code>%pip install https://github.com/ae-seol/pyfigedit/archive/refs/heads/main.zip</code></pre>
+<p>Once your figure exists in memory, pass it to the editor.</p>
+<pre><code>import pyfigedit as pfe
+editor = pfe.edit(fig)</code></pre>
+<p>For CSV, TSV or other table inputs, see the <a href="https://github.com/ae-seol/pyfigedit/blob/main/docs/guide.md">input guide</a>. To use your own Python script, inspect what it runs before you launch it.</p>
+<pre><code>python -m pyfigedit plot.py --review</code></pre>
+<h2>Install with a coding agent</h2>
+<p>Give an agent with local terminal access the <a href="https://github.com/ae-seol/pyfigedit">repository link</a> and ask it to install PyFigEdit in the environment that made the figure. If your agent runs remotely, open the project locally to use your own browser.</p>
+<p>The optional <a href="https://github.com/ae-seol/pyfigedit/blob/main/docs/codex-skill.md">Codex plugin</a> uses the repository installer. Installing the Python package alone does not register a plugin.</p>
+
+              <div class="related"><a href="../">Try the interactive example <svg class="icon arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a>
+              <a href="https://github.com/ae-seol/pyfigedit/blob/main/docs/guide.md">Full manual <svg class="icon external" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a></div>
+            </article></main>
+<footer><div class="wrap"><span>PyFigEdit</span><a href="https://github.com/ae-seol/pyfigedit">GitHub</a>
+<a href="https://github.com/ae-seol/pyfigedit/blob/main/README.ko.md" lang="ko">한국어</a><a href="../assets/fonts.txt">Font licenses</a>
+<a href="https://buymeacoffee.com/ae_seol">Buy me a coffee <svg class="icon external" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a></div></footer></body></html>

@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Export a plot as a Jupyter notebook | PyFigEdit</title>
+<meta name="description" content="Turn a multi-panel figure into independent Python functions with a shared SQLite database and inline previews.">
+<meta property="og:title" content="Export a plot as a Jupyter notebook | PyFigEdit"><meta property="og:type" content="website">
+<meta property="og:url" content="https://ae-seol.github.io/pyfigedit/jupyter/"><meta property="og:description" content="Turn a multi-panel figure into independent Python functions with a shared SQLite database and inline previews.">
+<meta property="og:image" content="https://raw.githubusercontent.com/ae-seol/pyfigedit/main/docs/images/pyfigedit-page.png">
+<link rel="canonical" href="https://ae-seol.github.io/pyfigedit/jupyter/"><link rel="icon" href="../assets/mark.svg">
+<link rel="preload" href="../assets/inter.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../assets/site.css">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "name": "Export a plot as a Jupyter notebook", "url": "https://ae-seol.github.io/pyfigedit/jupyter/", "description": "Turn a multi-panel figure into independent Python functions with a shared SQLite database and inline previews.", "headline": "Export a plot as a Jupyter notebook"}</script>
+</head>
+<body><a class="skip" href="#main">Skip to content</a>
+<header><nav class="wrap top" aria-label="Main">
+<a class="brand" href="../"><img src="../assets/mark.svg" width="35" height="35" alt="">PyFigEdit</a>
+<a href="../" >Playground</a>
+<a href="../#guides" aria-current=page>Guides</a>
+<a href="../install/" >Install</a>
+<a class="git" href="https://github.com/ae-seol/pyfigedit">GitHub <svg class="icon external" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a>
+</nav></header>
+<main id="main" class="wrap docs">
+            <nav class="toc" aria-label="Documentation"><strong>Guides</strong><a href="../install/">Install PyFigEdit for Python</a><a href="../edit-a-matplotlib-figure/">Edit an existing Matplotlib figure</a><a href="../jupyter/" aria-current=page>Export a plot as a Jupyter notebook</a><a href="../3d-plots/">Keep a Matplotlib 3D plot rotatable</a><a href="../ai-generated-plots/">Make an AI-generated plot editable</a></nav>
+            <article><h1>Export a plot as a Jupyter notebook</h1><p class="lead">Turn a multi-panel figure into independent Python functions with a shared SQLite database and inline previews.</p><p><a href="https://github.com/ae-seol/pyfigedit/blob/main/examples/notebook/figure.ipynb">Preview the two-panel example</a> or <a href="https://raw.githubusercontent.com/ae-seol/pyfigedit/main/examples/notebook/figure_notebook.zip">download the notebook and data</a>. The example runs with NumPy and Matplotlib. SQLite support comes with Python.</p>
+<h2>Start from your own notebook</h2>
+<p>After <a href="../install/">installing in your kernel</a>, open an existing Matplotlib figure with <code>editor = pfe.edit(fig)</code>. To start from scratch, try this cell.</p>
+<pre><code>import numpy as np
+import matplotlib.pyplot as plt
+import pyfigedit as pfe
+
+t = np.linspace(0, 10, 501)
+fig, (a, b) = plt.subplots(1, 2, figsize=(7.2, 3.2))
+a.plot(t, np.sin(t), label="Voltage")
+b.plot(t, np.cos(t), label="Current")
+a.legend()
+b.legend()
+editor = pfe.edit(fig)</code></pre>
+<h2>Keep the notebook and data together</h2>
+<p>Choose <strong>Export → Notebook + DB</strong>. You can also run the following cell while the editor is open. It creates a new file and preserves any ZIP with the same name.</p>
+<pre><code>with open("figure_notebook.zip", "xb") as output:
+    output.write(editor.export_notebook())</code></pre>
+<ol><li>Extract both <code>figure.ipynb</code> and <code>results.sqlite</code> into one folder.</li>
+<li>Start the notebook kernel in that folder and run the first cell to import the packages.</li>
+<li>Each heading, such as <strong>Figure1.(a)</strong>, has a plotting function and its own call. Execute both cells to redraw the panel below the call.</li></ol>
+<p>Move both files together. The function opens <code>results.sqlite</code> by a relative path. For one combined multi-panel figure, choose <strong>Function + DB</strong> instead. Check the stored series, including hidden ones, before sharing a database.</p>
+
+              <div class="related"><a href="../">Try the interactive example <svg class="icon arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a>
+              <a href="https://github.com/ae-seol/pyfigedit/blob/main/docs/guide.md">Full manual <svg class="icon external" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a></div>
+            </article></main>
+<footer><div class="wrap"><span>PyFigEdit</span><a href="https://github.com/ae-seol/pyfigedit">GitHub</a>
+<a href="https://github.com/ae-seol/pyfigedit/blob/main/README.ko.md" lang="ko">한국어</a><a href="../assets/fonts.txt">Font licenses</a>
+<a href="https://buymeacoffee.com/ae_seol">Buy me a coffee <svg class="icon external" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a></div></footer></body></html>
