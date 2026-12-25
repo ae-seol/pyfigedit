@@ -14,7 +14,7 @@ The first install creates a checkout under the Codex home in `tools/pyfigedit`. 
 
 The installer uses the [Codex plugin format](https://developers.openai.com/plugins/build/plugins) and the [local marketplace layout](https://github.com/openai/plugins/blob/main/.agents/plugins/marketplace.json). The local plugin provides three tools.
 
-- `open_figure` launches the editor and returns a private URL. Projects always open for review. Python files open for review by default.
+- `open_figure` launches the editor and returns a private URL. Projects always open for review. Python files open for review by default. Pass the link of an open editor as `window` to add the plot there as a new tab, for example after "Add the 3D surface to the same window".
 - `convert_figure` runs a reviewed plot with its final inputs and returns `figure.py` and `results.sqlite` after an independent replay. No editor opens. Set `require_3d=true` to reject a flat projection.
 - `pyfigedit_status` reports the local editor and Python versions.
 

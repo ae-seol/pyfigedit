@@ -144,6 +144,8 @@ Under **Data**, switch between **baseline** and **treated**. The two panels quer
 
 In Codex, ask for a paper figure based on a trusted script or final arrays, then say “Open this figure in the editor and send me its local link.” If the plugin has not loaded yet, `python launch.py link --demo panels` opens the editor and prints the private local URL.
 
+To compare a second plot, ask “Add this plot as a new tab in the same window.” The agent passes the first private link as `window` to `open_figure`. Each tab keeps its own edits and undo history. The command-line equivalent is `python launch.py link second.py --window "<private link>"`. Keep the entire link private, including the part after `#`.
+
 ## Explore a published example
 
 Choose **Examples → Code transfer → Research papers**. Select **Field sweep** and compare the two traces in **Original figure** and **Edited figure**. Under **Generated code**, choose **Jump to edits** to see which lines changed. **Try it yourself → Run edited** opens the edited plot. Undo once to restore the original. See the [five examples and their credits](../pyfigedit/DATA-NOTICES.md) before sharing a figure or its data.

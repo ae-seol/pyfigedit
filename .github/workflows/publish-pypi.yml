@@ -1,6 +1,11 @@
 name: Publish or verify PyPI
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - pyproject.toml
+      - .github/workflows/publish-pypi.yml
   workflow_dispatch:
     inputs:
       wheel_sha256:
@@ -94,6 +99,11 @@ jobs:
   build:
     if: ${{ !inputs.check_auth && github.ref == 'refs/heads/main' && github.repository == 'ae-seol/pyfigedit' }}
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.verify.outputs.version }}
+      new_version: ${{ steps.verify.outputs.new_version }}
+      wheel_sha256: ${{ steps.verify.outputs.wheel_sha256 }}
+      sdist_sha256: ${{ steps.verify.outputs.sdist_sha256 }}
     permissions:
       contents: read
     env:
@@ -103,6 +113,8 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          # Compare with the branch tip before the entire push, including multi-commit pushes.
+          fetch-depth: 0
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.11.9"
@@ -121,19 +133,47 @@ jobs:
           out = str(Path("dist").resolve())
           py("pip", "wheel", ".", "--no-build-isolation", "--no-deps", "--no-index", "--wheel-dir", out, root="source")
           py("build", "--sdist", "--no-isolation", "--outdir", out, root="source")
-      - name: Verify wheel hash and matching source distribution
+      - name: Check the version, wheel hash and matching source distribution
+        id: verify
         shell: python
         env:
           EXPECTED_SHA256: ${{ inputs.wheel_sha256 }}
+          BEFORE: ${{ github.event.before }}
         run: |
-          import hashlib, os, tarfile, zipfile
+          import hashlib, os, re, subprocess, tarfile, tomllib, zipfile
           from pathlib import Path, PurePosixPath
+          def project_version(raw):
+              project = tomllib.loads(raw.decode("utf-8"))["project"]
+              version = project["version"]
+              if project["name"] != "pyfigedit" or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+                  raise SystemExit("Expected a pyfigedit X.Y.Z release.")
+              return version
+
+          version = project_version(Path("source/pyproject.toml").read_bytes())
+          new_version = False
+          expected = os.environ["EXPECTED_SHA256"]
+          if os.environ["GITHUB_EVENT_NAME"] == "push":
+              before = os.environ["BEFORE"]
+              if not re.fullmatch("[0-9a-f]{40}", before) or before == "0" * 40:
+                  raise SystemExit("Cannot establish the previous main version.")
+              previous = project_version(subprocess.check_output(["git", "show", before + ":pyproject.toml"]))
+              new_version = tuple(map(int, version.split("."))) > tuple(map(int, previous.split(".")))
+              # Workstation releases include the hash from the full installed-build checks.
+              expected = subprocess.check_output([
+                  "git", "log", "-1", "--format=%(trailers:key=PyFigEdit-Wheel-SHA256,valueonly)"
+              ], text=True).strip()
+              print(f"main {previous} -> {version}. Automatic publication enabled: {new_version}")
+
           wheel, = Path("dist").glob("pyfigedit-*-py3-none-any.whl")
           source, = Path("dist").glob("pyfigedit-*.tar.gz")
+          if wheel.name != f"pyfigedit-{version}-py3-none-any.whl" or source.name != f"pyfigedit-{version}.tar.gz":
+              raise SystemExit("Distribution names disagree with pyproject.toml.")
           actual = hashlib.sha256(wheel.read_bytes()).hexdigest()
           print("Wheel SHA-256", actual)
-          if actual != os.environ["EXPECTED_SHA256"]:
+          if (expected or os.environ["GITHUB_EVENT_NAME"] != "push") and actual != expected:
               raise SystemExit("The wheel differs from the tested build.")
+          if expected:
+              print("Verified the locally tested wheel digest.")
           with zipfile.ZipFile(wheel) as z, tarfile.open(source) as t:
               pkg = {n: z.read(n) for n in z.namelist() if n.startswith("pyfigedit/")}
               src = {str(PurePosixPath(*PurePosixPath(m.name).parts[1:])): t.extractfile(m).read()
@@ -148,6 +188,11 @@ jobs:
               for key in ("pyproject.toml", "PYPI.md"):
                   if src[key] != (Path("source") / key).read_bytes():
                       raise SystemExit("Missing or changed " + key)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print(f"version={version}", file=out)
+              print(f"new_version={str(new_version).lower()}", file=out)
+              print(f"wheel_sha256={actual}", file=out)
+              print(f"sdist_sha256={hashlib.sha256(source.read_bytes()).hexdigest()}", file=out)
       - name: Validate package metadata
         shell: pwsh
         run: |
@@ -161,10 +206,60 @@ jobs:
           if-no-files-found: error
           retention-days: 5
 
+  test:
+    name: Install and edit a figure on ${{ matrix.os }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.11.9"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: verified-distributions
+          path: dist/
+      - name: Test the same installed wheel without a source checkout
+        shell: python
+        env:
+          EXPECTED_SHA256: ${{ needs.build.outputs.wheel_sha256 }}
+          VERSION: ${{ needs.build.outputs.version }}
+          MPLBACKEND: Agg
+        run: |
+          import hashlib, io, os, subprocess, sys, zipfile
+          from pathlib import Path
+          wheel, = Path("dist").glob("*.whl")
+          if hashlib.sha256(wheel.read_bytes()).hexdigest() != os.environ["EXPECTED_SHA256"]:
+              raise SystemExit("Unexpected wheel digest.")
+          subprocess.run([sys.executable, "-m", "pip", "install", "--only-binary=:all:", str(wheel)], check=True)
+          subprocess.run([sys.executable, "-m", "pip", "check"], check=True)
+          subprocess.run([sys.executable, "-I", "-m", "pyfigedit", "--version"], check=True)
+          import matplotlib.pyplot as plt
+          import pyfigedit as pfe
+          from pyfigedit import desktop
+          assert pfe.__version__ == os.environ["VERSION"]
+          fig, ax = plt.subplots()
+          line, = ax.plot([0, 1, 2], [1, 4, 2], linewidth=1)
+          with pfe.edit(fig, block=False, open_browser=False) as editor:
+              state = editor.studio.run(width=650)
+              edited = editor.studio.render(state["session"], {"ax0:line0": {"linewidth": 2.75}}, width=650)
+              assert edited["scene"]["integrity"] == state["scene"]["integrity"]
+              assert editor.get_figure().axes[0].lines[0].get_linewidth() == 2.75
+              assert line.get_linewidth() == 1
+              with zipfile.ZipFile(io.BytesIO(editor.export_notebook())) as notebook:
+                  assert set(notebook.namelist()) == {"figure.ipynb", "results.sqlite"}
+                  assert notebook.testzip() is None
+              result = desktop.launch(demo="panels", window=editor.url, browser=False)
+              assert result["url"] == editor.url and len(result["tabs"]) == 2
+              assert editor.get_figure().axes[0].lines[0].get_linewidth() == 2.75
+
   publish:
     name: Verify deployment or publish a missing version
-    if: (inputs.publish || inputs.verify_existing) && github.ref == 'refs/heads/main'
-    needs: build
+    if: github.ref == 'refs/heads/main' && (needs.build.outputs.new_version == 'true' || inputs.publish || inputs.verify_existing)
+    needs: [build, test]
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -180,9 +275,10 @@ jobs:
         id: live
         shell: python
         env:
-          VERIFY_ONLY: ${{ inputs.verify_existing }}
-          MAY_PUBLISH: ${{ inputs.publish }}
-          EXPECTED_SHA256: ${{ inputs.wheel_sha256 }}
+          VERIFY_ONLY: ${{ inputs.verify_existing == true }}
+          MAY_PUBLISH: ${{ needs.build.outputs.new_version == 'true' || inputs.publish == true }}
+          EXPECTED_SHA256: ${{ needs.build.outputs.wheel_sha256 }}
+          SDIST_SHA256: ${{ needs.build.outputs.sdist_sha256 }}
         run: |
           import hashlib, io, json, os, re, tarfile
           from pathlib import Path
@@ -198,6 +294,8 @@ jobs:
           sha = lambda data: hashlib.sha256(data).hexdigest()
           if sha(wheel.read_bytes()) != os.environ["EXPECTED_SHA256"]:
               raise SystemExit("The downloaded artifact differs from the tested wheel.")
+          if sha(sdist.read_bytes()) != os.environ["SDIST_SHA256"] or set(Path("dist").iterdir()) != {wheel, sdist}:
+              raise SystemExit("Unexpected distribution contents.")
 
           def contents(raw):
               # Ignore tar/gzip timestamps, but compare every file and its path.
@@ -218,6 +316,12 @@ jobs:
           except HTTPError as exc:
               if exc.code != 404 or os.environ["VERIFY_ONLY"] != "false" or os.environ["MAY_PUBLISH"] != "true":
                   raise
+              # A stale push or a transient 404 must not start an upload.
+              with urlopen("https://pypi.org/pypi/pyfigedit/json", timeout=30) as response:
+                  project = json.load(response)
+              latest = project["info"]["version"]
+              if version in project["releases"] or tuple(map(int, version.split("."))) <= tuple(map(int, latest.split("."))):
+                  raise SystemExit(f"Refusing to publish {version} over PyPI {latest}.")
               with open(os.environ["GITHUB_OUTPUT"], "a") as out:
                   print("missing=true", file=out)
               print("New version. Proceeding with the configured PyPI publisher.")
@@ -241,7 +345,7 @@ jobs:
                   print(f"Verified {package.name} SHA-256 {sha(raw)}")
               print(f"Verified live PyPI deployment {version}. No upload required.")
       - name: Upload a new version with the configured PyPI publisher
-        if: inputs.publish && !inputs.verify_existing && steps.live.outputs.missing == 'true'
+        if: steps.live.outputs.missing == 'true' && !inputs.verify_existing && (needs.build.outputs.new_version == 'true' || inputs.publish)
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
         with:
           # An empty password selects Trusted Publishing. A configured project

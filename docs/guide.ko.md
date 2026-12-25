@@ -136,4 +136,6 @@ Install https://github.com/ae-seol/pyfigedit
 
 새 대화에서 “방금 만든 그림을 PyFigEdit으로 열어 줘”라고 요청하세요. 도구가 보이지 않으면 Codex를 다시 시작하세요. 설치한 폴더는 그대로 두세요.
 
+다른 그림과 비교할 때는 “이 그림도 같은 창에 새 탭으로 추가해 줘”라고 요청하세요. 에이전트가 첫 번째 창의 비공개 링크를 `open_figure`의 `window`에 전달합니다. 편집 내용과 실행 취소 기록은 탭마다 유지됩니다. 명령줄에서는 `python launch.py link second.py --window "<비공개 링크>"`를 사용합니다. `#` 뒤의 값까지 포함한 링크는 외부에 공유하지 마세요.
+
 [설치와 문제 해결](codex-skill.md) · [데이터 처리](workflow.md) · [논문 지면과 패널 배치](publication.md) · [글꼴과 스타일](styles.md) · [검증 범위](validation/README.md)

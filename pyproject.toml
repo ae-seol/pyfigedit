@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pyfigedit"
-version = "0.4.14"
+version = "0.4.15"
 description = "Interactive Matplotlib figure editor for Python and Jupyter. Edit legends, axes and lines in a local GUI and export reproducible code."
 readme = "PYPI.md"
 keywords = ["matplotlib", "figure editor", "interactive plots", "jupyter", "plot editing", "scientific visualization", "python code export"]

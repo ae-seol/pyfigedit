@@ -10,6 +10,7 @@ import re
 import secrets
 import tempfile
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from pathlib import Path
@@ -257,6 +258,8 @@ class Documents:
         self.saved_views = {}
         self._thumbs = {}
         self._pair_views = {}
+        self._arrivals = []
+        self._collected = None
         self._register("main", root)
         if getattr(root, "pending_view", None):
             self.saved_views["main"] = root.pending_view
@@ -398,6 +401,81 @@ class Documents:
             )
             self._register(key, studio)
             return self.state(key)
+
+    def add(self, request):
+        """Open a local plot for the desktop connector. The page shows it on its next check.
+
+        Nothing runs here. Trusted Python starts when the page opens the tab and
+        everything else waits for Run, as in a new editor.
+        """
+        from .app import _prepare_studio
+        from .workspace import DEMOS
+
+        source, example = request.get("source"), request.get("demo")
+        if bool(source) == bool(example):
+            raise ValueError("Choose a plot or an example.")
+        if example and example not in DEMOS:
+            raise ValueError("Unknown example.")
+        if source and not (isinstance(source, str) and Path(source).is_absolute()):
+            raise ValueError("Use an absolute path.")
+        files = request.get("files") or []
+        studio, _ = _prepare_studio(
+            source or None, files=files or None, entry=request.get("entry") or "",
+            timeout=self.root.timeout, example=example or "spectrum",
+            auto=bool(example) or request.get("trusted") is True,
+        )
+        try:
+            studio.starter = False
+            with self.lock:
+                before = set(self.tabs)
+                if studio.pending_tabs:
+                    if files:
+                        raise ValueError("Open the tabbed project first, then add data to its tabs.")
+                    key = self._import(*studio.pending_tabs)
+                else:
+                    if len(self.tabs) >= MAX_TABS:
+                        raise ValueError("Close a tab before opening another.")
+                    key = _tab_id()
+                    self._register(key, studio)
+                    if studio.pending_view:
+                        self.saved_views[key] = studio.pending_view
+                        studio.pending_view = None
+                self._arrivals.append((key, [k for k in self.tabs if k not in before]))
+                target = self.tabs[key]
+                # Browsers slow timers in a hidden page to one per minute.
+                connected = self._collected is not None and time.monotonic() - self._collected < 75
+                result = {
+                    "tab": key,
+                    "name": target.info["name"],
+                    "tabs": [s.info["name"] for s in self.tabs.values()],
+                    "review": not target.auto,
+                    "connected": connected,
+                    # A page that was never opened collects the tab from the first link.
+                    "reopen": self._collected is not None and not connected,
+                }
+        except BaseException:
+            studio.close()
+            raise
+        if target is not studio:
+            studio.close()
+        return result
+
+    def visited(self):
+        self._collected = time.monotonic()
+
+    def collect(self):
+        """Hand each added plot to the page once."""
+        with self.lock:
+            self.visited()
+            if not self._arrivals:
+                return []
+            batch, self._arrivals = self._arrivals, []
+            rows = {row["id"]: row for row in self.info()}
+            return [
+                {"tab": key, "rows": [rows[k] for k in keys if k in rows]}
+                for key, keys in batch
+                if key in rows
+            ]
 
     def split_axes(self, studio, session, plan):
         """Register generated pairs only after every selected axis has been captured."""

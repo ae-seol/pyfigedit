@@ -5,22 +5,25 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 from threading import Thread
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import ProxyHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from . import __version__
 
 
-def _options(source=None, files=None, entry="", demo=None, trusted=False, **kwargs):
+def _request(source=None, files=None, entry="", demo=None, trusted=False):
+    """Check a plot before starting an editor or adding it to an open one."""
     if source and demo:
         raise ValueError("Choose a plot or a demo.")
     if not source and not demo:
         raise ValueError("Choose a local plot, a project or an example.")
-    args = []
+    path = None
     if source:
         path = Path(source).expanduser().resolve(strict=True)
         if not path.is_file() or not path.name.lower().endswith(
@@ -49,9 +52,6 @@ def _options(source=None, files=None, entry="", demo=None, trusted=False, **kwar
             raise ValueError(
                 "Choose a data file, Python source, image, results ZIP or PyFigEdit project."
             )
-        args.append(str(path))
-        if not trusted and path.suffix.lower() == ".py":
-            args.append("--review")
         if not files and path.name == "figure.py" and (path.parent / "results.sqlite").is_file():
             files = [path.parent / "results.sqlite"]
     if demo:
@@ -59,16 +59,98 @@ def _options(source=None, files=None, entry="", demo=None, trusted=False, **kwar
         # started before new examples were installed. argparse checks choices.
         if not isinstance(demo, str) or not demo.isidentifier():
             raise ValueError("Unknown example")
-        args.extend(["--demo", demo])
-    for file in files or []:
-        args.extend(["--data", str(Path(file).expanduser().resolve(strict=True))])
-    if entry:
-        args.extend(["--entry", entry])
-    return args
+    return {
+        "source": str(path) if path else None,
+        "demo": demo,
+        "files": [str(Path(file).expanduser().resolve(strict=True)) for file in files or []],
+        "entry": entry or "",
+        "trusted": trusted is True,
+    }
 
 
-def launch(**options):
-    args = _options(**options)
+class _NoRedirect(HTTPRedirectHandler):
+    """Keep the editor key and plot paths on the original local connection."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _call(url, route, body=None, timeout=20):
+    """Send one request to a local editor named by its private link."""
+    base, key = url.split("#", 1)
+    opener = build_opener(ProxyHandler({}), _NoRedirect())
+    req = Request(
+        base + "api/" + route,
+        data=None if body is None else json.dumps(body).encode("utf8"),
+        headers={"X-PyFigEdit-Key": key, "Content-Type": "application/json"},
+    )
+    with opener.open(req, timeout=timeout) as res:
+        return json.loads(res.read())
+
+
+def _window(link):
+    """Accept only the complete private link of an editor on this computer."""
+    try:
+        parts = urlsplit(link)
+        port = parts.port
+    except (AttributeError, TypeError, ValueError):
+        parts = port = None
+    if (
+        not port
+        or parts.scheme != "http"
+        or parts.netloc != f"127.0.0.1:{port}"
+        or parts.path not in ("", "/")
+        or parts.query
+        or not re.fullmatch(r"[A-Za-z0-9_-]{20,}", parts.fragment)
+    ):
+        raise ValueError("Use the complete private link of the open editor, including the part after #.")
+    return f"http://127.0.0.1:{port}/#{parts.fragment}"
+
+
+def add_tab(window, browser=True, **options):
+    """Open a plot as a tab of an editor that is already running."""
+    url = _window(window)
+    request = _request(**options)
+    try:
+        # Reading and staging the inputs happens before the reply.
+        result = _call(url, "tabs/add", request, timeout=120)
+    except HTTPError as exc:
+        with exc:
+            try:
+                reason = json.loads(exc.read())["error"]
+            except (ValueError, KeyError, TypeError):
+                reason = str(exc)
+        if exc.code == 404:
+            reason = "This editor was started by an earlier version. Save your work, quit it and open the figure again."
+        elif exc.code == 403:
+            reason = "This link does not match the open editor. Use the latest private link."
+        raise ValueError(reason) from None
+    except (URLError, OSError):
+        raise ValueError(
+            "The editor at this link is closed. Call open_figure without window to start a new one."
+        ) from None
+    if result.pop("reopen") and browser:
+        import webbrowser
+
+        webbrowser.open(url)
+    return {"url": url, **result}
+
+
+def launch(window=None, browser=True, **options):
+    if window is not None:
+        return add_tab(window, browser, **options)
+    request = _request(**options)
+    args = []
+    if request["source"]:
+        args.append(request["source"])
+        if not request["trusted"] and request["source"].lower().endswith(".py"):
+            args.append("--review")
+    if request["demo"]:
+        args.extend(["--demo", request["demo"]])
+    for file in request["files"]:
+        args.extend(["--data", file])
+    if request["entry"]:
+        args.extend(["--entry", request["entry"]])
     cmd = [sys.executable, "-I", "-X", "utf8", "-u", "-m", "pyfigedit", "--no-browser", *args]
     proc = subprocess.Popen(
         cmd,
@@ -97,16 +179,9 @@ def launch(**options):
     try:
         if reader.is_alive() or not result or not result[-1].startswith("http://127.0.0.1:"):
             raise RuntimeError(result[-1] if result else "Editor did not start.")
-        url = result[-1]
-        base, key = url.split("#", 1)
-        if urlsplit(base).hostname != "127.0.0.1" or not key:
-            raise RuntimeError("Invalid editor address.")
-        opener = build_opener(ProxyHandler({}))
-        with opener.open(
-            Request(base + "api/bootstrap", headers={"X-PyFigEdit-Key": key}), timeout=20
-        ) as res:
-            info = json.loads(res.read())
-        if options.get("browser", True):
+        url = _window(result[-1])
+        info = _call(url, "bootstrap")
+        if browser:
             import webbrowser
 
             webbrowser.open(url)
@@ -186,7 +261,7 @@ TOOLS = [
     },
     {
         "name": "open_figure",
-        "description": "Open a plot for interactive editing. Use absolute paths. For editable curves, pass the plotting script and final inputs. An image alone is one layer. Only mark reviewed or newly authored scripts trusted. Return the private link to the requester. For files only use convert_figure.",
+        "description": "Open a plot for interactive editing. Use absolute paths. For editable curves, pass the plotting script and final inputs. An image alone is one layer. Only mark reviewed or newly authored scripts trusted. To add a plot to an editor that is already open, pass its private link as window. Return the private link to the requester. For files only use convert_figure.",
         "inputSchema": {
             "type": "object",
             "additionalProperties": False,
@@ -203,6 +278,10 @@ TOOLS = [
                 },
                 "trusted": {"type": "boolean", "default": False},
                 "browser": {"type": "boolean", "default": True},
+                "window": {
+                    "type": "string",
+                    "description": "Complete private link returned earlier. Adds the plot as a new tab in that open editor. Omit to open a separate editor.",
+                },
             },
         },
     },
@@ -297,12 +376,13 @@ def main():
     parser.add_argument("--data", dest="files", action="append")
     parser.add_argument("--entry", default="")
     parser.add_argument("--trusted", action="store_true")
+    parser.add_argument("--window", help="private link of an open editor; adds the plot as a tab")
     parser.add_argument("--no-browser", dest="browser", action="store_false")
-    args = parser.parse_args()
-    if args.mcp:
+    args = vars(parser.parse_args())
+    if args.pop("mcp"):
         serve()
     else:
-        print(json.dumps(launch(**vars(args)), ensure_ascii=False))
+        print(json.dumps(launch(**args), ensure_ascii=False))
 
 
 if __name__ == "__main__":

@@ -272,6 +272,8 @@ class Handler(BaseHTTPRequestHandler):
             if not api:
                 return self._serve_static(path)
             if path == "/api/bootstrap":
+                if self.headers.get("X-PyFigEdit-Scene"):
+                    documents.visited()  # The page itself, not a launcher.
                 documents.prime_renderer(tab)
                 return self._json(documents.state(tab))
             if path == "/api/papers":
@@ -359,6 +361,10 @@ class Handler(BaseHTTPRequestHandler):
         width = int(obj.get("width", 1500))
         if path == "/api/tabs/new":
             return self._json(documents.create(obj.get("kind", "blank"), obj.get("example")))
+        if path == "/api/tabs/add":
+            return self._json(documents.add(obj))
+        if path == "/api/tabs/arrivals":
+            return self._json({"added": documents.collect()})
         if path == "/api/tabs/split":
             return self._json(documents.split_axes(studio, session, obj.get("plan")))
         if path == "/api/tabs/split-action":

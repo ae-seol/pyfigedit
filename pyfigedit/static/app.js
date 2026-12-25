@@ -2532,6 +2532,71 @@ async function importPlot(file, name, page = null, direct = false) {
   }
   return true;
 }
+// Figures that a local assistant adds while this window is open. The server
+// hands over each one once. A tab that arrives during typing stays in the bar.
+let arrivals = [],
+  receiving = false,
+  showing = false,
+  arrivalTimer = null,
+  pointerHeld = false;
+for (const [name, held] of [['pointerdown', true], ['pointerup', false], ['pointercancel', false]])
+  window.addEventListener(name, () => (pointerHeld = held), true);
+const isTyping = () =>
+  document.hasFocus() &&
+  Boolean(document.activeElement?.closest('input, textarea, select, [contenteditable=true]'));
+async function showArrival(key) {
+  const row = tabRows.find((t) => t.id === key);
+  if (!row) return;
+  const data = parked.has(key) ? null : await api('bootstrap', undefined, { tab: key });
+  await switchTab(key, data);
+  if (activeTab === key && data?.plotFile && !hasScene()) {
+    const created = await importPlot(null, data.plotFile, null, true);
+    if (created && activeTab !== key) await closeTab(key);
+  }
+}
+// Keeps asking while a figure runs, so the server knows that the page is open.
+async function receiveTabs() {
+  if (receiving || closed) return;
+  receiving = true;
+  let wait = 1000;
+  try {
+    const { added } = await api('tabs/arrivals', {});
+    for (const item of added) {
+      const known = new Set(tabRows.map((t) => t.id));
+      tabRows = [...tabRows, ...item.rows.filter((t) => !known.has(t.id))];
+      arrivals.push(item.tab);
+    }
+    if (added.length) sync();
+    safe(showArrivals)();
+  } catch {
+    wait = 5000; // The editor may have been closed from another window.
+  } finally {
+    receiving = false;
+    clearTimeout(arrivalTimer);
+    if (!closed) arrivalTimer = setTimeout(receiveTabs, wait);
+  }
+}
+async function showArrivals() {
+  if (showing) return;
+  showing = true;
+  try {
+    while (arrivals.length) {
+      if (booting || running || writing || switching || converting || rejoining || pointerHeld || $('modal').open)
+        break;
+      const key = arrivals.shift();
+      const name = tabRows.find((t) => t.id === key)?.name;
+      if (!name || key === activeTab) continue;
+      if (isTyping()) toast('Added ' + name, '', { label: 'Show', action: safe(() => showArrival(key)) });
+      else await showArrival(key);
+    }
+  } finally {
+    showing = false;
+  }
+}
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && !booting) receiveTabs();
+});
+
 const projectNames = new Map();
 function rememberProject(name, size, tab, keys) {
   projectNames.set(name + '|' + size, { tab, keys });
@@ -3668,6 +3733,7 @@ async function boot() {
     $('cwd').title = 'Working directory   ' + config.launchDir;
     adopt(data, { fresh: true });
     booting = false;
+    receiveTabs();
     if (data.auto && !active) await runRequest('start', {}, true);
     else {
       loading(false);
