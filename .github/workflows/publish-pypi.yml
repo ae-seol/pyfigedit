@@ -15,6 +15,10 @@ on:
         description: Verify a live release without uploading (takes precedence over publish)
         type: boolean
         default: false
+      check_auth:
+        description: Test publishing access using the immutable 0.4.14 wheel only (no new release)
+        type: boolean
+        default: false
 
 permissions: {}
 concurrency:
@@ -22,8 +26,73 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  auth:
+    name: Test PyPI publishing access
+    if: inputs.check_auth && github.ref == 'refs/heads/main' && github.repository == 'ae-seol/pyfigedit'
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      deployment: false
+    permissions:
+      id-token: write
+    steps:
+      - name: Check the trusted publisher or prepare the project token test
+        id: access
+        shell: python
+        env:
+          HAS_PROJECT_TOKEN: ${{ secrets.PYFIGEDIT_PYPI_TOKEN != '' }}
+        run: |
+          import hashlib, json, os
+          from pathlib import Path
+          from urllib.error import HTTPError
+          from urllib.parse import urlsplit
+          from urllib.request import Request, urlopen
+
+          if os.environ["HAS_PROJECT_TOKEN"] == "false":
+              # Only request a short-lived credential. Never log it or pass it to another job.
+              oidc = Request(os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"] + "&audience=pypi",
+                             headers={"Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]})
+              with urlopen(oidc, timeout=30) as r:
+                  identity = json.load(r)["value"]
+              exchange = Request("https://pypi.org/_/oidc/mint-token",
+                                 data=json.dumps({"token": identity}).encode(),
+                                 headers={"Content-Type": "application/json"})
+              try:
+                  with urlopen(exchange, timeout=30) as r:
+                      if not json.load(r).get("token"):
+                          raise SystemExit("Missing PyPI credential.")
+              except HTTPError as e:
+                  raise SystemExit(f"PyPI rejected Trusted Publishing (HTTP {e.code}). Check the project publisher settings.")
+              print("PyPI issued a short-lived credential to this workflow.")
+          else:
+              # PyPI handles a byte-identical file as an idempotent request after
+              # authorization. Do not use checkout files, user inputs or a new version.
+              name = "pyfigedit-0.4.14-py3-none-any.whl"
+              sha = "d9872fbcf4ddd67e1d0297660856f2147cab5d2e4b38fef02ca0e172cf26c538"
+              with urlopen("https://pypi.org/pypi/pyfigedit/0.4.14/json", timeout=30) as r:
+                  release = json.load(r)
+              wheel, = [item for item in release["urls"] if item["filename"] == name]
+              origin = urlsplit(wheel["url"])
+              if (origin.scheme, origin.hostname) != ("https", "files.pythonhosted.org") or wheel["yanked"]:
+                  raise SystemExit("The reference wheel is unavailable.")
+              with urlopen(wheel["url"], timeout=90) as r:
+                  raw = r.read()
+              if hashlib.sha256(raw).hexdigest() != sha or wheel["digests"]["sha256"] != sha:
+                  raise SystemExit("Refusing to test with different bytes.")
+              Path("dist").mkdir()
+              Path("dist", name).write_bytes(raw)
+              with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                  print("probe=true", file=out)
+      - name: Authenticate the exact existing wheel with the project token
+        if: steps.access.outputs.probe == 'true'
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        with:
+          password: ${{ secrets.PYFIGEDIT_PYPI_TOKEN }}
+          attestations: false
+          skip-existing: false
+
   build:
-    if: github.ref == 'refs/heads/main' && github.repository == 'ae-seol/pyfigedit'
+    if: ${{ !inputs.check_auth && github.ref == 'refs/heads/main' && github.repository == 'ae-seol/pyfigedit' }}
     runs-on: windows-latest
     permissions:
       contents: read
@@ -151,7 +220,7 @@ jobs:
                   raise
               with open(os.environ["GITHUB_OUTPUT"], "a") as out:
                   print("missing=true", file=out)
-              print("New version. Proceeding with Trusted Publishing.")
+              print("New version. Proceeding with the configured PyPI publisher.")
           else:
               files = {f["filename"]: f for f in release["urls"]}
               if release["info"]["version"] != version or set(files) != {wheel.name, sdist.name}:
@@ -171,6 +240,11 @@ jobs:
                       raise SystemExit("PyPI source files differ from this commit.")
                   print(f"Verified {package.name} SHA-256 {sha(raw)}")
               print(f"Verified live PyPI deployment {version}. No upload required.")
-      - name: Upload a new version with Trusted Publishing
+      - name: Upload a new version with the configured PyPI publisher
         if: inputs.publish && !inputs.verify_existing && steps.live.outputs.missing == 'true'
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+        with:
+          # An empty password selects Trusted Publishing. A configured project
+          # credential is available only in the protected pypi environment.
+          password: ${{ secrets.PYFIGEDIT_PYPI_TOKEN }}
+          attestations: ${{ secrets.PYFIGEDIT_PYPI_TOKEN == '' }}
