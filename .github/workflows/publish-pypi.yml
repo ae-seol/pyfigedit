@@ -157,11 +157,20 @@ jobs:
               if not re.fullmatch("[0-9a-f]{40}", before) or before == "0" * 40:
                   raise SystemExit("Cannot establish the previous main version.")
               previous = project_version(subprocess.check_output(["git", "show", before + ":pyproject.toml"]))
-              new_version = tuple(map(int, version.split("."))) > tuple(map(int, previous.split(".")))
               # Workstation releases include the hash from the full installed-build checks.
-              expected = subprocess.check_output([
-                  "git", "log", "-1", "--format=%(trailers:key=PyFigEdit-Wheel-SHA256,valueonly)"
-              ], text=True).strip()
+              def git(*args):
+                  return subprocess.check_output(["git", *args], text=True).strip()
+              trailer = "--format=%(trailers:key=PyFigEdit-Wheel-SHA256,valueonly)"
+              expected = git("log", "-1", trailer)
+              # A workflow-only repair may retry the original version increase only
+              # when both commits explicitly identify the same tested wheel.
+              if version == previous and expected:
+                  release = git("log", "-1", "--format=%H", "--", "pyproject.toml")
+                  if (git("diff", "--name-only", release, "HEAD") == ".github/workflows/publish-pypi.yml"
+                          and git("log", "-1", trailer, release) == expected):
+                      previous = project_version(subprocess.check_output(["git", "show", release + "^:pyproject.toml"]))
+                      print("Rechecking the signed-off version after a workflow-only change.")
+              new_version = tuple(map(int, version.split("."))) > tuple(map(int, previous.split(".")))
               print(f"main {previous} -> {version}. Automatic publication enabled: {new_version}")
 
           wheel, = Path("dist").glob("pyfigedit-*-py3-none-any.whl")
@@ -217,7 +226,8 @@ jobs:
     steps:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
-          python-version: "3.11.9"
+          # Use a patch built for the runner OS. Only the Windows builder needs 3.11.9.
+          python-version: "3.11"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: verified-distributions
