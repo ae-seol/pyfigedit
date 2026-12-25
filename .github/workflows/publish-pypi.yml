@@ -42,7 +42,7 @@ jobs:
               sp.run([sys.executable, "-m", *args], cwd=root, check=True)
           py("pip", "install", "pip==24.0", "setuptools==84.2.1", "wheel==0.48.0",
              "packaging==26.4", "build==1.6.1")
-          sp.run(["git", "archive", "--format=zip", "--output=source.zip", "HEAD"], check=True)
+          sp.run(["git", "-c", "core.autocrlf=false", "archive", "--format=zip", "--output=source.zip", "HEAD"], check=True)
           with zipfile.ZipFile("source.zip") as z:
               z.extractall("source")
           out = str(Path("dist").resolve())
