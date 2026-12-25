@@ -14,6 +14,7 @@
 
 ## Reference
 
+- [PyPI](https://pypi.org/project/pyfigedit/) — Install with `python -m pip install pyfigedit`.
 - [Source](https://github.com/ae-seol/pyfigedit)
 - [Full guide](https://github.com/ae-seol/pyfigedit/blob/main/docs/guide.md)
 - [Two-panel notebook](https://github.com/ae-seol/pyfigedit/blob/main/examples/notebook/figure.ipynb)

@@ -24,14 +24,14 @@
             <nav class="toc" aria-label="Documentation"><strong>Guides</strong><a href="../install/" aria-current=page>Install PyFigEdit for Python</a><a href="../edit-a-matplotlib-figure/">Edit an existing Matplotlib figure</a><a href="../jupyter/">Export a plot as a Jupyter notebook</a><a href="../3d-plots/">Keep a Matplotlib 3D plot rotatable</a><a href="../ai-generated-plots/">Make an AI-generated plot editable</a></nav>
             <article><h1>Install PyFigEdit for Python</h1><p class="lead">Install the local Matplotlib figure editor on your computer, verify it and launch the interactive examples.</p><p>PyFigEdit needs Python 3.10 or later and a browser. The local editor uses Matplotlib and runs on your computer. A coding agent is optional.</p>
 <h2>Install in a Python environment</h2>
-<p>Activate the environment that runs your plotting code. Install the package there and check which version is on your path.</p>
-<pre><code>python -m pip install https://github.com/ae-seol/pyfigedit/archive/refs/heads/main.zip
+<p>Activate the environment that runs your plotting code. Install <a href="https://pypi.org/project/pyfigedit/">PyFigEdit from PyPI</a> there and verify the version.</p>
+<pre><code>python -m pip install pyfigedit
 python -m pyfigedit --version
 python -m pyfigedit --demo measurements</code></pre>
 <p>A window opens with a time trace and a legend. Drag the legend, select a curve and change its width. Choose <strong>File → Quit</strong> to stop the local server.</p>
 <h2>Use an existing figure in Jupyter</h2>
 <p>Install in the notebook kernel, then restart the kernel if prompted.</p>
-<pre><code>%pip install https://github.com/ae-seol/pyfigedit/archive/refs/heads/main.zip</code></pre>
+<pre><code>%pip install pyfigedit</code></pre>
 <p>Once your figure exists in memory, pass it to the editor.</p>
 <pre><code>import pyfigedit as pfe
 editor = pfe.edit(fig)</code></pre>
